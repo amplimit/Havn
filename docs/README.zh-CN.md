@@ -119,7 +119,7 @@ Agent 的 cgroup 为 `/sys/fs/cgroup/havn/agent-<id>`。网关自己创建这个
 
 自 v0.2.9 起，`sudo havn update` 可以升级以 systemd unit `havn` 运行的网关（即 install.sh 的安装方式）。它读取该网关的 `HAVN_CONFIG` 和 `HOME`，以找到其配置、数据和 `listen` 地址。然后它会：为本机下载最新发布版（或 `--version v0.2.10`），并用发布版的校验和文件核对压缩包的 sha256（这只能说明下载完整，不能说明是谁制作的：两者来自同一个发布版，与 install.sh 相同）；解包其中的二进制；备份当前安装（备份到 `~/havn-backup-before-<version>-<time>.tar.gz`，在 `sudo` 下即 root 的家目录；`--no-backup` 可跳过）；用新二进制逐一替换与当前 `havn` 同目录的旧二进制（旧版保留为 `<name>.old`，网关最后替换）；重启 unit；然后等待网关以新版本身份应答，只要 systemd 仍让它运行就一直等待（大型数据库迁移需要一些时间），最长 10 分钟。若网关失败，或被 systemd 重启，则恢复其先前的二进制并重启；如果此时它已经迁移了数据库，请用 `havn restore` 恢复备份。安装比当前网关更旧的发布版需要 `--allow-downgrade`，因为旧网关无法打开由新网关迁移过的数据库。以其他方式运行的网关（在 shell 中、在其他 unit 中）不会被触碰：先停止它，运行 `havn update`（此时只会替换二进制），再启动它。`havn update --check` 只列出有哪些更新的发布版，不安装任何东西。发布版中的 `havn.service` 不会覆盖你的 unit。网关每天还会检查一次是否有新版本（通过 GitHub 的 API，在启动一分钟后），Dashboard 会在其版本号旁边向所有使用者显示；在 config.toml 中设置 `update_check = false` 可关闭此功能。
 
-自 v0.2.13 起（指运行该命令的 `havn`：从更早版本更新后，请再运行一次 `sudo havn update`），`havn update` 接着会更新本机上的渠道适配器，每个都从其自身仓库的最新发布版更新；`--only gateway` 只更新网关，与以前一样，而 `--version` 和 `--allow-downgrade` 只作用于网关。它首先读取 `/etc/havn/components.toml`：如果该文件无法读取，或包含它不认识的键，则什么都不更新（使用 `--check` 时，表格会注明）。它处理文件中列出的适配器，以及通过 systemd unit 找到的适配器：位于 `/etc/systemd/system`、`/usr/local/lib/systemd/system` 或 `/lib/systemd/system` 中、其文件或某个 drop-in（`<unit>.d/*.conf`）指向 `havn-channel-*` 二进制的 unit，随后会向 systemd 查询它实际运行什么（`systemctl show -p ExecStart`，因此 drop-in 也算数；别名即它所指向的 unit）。不会查看 `x@.service` 这类模板 unit：请在文件中列出它们的实例。找到的适配器只有当其二进制位于 `/usr/local/bin`（发布版的安装位置）时才会更新；位于其他位置的（从源码构建、通过软件包安装）显示为未托管，只有在文件中列出后才会更新。设置了 `RootDirectory=` 或 `RootImage=` 的 unit 也是如此，它在另一个根目录中运行其二进制：它所指的路径并不是本机上的那个二进制，而真正的二进制（该目录下的某个文件，或镜像中的文件）无法从 unit 可靠地判断。`RootDirectory=` 下的 unit，只有当文件把它列在某个适配器的 `units` 中、且该适配器的 `binary` 是本机所见的那个文件时才会更新；`RootImage=` 下的 unit 无法由 `havn update` 更新（用 `skip = true` 列出它即可让它保持不动）。文件列在某个适配器下、带有自身根目录的 unit，只有当它运行的是该适配器的二进制（或上次更新前的副本，即 `<binary>.old`）时才会被重启；运行自己那份二进制的（v0.2.13 可能把它这样列了进去），无论在重启前还是重启后，或者没有运行、因而无法检查的，都会保持不动并显示在表格中，该适配器的其他 unit 照常更新。对于每个最新发布版比其当前版本（`<binary> --version` 的输出，否则为文件记录的版本）更新的适配器，它会下载 `<name>-<arch>-unknown-linux-musl.tar.gz`（`<name>` 为仓库名，压缩包中包含同名二进制），并用其 `.sha256` 校验；替换二进制，并沿用旧二进制的属主、权限和文件 capabilities（旧版保留为 `<binary>.old`）；检查新二进制报告的是否为该发布版；然后逐个重启其正在运行的 unit，每个一次（已停止的不会被启动），并观察它：它必须保持 active 且没有被 systemd 重启，其主进程必须运行刚替换的二进制（同一个文件，无论在它的根目录中显示为什么路径），并且如果它上次运行时记录过 `havn WS connected` 且网关有应答，则必须在一分钟内再次记录该日志。不满足条件的适配器会恢复为先前的二进制并在其上重启它的 unit；网关和其他适配器保持不变，`havn update` 报错退出并指出该适配器，对于列出的但 GitHub 上不存在的仓库也是如此。尚无发布版的仓库会被跳过。发布说明用 `Requires Havn >= X.Y.Z` 写明所需的网关，但以下内容都会被读取：任何一行中 requires、needs、minimum 之类的词（`no longer requires` 除外）后面跟着 Havn，或 `Requires:` 行、`Requirements` 标题下提到 Havn 的列表项。它所要求的是紧跟在 `Havn` 后面的版本（中间可以有 `gateway`、`version`、`>=`、`at least` 之类），所有这类行中最高的版本就是该发布版能配合的最旧网关。需要比正在运行的网关、或 `--check` 将要安装的网关更新的发布版会被跳过；有这样一行、但 Havn 后面没有可识别版本的（`0.3.0-beta` 这样的预发布版本无法识别），同样跳过；没有这样一行的说明意味着任何网关都可以。如果网关自身的更新失败，则不会触碰任何适配器。`--check` 会优先采用文件记录的版本，其次才询问二进制，并以 `nobody` 身份运行它。`/opt/havn` 下的能力包（包含 `SKILL.md` 或 `setup.sh` 的目录，或浏览器能力包的 `/opt/havn/playwright-cli`）会被列出但不会更新：能力包通过运行其新版 `setup.sh` 来更新，该脚本会安装系统软件包，且无法回滚。最后会显示一个表格，列出每个组件、其原版本、查看的发布版以及执行的操作（使用 `--check` 时，列出已安装版本和最新版本）。
+自 v0.2.13 起（指运行该命令的 `havn`：从更早版本更新后，请再运行一次 `sudo havn update`），`havn update` 接着会更新本机上的渠道适配器，每个都从其自身仓库的最新发布版更新；`--only gateway` 只更新网关，与以前一样，而 `--version` 和 `--allow-downgrade` 只作用于网关。它首先读取 `/etc/havn/components.toml`：如果该文件无法读取，或包含它不认识的键，则什么都不更新（使用 `--check` 时，表格会注明）。它处理文件中列出的适配器，以及通过 systemd unit 找到的适配器：位于 `/etc/systemd/system`、`/usr/local/lib/systemd/system` 或 `/lib/systemd/system` 中、其文件或某个 drop-in（`<unit>.d/*.conf`）指向 `havn-channel-*` 二进制的 unit，随后会向 systemd 查询它实际运行什么（`systemctl show -p ExecStart`，因此 drop-in 也算数；别名即它所指向的 unit）。不会查看 `x@.service` 这类模板 unit：请在文件中列出它们的实例。找到的适配器只有当其二进制位于 `/usr/local/bin`（发布版的安装位置）时才会更新；位于其他位置的（从源码构建、通过软件包安装）显示为未托管，只有在文件中列出后才会更新。设置了 `RootDirectory=` 或 `RootImage=` 的 unit 也是如此，它在另一个根目录中运行其二进制：它所指的路径并不是本机上的那个二进制，而真正的二进制（该目录下的某个文件，或镜像中的文件）无法从 unit 可靠地判断。`RootDirectory=` 下的 unit，只有当文件把它列在某个适配器的 `units` 中、且该适配器的 `binary` 是本机所见的那个文件时才会更新；`RootImage=` 下的 unit 无法由 `havn update` 更新（用 `skip = true` 列出它即可让它保持不动）。文件列在某个适配器下、带有自身根目录的 unit，只有当它运行的是该适配器的二进制（或上次更新前的副本，即 `<binary>.old`）时才会被重启；运行自己那份二进制的（v0.2.13 可能把它这样列了进去），无论在重启前还是重启后，或者没有运行、因而无法检查的，都会保持不动并显示在表格中，该适配器的其他 unit 照常更新。对于每个最新发布版比其当前版本（`<binary> --version` 的输出，否则为文件记录的版本）更新的适配器，它会下载 `<name>-<arch>-unknown-linux-musl.tar.gz`（`<name>` 为仓库名，压缩包中包含同名二进制），并用其 `.sha256` 校验；替换二进制，并沿用旧二进制的属主、权限和文件 capabilities（旧版保留为 `<binary>.old`）；检查新二进制报告的是否为该发布版；然后逐个重启其正在运行的 unit，每个一次（已停止的不会被启动），并观察它：它必须保持 active 且没有被 systemd 重启，其主进程必须运行刚替换的二进制（同一个文件，无论在它的根目录中显示为什么路径），并且如果它上次运行时记录过 `havn WS connected` 且网关有应答，则必须在一分钟内再次记录该日志。不满足条件的适配器会恢复为先前的二进制并在其上重启它的 unit；网关和其他适配器保持不变，`havn update` 报错退出并指出该适配器，对于列出的但 GitHub 上不存在的仓库也是如此。尚无发布版的仓库会被跳过。发布说明用 `Requires Havn >= X.Y.Z` 写明所需的网关，但以下内容都会被读取：任何一行中 requires、needs、minimum 之类的词（`no longer requires` 除外）后面跟着 Havn，或 `Requires:` 行、`Requirements` 标题下提到 Havn 的列表项。它所要求的是紧跟在 `Havn` 后面的版本（中间可以有 `gateway`、`version`、`>=`、`at least` 之类），所有这类行中最高的版本就是该发布版能配合的最旧网关。需要比正在运行的网关、或 `--check` 将要安装的网关更新的发布版会被跳过；有这样一行、但 Havn 后面没有可识别版本的（`0.3.0-beta` 这样的预发布版本无法识别），同样跳过；没有这样一行的说明意味着任何网关都可以。如果网关自身的更新失败，则不会触碰任何适配器。`--check` 会优先采用文件记录的版本，其次才询问二进制，并以 `nobody` 身份运行它。`/opt/havn` 下的能力包（包含 `SKILL.md` 或 `setup.sh` 的目录、浏览器能力包的 `/opt/havn/playwright-cli`，或视频能力包的 `/opt/havn/ffmpeg`）会被列出但不会更新：能力包通过运行其新版 `setup.sh` 来更新，该脚本会安装系统软件包，且无法回滚。最后会显示一个表格，列出每个组件、其原版本、查看的发布版以及执行的操作（使用 `--check` 时，列出已安装版本和最新版本）。
 
 `/etc/havn/components.toml` 列出网关之外已安装的组件。当发现或安装的内容与文件不一致时，`havn update` 会重写该文件，不保留注释，保持其权限（新文件为 0600，若 `/etc/havn` 不存在则创建为 0700）。手动配置、以自身 unit 运行、二进制位于 `/usr/local/bin` 的适配器无需列出也能被找到。以下情况需要列出：二进制在其他位置、其 unit 以其他方式运行它（模板实例、exec 它的包装脚本、它自己的根目录），或其仓库不属于 amplimit；`skip = true` 会让某个适配器或能力包保持不动：
 
@@ -325,6 +325,7 @@ havn 是**基础设施，而不是 SaaS**。判断标准：这件事是否需要
 - token 上限在网关侧强制执行：按凭据（`max_tokens_per_day`）、按共享凭据上的用户（`per_user.max_tokens_per_day`、`per_user.max_requests_per_minute`），以及按 Agent 跨所有凭据（策略 `budget.max_tokens_per_day`，预置的 member 角色为 1,000,000；`on_exhaust = "warn_only"` 仅记录日志，其他取值会拒绝调用）。每次调用在发送前预留其最坏情况（估算的输入加上 `max_tokens`），返回后按提供商报告的用量结算，因此并行请求不会超出上限；接近上限时，`max_tokens` 会被降到剩余额度。用量包括提示词缓存的读写和推理 token。Agent 向 Anthropic 模型发出的请求（无论直连还是经由 OpenRouter）会把每轮共享的系统提示词部分（连同其前面的工具）和对话末尾标记给 Anthropic 的提示词缓存，这样一轮中的后续回合以及 Agent 的下一轮都能以缓存价格读取它们。为此，系统提示词在各轮之间保持不变：对话的提示词注明所有者的时区，用户的每条消息开头标注发送时间（`[Sent Fri 2026-11-20 09:30]`），最新一条即当前时间。这也使对话能被自行缓存提示词的提供商缓存。一次性调用（标题、摘要、页面问答）不做标记。以 OpenAI 的 `prompt_tokens_details` 或 DeepSeek 的 `prompt_cache_hit_tokens` 报告的缓存读取会单独计数；没有用量信息的响应，以其预留额作为记录的用量。`max_tokens` 还会被限制在 `[[llm.models]]` 中该模型的 `max_output_tokens` 之内（未设置时，对 Anthropic、OpenAI 和 Gemini 模型使用已知的输出上限），以及 `[llm] max_tokens_ceiling` 之内
 - Agent 只能使用 `[[llm.models]]` 中的模型。策略的 `allowed_models` 可进一步收窄范围；条目为 `provider:model` 形式的 id，或用 `*` 表示任意已列出的模型。对于没有出站网络的 Agent，网关还会拒绝会让提供商去抓取 URL 的 LLM 请求（URL 来源的图片和文档、提供商侧工具、常见名称下内置网页搜索的模型）；要确保 Agent 无法选用自带网络访问的模型，请限制 `allowed_models`
 - WebChat 的 WebSocket 连接会按 Origin 允许列表（`allowed_origins`）校验，并且必须出示调用者从 `GET /me` 获得的 `ws_token`；该令牌用于标识用户而非充当密钥，因此真正阻止跨站连接的是 Origin 检查
+- 渠道适配器转交来的人的 id 是被信任的：账号令牌泄露的适配器，可以冒充该账号的任何发送者发消息。由于关联是按渠道进行的（通过一个机器人连接的人，在该渠道的每个机器人上都是那个 Havn 用户），它还能多做一点：把该账号放行过或拒绝过的 id、或在那里用过配对码的 id，声明为它选定的某个发送者的旧 id（见[连接聊天账号](#connecting-a-chat-account)），该 id 的关联就会转移到这个发送者，后者随即在该渠道的每个账号上都算作那个 Havn 用户。它无法夺取通过其他账号建立的关联，且每个发送者最多保留 4 个旧 id。这是在同一渠道的多个机器人之间共用关联所需要的信任；请像保管机器人自己的令牌一样保管适配器令牌。
 - 没有市场——技能是本地文件，通过 git 共享
 
 <a id="policy"></a>
@@ -336,7 +337,7 @@ Agent 能做什么由一份 JSON 策略（`havn_core::Policy`）决定。其顶�
 - `allowed_models`：Agent 可使用的 `provider:model` id，或用 `*` 表示 `[[llm.models]]` 中的任意模型（`["*"]`）；参见[配置](#configuration)。
 - `resource_limits`：Agent 的 cgroup 限制，`memory_mb`（512）、`cpu_cores`（1.0）和 `pids_max`（64）。
 - `budget`：`max_tokens_per_day`（0，不设上限）和 `on_exhaust`（`warn_only`、`warn_and_pause` 或 `fail`；默认 `warn_and_pause`）；参见[安全模型](#security-model)。
-- `permissions`：工具和功能开关：`can_use_shell`、`can_access_network`、`can_install_skills`、`can_schedule_cron`、`can_search_web`、`can_fetch_web` 和 `can_transcribe`（默认开），`can_use_mcp`、`can_spawn_subagents` 和 `can_query_other_agents`（默认关）。`can_view_own_logs`、`can_export_memory` 和 `can_bind_channels` 属于 schema 的一部分，但 Havn 中没有任何地方检查它们。
+- `permissions`：工具和功能开关：`can_use_shell`、`can_access_network`、`can_install_skills`、`can_schedule_cron`、`can_search_web`、`can_fetch_web`、`can_transcribe` 和 `can_watch_video`（默认开），`can_use_mcp`、`can_spawn_subagents` 和 `can_query_other_agents`（默认关）。`can_view_own_logs`、`can_export_memory` 和 `can_bind_channels` 属于 schema 的一部分，但 Havn 中没有任何地方检查它们。
 - `network_policy`：`egress_allowed`、`egress_proxy`、`allowed_domains` 和 `blocked_domains`；参见[安全模型](#security-model)和[读取网页](#reading-web-pages)。
 - `context_toolsets`：在某个上下文中关闭的工具名，形如 `{"cron": {"disabled": ["shell"]}}`。上下文包括 `webchat`（来自 Dashboard 或聊天应用的消息）、`heartbeat`、`cron`、`subagent` 和 `agent_query`。
 - `admin_visibility`：`can_view_audit_log` 允许持有该角色的团队管理员读取团队审计日志；`can_view_agent_status`、`can_view_agent_config` 和 `can_view_conversations` 属于 schema 的一部分，但 Havn 中没有任何地方检查它们。
@@ -358,7 +359,7 @@ Agent 的工具和沙箱所用的策略在 Agent 启动时解析，因此修改�
 <a id="tool-hooks"></a>
 ## 工具钩子
 
-PreToolUse 钩子在工具调用运行前，若其某个正则模式匹配到调用的主要输入（Shell 命令、文件路径、URL），就拒绝该调用。Agent 会把拒绝信息作为工具结果看到，并可据此调整计划。
+PreToolUse 钩子在工具调用运行前，若其某个正则模式匹配到调用的主要输入（Shell 命令、文件路径、URL），就拒绝该调用。内置工具的 `path` 既按原样匹配，也按工具解析后的路径匹配，因此针对 `^private/` 的规则同样覆盖 `./private/a.txt`；MCP 工具按自己的方式解析路径，而位于其他键下的路径（如 `file_path` 或 `paths`）只会按原样检查。Agent 会把拒绝信息作为工具结果看到，并可据此调整计划。
 
 运维者把钩子放在策略中（角色的策略，或单个 Agent 的覆盖配置）的 `hooks` 下：
 
@@ -577,6 +578,8 @@ thinking = { style = "effort", levels = ["low", "medium", "high"], default = "me
 
 聊天中发送的图片（Agent 收件箱中的 PNG、JPEG、GIF、WebP 或 HEIC）会根据当前轮次模型的 `vision` 设置展示给模型。超过 3.75 MB 或单边超过 8000 像素的图片，以及 HEIC 照片，会以网关在收到时生成的副本展示：单边最多 2048 像素，按照片方向旋转，sRGB，JPEG 格式（透明图片则为 PNG），与原图一起保存为 `.<file>.shown`。原图保留在收件箱中供 Agent 的工具使用。无法生成副本时（文件损坏、超过 6700 万像素、非 HEVC 编码的 HEIC、AVIF），模型会收到一行说明图片未展示。`vision = true` 时始终展示，`vision = false` 时从不展示：模型会收到一行说明它看不到该图片，Agent 会如实告知用户。未设置时则会尝试展示。当提供方直接拒绝包含图片的请求（4xx，但不包括认证、付费或限流类拒绝）时，请求会以说明文字替代每张图片再发送一次；若仍被拒绝，Agent 收到第一次的拒绝结果。若第二次请求成功，且拒绝信息表明该模型不接受图片（如 OpenRouter 返回 404 "No endpoints found that support image input"，或 OpenAI 返回 "image_url is only supported by certain models"），则此后该模型直接收到说明文字，直到其条目变更或网关重启，网关还会记录一条警告，建议设置 `vision = false`。其他原因的拒绝（图片损坏、上下文过长）不会被记住。可用 `havn model add <id> --vision` 或 `--no-vision`，或在模型页面设置。
 
+聊天中发送的视频（MP4、MOV、WebM 或 MPEG，按扩展名、否则按文件开头的字节判断）在当前轮次的模型接受视频时，会随消息一起发给它：`video = true` 时始终发送，`video = false` 时从不发送；未设置时，按 OpenRouter 对该模型的列示判断（其 `input_modalities`，来自 OpenRouter 的模型列表，在某轮首次带有视频时读取，每天一次；`:nitro` 这样的路由变体算作其对应的模型），在 Gemini 自己的 API 上则对 Gemini 模型发送。只有 OpenRouter 和 Gemini 模型会收到视频。视频只随它被发送的那一轮的请求一起发出，因为一轮中的每个请求都会重新携带整个对话；之后的轮次会收到一行说明那里发过一个视频，因此如果视频和关于它的问题分成两条消息发送，问题所在的轮次得到的只是这行说明。不接受视频的模型同样会收到一行说明，其他格式的视频（说明会提示先转换格式）或超出请求容量的视频也是如此。当 Agent 拥有 `watch_video` 工具时，每行说明都会指出可以用它来回答关于该视频的问题。一个请求中的视频合计最多占 `[attachments] video_bytes`（默认 20 MB），视频和图片合计最多 30 MB 的 base64（22.5 MB 的文件），在 Gemini 自己的 API 上为 18 MB（13.5 MB 的文件），因为该 API 每个请求最多接受 20 MB 的内联数据：先读取该轮的视频，再读取图片，从最新的开始，在剩余容量内放入。视频的 token 数（用于预算，以及让聊天适配模型的上下文窗口）按其 MP4、MOV 或 WebM 头部标明的时长计算（取影片头和各轨道头中最长的；每秒 110 个 token，Gemini 的计法约为 92），头部未标明时按其大小计算（其 base64 每 100 字节计 1 个 token，最多 100,000）。该轮的每个请求都会重新读取并编码视频。发送了视频的请求被直接拒绝时，会以说明行替代视频再发送一次；若拒绝信息表明该模型不接受视频（如 OpenRouter 返回 "No endpoints found that support video input"），则此后一小时内该模型直接收到说明行。经由 OpenRouter 向 Gemini 模型发送带视频的请求时，会优先请求 Google AI Studio（不行再回退到其他提供方）：其提示词缓存会接住该轮中重复发送的视频，价格约为十分之一，而实测时 Vertex 完全没有缓存。可用 `havn model add <id> --video` 或 `--no-video`，或在模型页面设置。
+
 聊天中发送的文档（PDF、Word `.docx`、电子表格 `.xlsx`、`.xlsm`、`.xls` 和 `.ods`、演示文稿 `.pptx`、`.pptm` 和 `.ppsx`）会把其文本保存在旁边，即 `<file>.txt`，Agent 会连同消息一起收到它。演示文稿的文本按幻灯片放映顺序逐张给出：每张幻灯片的编号和标题（以及是否隐藏）、其文本框和项目符号、表格和图片描述，然后是演讲者备注；日期、页脚和幻灯片编号会被略去。PDF 的文本逐页读取。其中几乎没有可读文本的页面（除空格外少于 32 个字符：扫描页、图片页，或使用文本读取器无法映射的字体的文本）会被绘制为图片，最多 20 张，单边最多 1600 像素，按页码保存在旁边，即 `.<file>.page-<n>.jpg`；几乎全白的页面（空白背面、分隔页：每 10,000 个像素中有墨迹的少于 5 个）不保存图片，也不计入其中，Agent 收到的说明行会注明这类页面有多少。说明行会列出每张图片的名称，供 Agent 用 `view_image` 查看（模型需具备 `vision`），并说明其中有多少页文本很少：当所有页面都没有文本时，会说明它很可能是扫描件。已读出的文本与其他 PDF 一样保存。页面在另一个转换子进程中绘制（参见“读取网页”），且仅针对含有此类页面的 PDF，使用 [hayro](https://github.com/LaurenzV/hayro)（一个用 Rust 编写的 PDF 渲染器）：每页生成后立即传出，因此在子进程超时之前生成的页面都会保留（10 秒后，或会使图片超过 24 MB 时，它不再开始新的页面），并且只从中取所请求的页面。页面无法绘制时，Agent 会被告知。文本无法读取的 PDF 从第一页开始绘制。完全无法读取的文档，会告知 Agent 它已加密、已损坏（读取器处理失败），或过大、过慢而无法读取（读取器被某项限制终止）。Agent 自己的文件不会被转换：`file_read` 只读取文本文件。
 
 从没有模型列表的旧版网关升级后首次启动时，Agent 和策略中的模型名会被改写为 `provider:model`，provider 按旧版网关从名称推断的方式确定；若 `config.toml` 中还没有 `[llm] models`，现有 Agent 使用的模型会被加入其中（若存在未指定模型的 Agent，则以旧版网关为其分配的 `anthropic:claude-opus-4-6` 打头）。全新安装或没有 Agent 的升级安装以空列表启动：首次聊天前请用 `havn model add` 添加模型。
@@ -668,7 +671,7 @@ per_user_per_minute = 30     # 0 表示不限
 
 Cron 任务（`POST /agents/{id}/cron`）也可以按某个时区的日历时间运行，使用五段式 cron 表达式或文字描述：`{"cron": "0 8 * * 1-5"}`，或 `{"every": "daily 08:00"}`（还有 `weekdays`、`weekends`、`weekly mon 10:00`、`monthly 1 09:00`、`hourly :15`）。时区为给定的 `timezone`，否则为任务创建时所有者的时区；任务会一直保留该时区。夏令时切换前后时间保持为本地时间：被切换跳过的时间会在切换后立即运行，被重复的时间只运行一次。网关停机期间到期的任务会在恢复后运行一次；此前错过的其他运行会被跳过。Agent 的 `set_timezone` 调用会记入审计日志 `user.timezone.updated`，每个用户每分钟最多 3 次；子 Agent 和跨 Agent 查询不提供该工具。
 
-配置修改会实时生效：`allowed_origins`、`[llm] default_model`、`[[llm.models]]` 和 `[channels]` 就地应用，其他修改（`listen`、`db_path`、各种路径、`[[bindings]]` 等）会记录为需要 `havn gateway restart` 才能生效——网关从不自行重启。在 `[channels]` 中，谁可以联系机器人（`dm_policy`、`allow_from`、`group_policy`、`allow_groups`、`admins`、`bot_username`）对下一条消息生效；新增或移除账户，或修改其 `adapter_token_ref`，会记录为需要重启，因为适配器的会话是凭其令牌接入的（已修改账户的策略仍会立即生效）。`[workspace] browse`、`[channel_texts]`、`[transcription]` 和 `[attachments]` 也会就地应用。每个 Agent 的资源限制来自 Agent 的角色策略，而不是全局配置块。
+配置修改会实时生效：`allowed_origins`、`[llm] default_model`、`[[llm.models]]` 和 `[channels]` 就地应用，其他修改（`listen`、`db_path`、各种路径、`[[bindings]]` 等）会记录为需要 `havn gateway restart` 才能生效——网关从不自行重启。在 `[channels]` 中，谁可以联系机器人（`dm_policy`、`allow_from`、`group_policy`、`allow_groups`、`admins`、`bot_username`）对下一条消息生效；新增或移除账户，或修改其 `adapter_token_ref`，会记录为需要重启，因为适配器的会话是凭其令牌接入的（已修改账户的策略仍会立即生效）。`[workspace] browse`、`[channel_texts]`、`[transcription]`、`[video]` 和 `[attachments]` 也会就地应用。每个 Agent 的资源限制来自 Agent 的角色策略，而不是全局配置块。
 
 如需在非回环地址上暴露服务，请配置反向代理并启用 trust-header 模式：
 
@@ -820,7 +823,7 @@ Havn 在 `/api/v1/channel` 提供一套稳定的 HTTP + WebSocket 协议，供�
 
 自 v0.2.13 起，`sudo havn update` 会在更新网关之后更新本机上的适配器，每个适配器各自更新到其最新发布版本（见“升级”）。
 
-Lark / Feishu 适配器通过 HTTP Webhook（`im.message.receive_v1`）接收 Lark 的事件，且只回复一对一聊天；配置方法及其支持的消息类型见其 README。
+Lark / Feishu 适配器通过 Lark 的长连接（无需公网 URL）或 HTTP Webhook（`im.message.receive_v1`）接收 Lark 的事件。它回复私聊，以及群和群中的话题（thread）：在群中提及机器人、回复它的某条消息或发送命令，都算是向它发话，每个话题是一个独立的对话（见“群聊”）。配置方法、群聊所需的权限及其支持的消息类型见其 README。
 
 Discord 适配器会回复私信和服务器频道中的消息：在频道中提及机器人，或回复它的某条消息，会开启一个帖子（thread），即一个独立的对话；可以整个服务器放行，也可以逐个频道放行（见“群聊”）。机器人的配置方法见其 README。
 
@@ -851,12 +854,12 @@ Agent 的记忆、工作区和机器都属于其所有者。在与其他人的�
 
 | 工具 | 何时询问所有者 |
 |---|---|
-| `shell`、`process`、`file_write`、`file_edit`、`view_image`、`transcribe`、`skill_manage`、`send_file`、`set_timezone`、MCP 工具 | 调用运行**之前**，展示其完整输入 |
+| `shell`、`process`、`file_write`、`file_edit`、`view_image`、`transcribe`、`watch_video`、`skill_manage`、`send_file`、`set_timezone`、MCP 工具 | 调用运行**之前**，展示其完整输入 |
 | `memory_search`、`file_read`、`file_find`、`file_search` | 运行**之后**，展示它返回的全部内容（与模型将得到的内容完全一致；总计超过 4000 个字符时，其余部分在两边都会被略去，且两边都会被告知） |
 
 对方会被告知 Agent 正在征询其所有者。所有者会在 Web 聊天中看到是谁提出的请求、对方写了什么以及具体的调用；如果所有者关联了该聊天应用的账号，还会在他与同一机器人的私聊中看到，并可在那里作答：
 
-- **allow once** / **use**：仅此一次，执行该调用，或让模型得到它返回的内容；读取类工具、`transcribe` 或子 Agent 返回的内容不会保存在回复的步骤中，因此那里之后的轮次不会拥有这些内容；
+- **allow once** / **use**：仅此一次，执行该调用，或让模型得到它返回的内容；读取类工具、`transcribe`、`watch_video` 或子 Agent 返回的内容不会保存在回复的步骤中，因此那里之后的轮次不会拥有这些内容；
 - **always allow there**：对读取类工具，此后在该对话中直接回答，不再询问；对执行或修改类工具，只有完全相同的那个调用如此（在群中总是允许 `shell` 会让群里的任何人都能运行任何命令）；
 - **deny**，或 10 分钟内未作答：模型会被告知不允许，且不得透露它本会得到什么；该回复中对该工具的后续调用会被直接拒绝，不再询问。
 
@@ -904,6 +907,20 @@ api_key_env = "OPENAI_API_KEY"             # 默认值：存放密钥的环境�
 ```
 
 端点的密钥从环境变量读取，绝不从 config.toml 读取；当该变量未设置或为空时（本地服务器），不发送密钥。使用 `kind = "model"` 时，请选择接受音频的 OpenRouter 或 Gemini 模型（Anthropic 模型不接受音频，OpenAI 自己的 API 只接受 WAV 和 MP3，而 Telegram 语音消息是 Ogg/Opus）；该模型必须已列出并允许该 Agent 使用，其 token 计入 Agent 的预算。对发来的文件的转写耗时超过 90 秒会被放弃；最多同时进行四个转写。
+
+<a id="videos"></a>
+### 视频
+
+设置了 `[video]` 时，Agent 会获得一个由网关代为运行的 `watch_video` 工具：Agent 指定其工作区中的一个视频，并就它提一个问题，网关把视频和问题放在一个请求中发给 `[video]` 的模型；该模型被要求依据视频所展示和所说的内容作答，时间以 MM:SS 表示，看不出来时如实说明。Agent 得到的回答标注为机器生成。Agent 自己的模型不必接受视频，因此使用任何模型的 Agent 都可以提问。网关读取文件的方式与 `transcribe` 相同（必须是不经过任何链接即可到达的普通文件，最大 `max_mb`，默认 20 MB，最多 30：发送视频期间，网关会在内存中持有其 base64 约三份，20 MB 的视频约占 80 MB 内存），接受 MP4、MOV、WebM 和 MPEG，按扩展名、否则按文件开头的字节判断；其他视频（`.mkv`、`.avi`、MPEG 传输流等）会被拒绝，并告诉 Agent 先转换格式；音频文件会被拒绝，并告诉它去转写；其他任何文件（图片、内容是 TypeScript 的 `.ts` 文件）则被告知不是视频。Agent 可以用 `start` 和 `end`（秒数、MM:SS 或 HH:MM:SS）指定视频的一部分：网关不剪辑视频，因此发送并计费的是整个视频，只是模型会被要求只看那一部分。一次调用（包括等待时间）超过 80 秒就会被放弃，超过 20,000 个字符的回答会被截断，Agent 会被告知。在所有 Agent 之间一次只运行一个调用，其余的在这 80 秒内排队等候；同一用户的各 Agent 合计每分钟最多调用 10 次。每次读取了文件的调用都以 `video.watch` 记入审计日志，附带路径和所问的片段，但不包括问题本身。模型的 token 计入 Agent 的每日 token 预算，使用 Agent 所有者的凭据：调用在发送前按视频时长预订用量，计法与聊天中发送的视频相同（见模型部分），之后按提供方报告的用量结算；已发送后才被放弃的调用，其输入保持预订，因为提供方可能已经读取了视频。策略权限 `can_watch_video`（Agent 设置页面上的 "watch videos"）可移除该工具，在多用户模式下角色也可以禁止它；未设置它的策略沿用 `can_transcribe` 的值，若后者也未设置，则沿用 `can_fetch_web` 的值。针对 `file_read`（或 `file_*`）的规则也适用于它，在某个上下文中禁用 `file_read` 也会禁用它；在他人的对话中，它在运行前等待所有者，且其返回的内容不会保留给那里之后的轮次，与 `transcribe` 相同。未设置 `[video]` 时不提供该工具；在添加该配置节之前启动的 Agent，会在下次启动时获得该工具。
+
+```toml
+[video]
+kind   = "model"
+model  = "openrouter:google/gemini-3.8-flash"  # [[llm.models]] 中一个接受视频的模型
+max_mb = 20                                    # 默认值：发送的视频最大多少 MB，最多 30
+```
+
+请选择接受视频的 OpenRouter 或 Gemini 模型：OpenRouter 的模型以 `video_url` data URL 的形式收到视频，Gemini 的模型以内联数据收到，而 Gemini 的 API 每个请求最多接受 20 MB 内联数据（含 base64 编码），因此 `gemini:` 模型最多收到约 15 MB 的视频，更大的会被拒绝（经由 OpenRouter 访问同一模型则可用满 `max_mb`）；其他提供方的模型会被拒绝。超出 1 到 30 范围的 `max_mb` 会被限制在该范围内，并在读取配置时给出警告。该模型必须已列出并允许该 Agent 使用。此配置节无需重启即可生效。
 
 <a id="chat-commands"></a>
 ### 聊天命令
@@ -988,7 +1005,7 @@ havn access revoke --all --account acme-bot [--channel telegram]   # 该账号�
 <a id="group-chats"></a>
 ### 群聊
 
-机器人可以在其平台的群中使用（Telegram 的群组和超级群组，不包括广播频道；Discord 服务器的频道及其帖子），按账号设置：
+机器人可以在其平台的群中使用（Telegram 的群组和超级群组，不包括广播频道；Discord 服务器的频道及其帖子；Lark 的群及其话题），按账号设置：
 
 ```toml
 [[channels.telegram.accounts]]
@@ -1010,6 +1027,8 @@ allow_groups = ["tg:-1001234567890"] # 配合 "allowlist" 使用
 **何时回复。** Agent 会回复向机器人发话的消息：提及它的消息（`@acme_bot`）、回复它的某条消息，或者是命令。其他消息不会被回复。网关会为每个群保留其中最近的 30 条（每条 500 个字符，仅保存在内存中），并在下一条向 Agent 发话的消息中一并提供给它，作为自上次向它发话以来的对话内容。
 
 **Telegram 的隐私模式。** 它默认开启，并在机器人被加入某个群时就为该群固定下来。开启期间，Telegram 在群中只会把以下内容交给机器人：服务消息（成员加入和离开、置顶、新标题）、发给它的命令（`/help@acme_bot`，或者在它是最后一个在群里发言的机器人时的 `/help`）、对它的消息以及对发给它的消息的回复，以及通过它发送的消息：不是回复的提及永远不会到达它。可以通过 BotFather 关闭隐私模式（`/setprivacy`，Disable），然后把机器人从每个群中移除再重新加入，因为只有这样才能让更改对该群生效；已放行的群仍保持放行。作为群管理员的机器人无论如何都能看到所有消息。在适配器能够得知的情况下，它会针对每个群说明机器人能否看到其中的所有消息：依据机器人被加入时的模式、它是否为该群管理员，或者某条只有这类机器人才能收到的消息。如果无法得知，或者网关不知道（例如重启后，直到该群再次发言），群的欢迎语会请成员回复机器人或给它发送命令（如 `/help@acme_bot`），并且只在确知提及能到达机器人时才提到提及的方式。如果确知提及无法到达，放行该群的所有者会被告知如何关闭隐私模式，Agent 的设置页面也会在已放行的群中标注该群（`allow_groups` 中的群除外，它们只以 id 列出）。
+
+**哪些消息能到达机器人。** 适配器可以说明，在群中哪些发给机器人的消息能到达它：提及它的消息、对它某条消息的回复，或者命令。没有读取全部群消息权限的 Lark 机器人，只能收到提及它的消息。此时群的欢迎语只会提到这些方式，放行该群的所有者会被告知只有这些消息能到达机器人，并被告知其适配器的 README 说明了如何让它看到所有消息。适配器没有说明时（Telegram 和 Discord 适配器都不说明），相关文字与上文相同。
 
 **谁是谁。** 一条消息是否来自所有者是逐条判断的。Agent 在群中说的话整个群都能看到，其他成员的发言也会进入所有者的轮次，因此所有者在群里的已连接账号不会被当作在私聊中对待。所有者的轮次不会得到记忆中私有的任何内容：没有私有事实，没有近期事件，也不会提示主动保存他说的话（但有它掌握的公开事实，每个聊天都是如此）；所有者要求 Agent 保存的内容会被保存为私有，且不会建议将其公开，不过 Agent 只是重复一遍的事实仍保持原有可见性。“他人对话中的工具”下表中列出的工具会像对群里任何人一样等待所有者的批准，询问会发到他与同一机器人的私聊和 Web 聊天中，并且请求会注明是他在群里提出的，在那里选择总是允许即对群里所有人允许（对于执行类工具，仅限那个完全相同的调用）；所有者要求 Agent 保存或遗忘的内容则无需询问直接执行。读取类工具和子 Agent 返回的内容不会保存在回复的步骤中供之后的轮次使用，群的摘要也永远不会把事实保存到记忆中。其他所有人都是所有者以外的人（见“他人对话中的工具”）：他们的调用需要等待所有者，询问会发到所有者与同一机器人的私聊和 Web 聊天中，绝不会发到群里；群会被告知 Agent 正在征询其所有者，所有者会看到该成员写了什么。“Always allow there”对该群生效。在群里，`/approve` 和 `/deny` 需要提供步骤的 id，因此所有者只能决定自己看到过的步骤。群的聊天不属于所有者本人：它们不会与所有者的聊天一起被搜索，在那里安排的任务也不属于所有者。
 
@@ -1040,7 +1059,7 @@ Havn 用户可以自行把自己的 Telegram 账号（或其他聊天应用的�
 - 一个发送者只属于一个用户，一个用户在每个渠道上只有一个发送者：再次关联会替换之前的关联，之前的发送者会失去该用户的配对码所赋予的权限。为已关联到其他用户的发送者生成的配对码会被拒绝（“already connected to another Havn account”）：用户需先给机器人发送 `/disconnect`，无论关联到谁，都会解除该关联（运维者可用 `havn access unlink --channel telegram tg:123` 达到同样效果）。已经能给机器人发消息的发送者，同样通过该链接（`/start <code>`）进行关联；以这种方式发送的普通邀请码会留给其对应的人。
 - 关联可以在任一 Agent 设置页面的 **chat apps** 下列出和删除（`GET` 和 `DELETE /me/channel-links`）。断开连接会收回该用户的配对码赋予该发送者的访问权限；通过其他方式获得的放行（`allow_from`、邀请码）保持不变。
 - 绑定到多个 Agent（`[[bindings]]`）的账号会把消息发给第一个 Agent；只有该 Agent 的所有者能为其生成配对码。
-- 关联是按渠道进行的，因此适配器的发送者 id 必须在该渠道的每个账号上都对应同一个人，Telegram 的用户 id 就是如此。`havn access list` 显示每个发送者关联到了谁。生成配对码、关联和解除关联分别以 `channel_link.code_created`、`channel_link.created` 和 `channel_link.removed` 记入审计日志。
+- 关联是按渠道进行的，因此适配器的发送者 id 必须在该渠道的每个账号上都对应同一个人，Telegram 的用户 id 就是如此。在 Lark 上，发送者是其 `union_id`，它在同一租户的所有自建应用中都对应同一个人（早先的 Lark 适配器给的是按应用区分的 `open_id`）。每条消息都会注明其发送者之前使用的 id，网关会为该账号记下它（以 `channel_sender.alias_noted` 记入审计日志），并保留旧 id 名下已有的内容：旧 id 的放行对新 id 同样有效，反之亦然（Agent 可以给其中任一个发消息），因此旧 id 的聊天、定时任务和正在发送中的回复仍能到达这个人；`allow_from` 或 `admins` 中的旧 id 仍然匹配，网关日志会提示把它替换掉。只有关联会转移到新 id，因为一个用户在每个渠道上只有一个发送者；而且只有当消息所经由的账号认识这个旧 id 时（放行过或拒绝过它，或它在那里用过配对码）才会转移：一个账号无法夺取另一个账号的发送者的关联。每个账号为每个发送者最多保留 4 个旧 id，即最新的几个以及关联被转移的那个。这里信任的是该账号的适配器：令牌泄露的适配器可以把这样的 id 声明为它选定的某个 id 的旧 id，后者随即在该渠道的每个账号上都成为那个人（见[安全模型](#security-model)）。如果新 id 已有关联，则保留它，删除旧 id 的关联。两种情况都以 `channel_link.moved` 记入审计日志，若有关联被删除，还会附带双方的用户。关联转移后，旧 id 的聊天会与新 id 的聊天一起列在 **in chat apps** 下。0.2.17 之前的网关不接受新 id，适配器会给它发送旧 id。回退：重新给出旧 id 的适配器会在原处找到它们的放行和聊天，但已转移的关联在新 id 名下，因此需要重新连接；0.2.17 之前的网关无法打开本版本迁移过的数据库，因此回退到这样的网关意味着要使用更新前所做的备份（`havn restore`），其中没有新 id，而继续给出新 id 的适配器（Lark 适配器一旦有网关接受过新 id 就会如此）会带着网关不认识的发送者连上它：其 README 说明了如何重新给出旧 id。`havn access list` 显示每个发送者关联到了谁。生成配对码、关联和解除关联分别以 `channel_link.code_created`、`channel_link.created` 和 `channel_link.removed` 记入审计日志。
 - 用 `havn invite create` 创建的邀请码照常有效：它们放行发送者，但不把发送者关联到任何人。
 
 **Web 聊天中的聊天应用聊天。** 连接之后，用户在该聊天应用中与某个 Agent 的聊天也会列在该 Agent 的 Web 聊天中，位于 **in chat apps** 下，并标注所属应用（`GET /agents/{id}/channel-chats`）；只列出用户本人的聊天，绝不包括其他人与该 Agent 的聊天。这类聊天以只读方式打开：显示其消息，以及 `/retry` 和 `/undo` 留下的版本，可以像在 Web 聊天中一样切换。消息输入框的位置会显示一行说明，指出该聊天存在于应用中并在那里继续，旁边有 **continue on the web**（`POST /agents/{id}/chats/{chat}/move`）。该操作会永久迁移聊天：它成为用户的 Web 聊天之一；如果它是应用当前的聊天，应用的下一条消息会开启一个新聊天；在其中创建的定时任务此后会投递到 Web 聊天；机器人会在应用中说明该聊天已迁移。当聊天中有回复正在进行或等待时，迁移会被拒绝；迁移与应用的消息按顺序处理，因此迁移之后不会有消息落入该聊天。机器人会注明之前已迁移的聊天，以免被误认为当前聊天。迁移以 `chat.moved_to_web` 记入审计日志。Agent 发送的文件只在用户本人的聊天（Web 聊天或已关联的聊天）中列出和下载，不包括它在聊天应用中发给其他人的文件。
@@ -1063,6 +1082,7 @@ bot_username = "acme_bot"    # Telegram 机器人的用户名，用于 https://t
 | 能力包 | 仓库 | 描述 |
 |------|-----------|-------------|
 | Browser | [havn-pack-browser](https://github.com/amplimit/havn-pack-browser) | Playwright CLI + Chromium，用于网页浏览 |
+| Video | [havn-pack-video](https://github.com/amplimit/havn-pack-video) | `/watch` 技能（claude-video）+ ffmpeg：视频的帧、缩略图拼图和字幕，提取声音供 `transcribe` 转写，以及截取片段 |
 
 <a id="license"></a>
 ## 许可证
