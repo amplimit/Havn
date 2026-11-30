@@ -27,6 +27,10 @@ const MAX_COLUMNS: usize = 60;
 const MAX_CELL_CHARS: usize = 500;
 /// Formulas of a sheet listed.
 const MAX_FORMULAS: usize = 500;
+/// The longest formula, in bytes, merged with others of the same text:
+/// Excel's limit is 8192 characters, so one longer comes from a file made
+/// otherwise and is listed on its own.
+const MAX_MERGED_FORMULA_BYTES: usize = 8192 * 4;
 const MAX_SHEETS: usize = 100;
 /// Characters of a comment's anchor quoted.
 const MAX_ANCHOR_CHARS: usize = 200;
@@ -851,10 +855,11 @@ struct Grid {
     cells: BTreeMap<(u32, u32), String>,
     formulas: Vec<String>,
     /// For each formula listed, in how many more cells the same text
-    /// stands: an array formula (as Excel's dynamic arrays spill) is given
-    /// for every cell of its range, and is listed once.
-    repeats: Vec<usize>,
-    /// The formulas listed, by their text, to their place in `formulas`.
+    /// stands, and the last of them: an array formula (as Excel's dynamic
+    /// arrays spill) is given for every cell of its range, and is listed once.
+    repeats: Vec<(usize, (u32, u32))>,
+    /// The formulas listed, by their whole text (up to
+    /// [`MAX_MERGED_FORMULA_BYTES`]), to their place in `formulas`.
     listed: HashMap<String, usize>,
     more_formulas: usize,
 }
@@ -892,9 +897,11 @@ impl Grid {
             self.cells.insert((row, col), cell_text(&value(data)));
         }
         if let Some(formula) = formula {
-            let text = cell_text(formula.trim_start_matches('='));
-            if let Some(&at) = self.listed.get(&text) {
-                self.repeats[at] += 1;
+            let formula = formula.trim_start_matches('=');
+            if let Some(&at) = self.listed.get(formula) {
+                let (more, last) = &mut self.repeats[at];
+                *more += 1;
+                *last = (row, col);
             } else if self.formulas.len() == MAX_FORMULAS {
                 self.more_formulas += 1;
             } else {
@@ -903,10 +910,19 @@ impl Grid {
                 } else {
                     cell_text(&value(data))
                 };
-                self.formulas
-                    .push(format!("- {}{}: ={text} -> {saved}", column(col), row + 1));
-                self.repeats.push(0);
-                self.listed.insert(text, self.formulas.len() - 1);
+                self.formulas.push(format!(
+                    "- {}{}: ={} -> {saved}",
+                    column(col),
+                    row + 1,
+                    cell_text(formula)
+                ));
+                self.repeats.push((0, (row, col)));
+                // Compared whole, as two formulas can differ only past what is
+                // shown; one longer than Excel allows is never merged.
+                if formula.len() <= MAX_MERGED_FORMULA_BYTES {
+                    self.listed
+                        .insert(formula.to_string(), self.formulas.len() - 1);
+                }
             }
         }
         true
@@ -1007,10 +1023,17 @@ impl Grid {
                 .formulas
                 .iter()
                 .zip(&self.repeats)
-                .map(|(line, &more)| match more {
-                    0 => line.clone(),
-                    1 => format!("{line} (the same formula in 1 more cell)"),
-                    _ => format!("{line} (the same formula in {more} more cells)"),
+                .map(|(line, &(more, (row, col)))| {
+                    let at = format!("{}{}", column(col), row + 1);
+                    match more {
+                        0 => line.clone(),
+                        1 => format!(
+                            "{line} (the same formula in 1 more cell, {at}; its value is in the table)"
+                        ),
+                        _ => format!(
+                            "{line} (the same formula in {more} more cells, the last {at}; their values are in the table)"
+                        ),
+                    }
                 })
                 .collect();
             let _ = write!(out, "Formulas:\n\n{}\n", lines.join("\n"));
@@ -1849,7 +1872,7 @@ mod tests {
         let text = sheet_text(&workbook(&format!("<sheetData>{rows}</sheetData>"))).expect("text");
         assert!(
             text.contains(
-                "- B2: =_xlfn._xlws.SORT(A2:A801) -> 2 (the same formula in 799 more cells)"
+                "- B2: =_xlfn._xlws.SORT(A2:A801) -> 2 (the same formula in 799 more cells, the last B801; their values are in the table)"
             ),
             "{text}"
         );
@@ -1858,6 +1881,19 @@ mod tests {
         assert!(text.contains("- C500: =A500*2"), "{text}");
         assert!(!text.contains("- C501:"), "{text}");
         assert!(text.contains("[301 more formulas not shown]"), "{text}");
+    }
+
+    #[test]
+    fn formulas_that_differ_past_what_is_shown_are_not_merged() {
+        let head = "1+".repeat(MAX_CELL_CHARS);
+        let rows: String = (1..=3)
+            .map(|r| format!(r#"<row r="{r}"><c r="A{r}"><f>{head}B{r}</f><v>{r}</v></c></row>"#))
+            .collect();
+        let text = sheet_text(&workbook(&format!("<sheetData>{rows}</sheetData>"))).expect("text");
+        assert!(text.contains("- A1: ="), "{text}");
+        assert!(text.contains("- A2: ="), "{text}");
+        assert!(text.contains("- A3: ="), "{text}");
+        assert!(!text.contains("the same formula"), "{text}");
     }
 
     #[test]
