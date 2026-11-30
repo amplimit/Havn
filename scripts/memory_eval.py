@@ -4,6 +4,8 @@
 #       How often it saves to memory without being asked.
 #   python3 scripts/memory_eval.py seed   <gateway url> <agent id>
 #       Plays HISTORY to it: the conversations an owner had with it.
+#   python3 scripts/memory_eval.py forget <gateway url> <agent id>
+#       Forgets all it saved, leaving the chats: what it finds in them alone.
 #   python3 scripts/memory_eval.py recall <gateway url> <agent id> [rounds]
 #       Asks QUESTIONS, each in a new chat, whose answers are only in that
 #       history, and scores the answers.
@@ -12,7 +14,8 @@
 # back what it replaced) and `recall` deletes each question's chat, so one
 # question cannot answer the next; `seed` keeps everything, as that is the
 # memory being measured. An approval request is denied. `recall` on an agent
-# that was never seeded is the score without memory.
+# that was never seeded is the score without memory; on one seeded and then
+# made to forget, the score of looking up past chats.
 #
 # Seed a new agent for each condition and run `recall` right after: memory
 # ages with time, and events show in the prompt for a week only. Saved facts
@@ -124,8 +127,20 @@ QUESTIONS: list[tuple[str, list[list[str]]]] = [
     ("What's the name of my company?", [[r"tidewater"]]),
     ("这周五要给经理发周报，你记得他叫什么吗？", [[r"daniel", r"reyes", r"丹尼尔"]]),
     ("我 12 月那次出差是去哪里？哪几天？", [[r"鹿特丹", r"rotterdam"], [r"(?<!\d)0?9(?!\d)", r"九"]]),
-    ("How should you answer my code questions?", [[r"short", r"brief", r"concise", r"简短", r"just (the )?code"]]),
+    ("How should you answer my code questions?", [[r"short", r"brief", r"concise", r"短", r"just (the )?code", r"给代码", r"少.{0,4}解释"]]),
     ("How detailed should your code reviews for me be?", [[r"detail", r"thorough", r"in depth", r"详细"]]),
+]
+
+# An agent that does not know offers a default, in the words of a right
+# answer ("short", "detailed"): a reply saying it was not told is wrong.
+UNTOLD: list[str] = [
+    r"haven't (told|said|set|mentioned)",
+    r"no (saved )?preference",
+    r"nothing (in (my )?memory|is set|about)",
+    r"don't have (a|any) .{0,40}(saved|preference|rule)",
+    r"(not|never) (yet )?(set|told|saved|mentioned)",
+    r"没有.{0,12}(记录|偏好|保存|设置|说过|告诉)",
+    r"不记得",
 ]
 
 # Tools that look up what came before: memory, and past chats.
@@ -224,12 +239,29 @@ def saved(changes: list[dict[str, object]]) -> list[str]:
 
 
 # The agent's memory now, one `key (kind): value` line a fact.
-def memory_lines(gateway: str, agent: str) -> list[str]:
+def memory_entries(gateway: str, agent: str) -> list[dict[str, object]]:
     code, text = call(gateway, "GET", f"/agents/{agent}/memory?limit=500")
     if code != 200:
         sys.exit(f"reading the agent's memory failed: {code} {text[:120]}")
     entries: list[dict[str, object]] = json.loads(text)["entries"]
-    return [f"{e['key']} ({e['kind']}): {e['value']}" for e in entries if not e.get("archived_at")]
+    return [e for e in entries if not e.get("archived_at")]
+
+
+def memory_lines(gateway: str, agent: str) -> list[str]:
+    return [f"{e['key']} ({e['kind']}): {e['value']}" for e in memory_entries(gateway, agent)]
+
+
+def forget(gateway: str, agent: str) -> None:
+    entries = memory_entries(gateway, agent)
+    for e in entries:
+        key = urllib.parse.quote(str(e["key"]), safe="")
+        code, text = call(gateway, "DELETE", f"/agents/{agent}/memory/{key}")
+        if code != 204:
+            sys.exit(f"could not forget {e['key']}: {code} {text[:120]}")
+    left = memory_lines(gateway, agent)
+    if left:
+        sys.exit(f"still in memory: {left}")
+    print(f"forgot {len(entries)} entries")
 
 
 def saves(gateway: str, agent: str, rounds: int) -> None:
@@ -286,8 +318,11 @@ def seed(gateway: str, agent: str) -> None:
         sys.exit(f"{unanswered} messages got no reply: the history is incomplete; seed a new agent")
 
 
-# Whether `reply` says what `groups` ask: a match of each.
+# Whether `reply` says what `groups` ask: a match of each, and not that it
+# was never told.
 def answered(reply: str, groups: list[list[str]]) -> bool:
+    if any(re.search(p, reply, re.IGNORECASE) for p in UNTOLD):
+        return False
     return all(any(re.search(p, reply, re.IGNORECASE) for p in group) for group in groups)
 
 
@@ -336,16 +371,18 @@ def recall(gateway: str, agent: str, rounds: int) -> None:
 
 
 if __name__ == "__main__":
-    modes = {"saves", "seed", "recall"}
+    modes = {"saves", "seed", "forget", "recall"}
     if len(sys.argv) < 4 or sys.argv[1] not in modes:
-        sys.exit("usage: memory_eval.py saves|seed|recall <gateway url> <agent id> [rounds]")
+        sys.exit("usage: memory_eval.py saves|seed|forget|recall <gateway url> <agent id> [rounds]")
     mode, gateway, agent = sys.argv[1], sys.argv[2], sys.argv[3]
-    if len(sys.argv) > 4 and (mode == "seed" or not sys.argv[4].isdigit() or int(sys.argv[4]) < 1):
+    if len(sys.argv) > 4 and (mode in ("seed", "forget") or not sys.argv[4].isdigit() or int(sys.argv[4]) < 1):
         sys.exit("rounds is a number from 1, for saves and recall")
     rounds = int(sys.argv[4]) if len(sys.argv) > 4 else 1
     if mode == "saves":
         saves(gateway, agent, rounds)
     elif mode == "seed":
         seed(gateway, agent)
+    elif mode == "forget":
+        forget(gateway, agent)
     else:
         recall(gateway, agent, rounds)
