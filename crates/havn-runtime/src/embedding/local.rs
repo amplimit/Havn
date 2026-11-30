@@ -7,12 +7,13 @@
 //!   ~80 MB of platform-specific native libs during `cargo build`,
 //!   which is a meaningful first-build cost shock for operators who
 //!   don't actually want local embeddings.
-//! - The model file itself is another ~30-200 MB lazy download to
-//!   `~/.cache/havn/models` on first use.
+//! - The model file itself is another ~30-200 MB lazy download, to
+//!   the configured `cache_dir` (the workspace's `.havn/models` by
+//!   default) on first use.
 //!
-//! **How to enable:** add `fastembed = "5"` to `havn-runtime`'s
-//! `[dependencies]` and build with `--features local-embed`. With
-//! that combo the `LocalEmbedder` you get from
+//! **How to enable:** build `havn-runtime` with `--features
+//! local-embed`, which turns on its optional `fastembed` dependency.
+//! Then the `LocalEmbedder` you get from
 //! [`super::EmbeddingConfig::Local`] is a real implementation
 //! using `BAAI/bge-small-en-v1.5` (384d) by default.
 //!
