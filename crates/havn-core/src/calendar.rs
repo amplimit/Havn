@@ -9,16 +9,139 @@
 //! unrestricted). A local time skipped by a DST change runs right after the
 //! change; one repeated by it runs once, the first time.
 
-use chrono::{DateTime, Datelike as _, Days, LocalResult, NaiveDate, TimeZone as _, Utc};
-use chrono_tz::Tz;
+use chrono::{DateTime, NaiveDateTime, Timelike as _, Utc};
+use jiff::tz::{AmbiguousOffset, TimeZone};
 
 /// Days searched ahead for the next run: four years and a day, enough for
 /// February 29.
 const SEARCH_DAYS: u64 = 4 * 366 + 1;
 
+/// An IANA time zone, from the time zone database built into Havn (jiff's;
+/// issue #201), so it does not depend on the host's or the sandbox's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Zone {
+    name: String,
+    zone: TimeZone,
+}
+
+impl Zone {
+    /// The zone named `name`, in any letter case; its name is the
+    /// database's spelling (`asia/shanghai` is `Asia/Shanghai`).
+    #[must_use]
+    pub fn named(name: &str) -> Option<Self> {
+        let zone = TimeZone::get(name.trim()).ok()?;
+        let name = zone.iana_name()?.to_string();
+        Some(Self { name, zone })
+    }
+
+    #[must_use]
+    pub fn utc() -> Self {
+        Self {
+            name: "UTC".to_string(),
+            zone: TimeZone::UTC,
+        }
+    }
+
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// `at` in this zone, written with `format` (strftime, as chrono's
+    /// `format`: `%a %Y-%m-%d %H:%M`, `%:z`).
+    #[must_use]
+    pub fn format(&self, at: DateTime<Utc>, format: &str) -> String {
+        timestamp(at).map_or_else(
+            || at.format(format).to_string(),
+            |t| {
+                t.to_zoned_datetime(self.zone.clone())
+                    .strftime(format)
+                    .to_string()
+            },
+        )
+    }
+
+    /// The day of the week of `at` in this zone, Monday 0 to Sunday 6.
+    #[must_use]
+    pub fn days_from_monday(&self, at: DateTime<Utc>) -> usize {
+        timestamp(at).map_or(0, |t| {
+            usize::try_from(
+                t.to_zoned_datetime(self.zone.clone())
+                    .weekday()
+                    .to_monday_zero_offset(),
+            )
+            .unwrap_or(0)
+        })
+    }
+
+    /// The instant local time `local` is in this zone: the first when a
+    /// change back repeats it, none when a change forward skips it.
+    #[must_use]
+    pub fn earliest(&self, local: NaiveDateTime) -> Option<DateTime<Utc>> {
+        self.instant(civil(local)?)
+    }
+
+    fn instant(&self, local: jiff::civil::DateTime) -> Option<DateTime<Utc>> {
+        let at = self.zone.to_ambiguous_zoned_datetime(local);
+        match at.offset() {
+            AmbiguousOffset::Unambiguous { .. } | AmbiguousOffset::Fold { .. } => {
+                chrono_of(at.earlier().ok()?.timestamp())
+            }
+            AmbiguousOffset::Gap { .. } => None,
+        }
+    }
+
+    /// The instant local time `local` is, or when a change forward skips
+    /// it, the first local time after it, within the three hours a change
+    /// can skip.
+    fn instant_or_after_gap(&self, local: jiff::civil::DateTime) -> Option<DateTime<Utc>> {
+        self.instant(local).or_else(|| {
+            (1..=180).find_map(|minutes| {
+                self.instant(
+                    local
+                        .checked_add(jiff::SignedDuration::from_mins(minutes))
+                        .ok()?,
+                )
+            })
+        })
+    }
+}
+
+impl std::fmt::Display for Zone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.name)
+    }
+}
+
+fn timestamp(at: DateTime<Utc>) -> Option<jiff::Timestamp> {
+    jiff::Timestamp::new(
+        at.timestamp(),
+        i32::try_from(at.timestamp_subsec_nanos()).ok()?,
+    )
+    .ok()
+}
+
+fn chrono_of(at: jiff::Timestamp) -> Option<DateTime<Utc>> {
+    DateTime::from_timestamp(at.as_second(), u32::try_from(at.subsec_nanosecond()).ok()?)
+}
+
+fn civil(local: NaiveDateTime) -> Option<jiff::civil::DateTime> {
+    use chrono::Datelike as _;
+    jiff::civil::DateTime::new(
+        i16::try_from(local.year()).ok()?,
+        i8::try_from(local.month()).ok()?,
+        i8::try_from(local.day()).ok()?,
+        i8::try_from(local.hour()).ok()?,
+        i8::try_from(local.minute()).ok()?,
+        i8::try_from(local.second()).ok()?,
+        0,
+    )
+    .ok()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Calendar {
-    zone: Tz,
+    zone: Zone,
     expr: String,
     minutes: u64,
     hours: u32,
@@ -37,9 +160,7 @@ const WEEKDAYS: [&str; 7] = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 impl Calendar {
     /// `expr` in the zone named `zone`.
     pub fn parse(zone: &str, expr: &str) -> Result<Self, String> {
-        let zone: Tz = zone
-            .parse()
-            .map_err(|_| format!("{zone:?} is not an IANA time zone"))?;
+        let zone = Zone::named(zone).ok_or_else(|| format!("{zone:?} is not an IANA time zone"))?;
         let fields: Vec<&str> = expr.split_whitespace().collect();
         let [minute, hour, day, month, weekday] = fields[..] else {
             return Err(format!(
@@ -118,6 +239,12 @@ impl Calendar {
         self.zone.name()
     }
 
+    /// The zone the schedule runs in.
+    #[must_use]
+    pub fn time_zone(&self) -> &Zone {
+        &self.zone
+    }
+
     #[must_use]
     pub fn expr(&self) -> &str {
         &self.expr
@@ -127,41 +254,35 @@ impl Calendar {
     /// years.
     #[must_use]
     pub fn next_after(&self, after: DateTime<Utc>) -> Option<DateTime<Utc>> {
-        let start = after.with_timezone(&self.zone).date_naive();
-        for offset in 0..SEARCH_DAYS {
-            let date = start.checked_add_days(Days::new(offset))?;
-            if !self.runs_on(date) {
-                continue;
-            }
-            for hour in (0_u32..24).filter(|h| self.hours & (1_u32 << h) != 0) {
-                for minute in (0_u32..60).filter(|m| self.minutes & (1_u64 << m) != 0) {
-                    let Some(local) = date.and_hms_opt(hour, minute, 0) else {
-                        continue;
-                    };
-                    let at = match self.zone.from_local_datetime(&local) {
-                        LocalResult::Single(t) | LocalResult::Ambiguous(t, _) => t,
-                        // Skipped by a DST change: the first time after it.
-                        LocalResult::None => match first_after_gap(self.zone, local) {
-                            Some(t) => t,
-                            None => continue,
-                        },
-                    };
-                    let at = at.with_timezone(&Utc);
-                    if at > after {
-                        return Some(at);
+        let mut date = timestamp(after)?
+            .to_zoned_datetime(self.zone.zone.clone())
+            .date();
+        for _ in 0..SEARCH_DAYS {
+            if self.runs_on(date) {
+                for hour in (0_i8..24).filter(|h| self.hours & (1_u32 << h) != 0) {
+                    for minute in (0_i8..60).filter(|m| self.minutes & (1_u64 << m) != 0) {
+                        // A time skipped by a DST change: the first time after it.
+                        let Some(at) = self.zone.instant_or_after_gap(date.at(hour, minute, 0, 0))
+                        else {
+                            continue;
+                        };
+                        if at > after {
+                            return Some(at);
+                        }
                     }
                 }
             }
+            date = date.tomorrow().ok()?;
         }
         None
     }
 
-    fn runs_on(&self, date: NaiveDate) -> bool {
+    fn runs_on(&self, date: jiff::civil::Date) -> bool {
         if self.months & (1_u16 << date.month()) == 0 {
             return false;
         }
         let day = self.days & (1_u32 << date.day()) != 0;
-        let weekday = self.weekdays & (1_u8 << date.weekday().num_days_from_sunday()) != 0;
+        let weekday = self.weekdays & (1_u8 << date.weekday().to_sunday_zero_offset()) != 0;
         match (self.any_day, self.any_weekday) {
             (true, true) => true,
             (false, true) => day,
@@ -169,18 +290,6 @@ impl Calendar {
             (false, false) => day || weekday,
         }
     }
-}
-
-/// The first local time after `skipped` that exists in `zone`, within the
-/// three hours a DST change can skip.
-fn first_after_gap(zone: Tz, skipped: chrono::NaiveDateTime) -> Option<DateTime<Tz>> {
-    (1..=180).find_map(|minutes| {
-        let local = skipped.checked_add_signed(chrono::Duration::minutes(minutes))?;
-        match zone.from_local_datetime(&local) {
-            LocalResult::Single(t) | LocalResult::Ambiguous(t, _) => Some(t),
-            LocalResult::None => None,
-        }
-    })
 }
 
 /// The values one field allows, as bits; `names[i]` stands for
@@ -238,6 +347,34 @@ mod tests {
 
     fn utc(s: &str) -> DateTime<Utc> {
         s.parse().unwrap()
+    }
+
+    #[test]
+    fn zones_by_name_format_and_local_times() {
+        let berlin = Zone::named("europe/berlin").unwrap();
+        assert_eq!(berlin.name(), "Europe/Berlin");
+        assert_eq!(berlin.to_string(), "Europe/Berlin");
+        assert!(Zone::named("Mars/Base").is_none());
+        assert_eq!(Zone::utc().name(), "UTC");
+        let at = utc("2026-11-20T08:30:00Z");
+        assert_eq!(
+            berlin.format(at, "%a %Y-%m-%d %H:%M"),
+            "Fri 2026-11-20 09:30"
+        );
+        assert_eq!(berlin.format(at, "%:z"), "+01:00");
+        assert_eq!(Zone::utc().format(at, "%:z"), "+00:00");
+        assert_eq!(berlin.days_from_monday(at), 4);
+        let local = |s: &str| NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M").unwrap();
+        // Skipped by the change to summer time; the first of the two in autumn.
+        assert_eq!(berlin.earliest(local("2026-03-29 02:30")), None);
+        assert_eq!(
+            berlin.earliest(local("2026-10-25 02:30")),
+            Some(utc("2026-10-25T00:30:00Z"))
+        );
+        assert_eq!(
+            berlin.earliest(local("2026-06-01 08:00")),
+            Some(utc("2026-06-01T06:00:00Z"))
+        );
     }
 
     #[test]

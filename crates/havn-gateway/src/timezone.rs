@@ -4,8 +4,7 @@
 //! user says where they are; running agents of the user get the change at
 //! once.
 
-use std::str::FromStr as _;
-
+use havn_core::calendar::Zone;
 use havn_core::{AgentId, UserId};
 use havn_proto::{GatewayToAgent, GatewayToolSpec, TimezoneUpdate};
 use serde_json::{Value, json};
@@ -20,15 +19,8 @@ pub const TOOL_NAME: &str = "set_timezone";
 /// `Asia/Shanghai`).
 pub fn canonical(name: &str) -> Result<String, String> {
     let name = name.trim();
-    chrono_tz::Tz::from_str(name)
-        .ok()
-        .or_else(|| {
-            chrono_tz::TZ_VARIANTS
-                .iter()
-                .copied()
-                .find(|tz| tz.name().eq_ignore_ascii_case(name))
-        })
-        .map(|tz| tz.name().to_string())
+    Zone::named(name)
+        .map(|zone| zone.name().to_string())
         .ok_or_else(|| {
             format!("{name:?} is not an IANA time zone such as Europe/Berlin or Asia/Shanghai")
         })

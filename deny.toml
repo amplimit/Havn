@@ -9,12 +9,11 @@ yanked = "warn"
 # workspace crate (cargo-deny's default `unmaintained = "workspace"`), so one
 # reached only through other crates needs no entry here.
 ignore = [
-    # chrono and chrono-tz are flagged unmaintained (RUSTSEC-2026-0543,
-    # RUSTSEC-2026-0555); no vulnerability is reported. Every crate uses them for
-    # timestamps and time zones; a move to a maintained library is #201. Remove
-    # when it is done.
+    # chrono is flagged unmaintained (RUSTSEC-2026-0543); no vulnerability is
+    # reported. Havn's crates use it for timestamps, and calamine, oauth2, rmcp
+    # and sqlx depend on it, so it stays until they move (#376). Time zones are
+    # jiff's (#201).
     "RUSTSEC-2026-0543",
-    "RUSTSEC-2026-0555",
     # curve25519-dalek's AVX-512 backend miscomputes scalar multiplication
     # (RUSTSEC-2026-0620). Its only user is x25519-dalek under age, which pins
     # curve25519-dalek ^4 (age 0.12 too); 4.x uses that backend only when built

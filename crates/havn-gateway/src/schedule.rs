@@ -6,7 +6,8 @@
 
 use std::str::FromStr as _;
 
-use chrono::{DateTime, Duration as ChronoDuration, NaiveDateTime, TimeZone as _, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, NaiveDateTime, Utc};
+use havn_core::calendar::Zone;
 use havn_core::{AgentId, CronJobId, UserId};
 use havn_db::repo::cron::{self, NewCronJob, Schedule};
 use havn_proto::GatewayToolSpec;
@@ -250,8 +251,7 @@ async fn schedule_of(
         if instant <= now {
             return Err(format!(
                 "{at} is in the past (it is now {} in {zone_name})",
-                now.with_timezone(&zone(&zone_name))
-                    .format("%Y-%m-%d %H:%M")
+                zone(&zone_name).format(now, "%Y-%m-%d %H:%M")
             ));
         }
         return Ok((Schedule::At { instant }, instant));
@@ -280,8 +280,8 @@ async fn schedule_of(
     Ok((Schedule::Calendar(calendar), first))
 }
 
-fn zone(name: &str) -> chrono_tz::Tz {
-    name.parse().unwrap_or(chrono_tz::Tz::UTC)
+fn zone(name: &str) -> Zone {
+    Zone::named(name).unwrap_or_else(Zone::utc)
 }
 
 /// A time with an offset (RFC 3339), or a local `YYYY-MM-DD HH:MM` in
@@ -309,9 +309,7 @@ fn parse_time(at: &str, zone_name: &str) -> Result<DateTime<Utc>, String> {
     .find_map(|f| NaiveDateTime::parse_from_str(at, f).ok())
     .ok_or_else(|| format!("{at:?} is not a time like 2026-11-16 17:00"))?;
     zone(zone_name)
-        .from_local_datetime(&local)
-        .earliest()
-        .map(|t| t.with_timezone(&Utc))
+        .earliest(local)
         .ok_or_else(|| format!("{at} does not exist in {zone_name} (a daylight-saving change)"))
 }
 
@@ -366,9 +364,7 @@ async fn create(
         job.id,
         job.name,
         crate::cron::describe_schedule(&job.schedule),
-        first
-            .with_timezone(&zone(&zone_name))
-            .format("%a %Y-%m-%d %H:%M"),
+        zone(&zone_name).format(first, "%a %Y-%m-%d %H:%M"),
     ))
 }
 
@@ -430,12 +426,9 @@ async fn list(
         let last = match last {
             Some(run) if run.error.is_some() => format!(
                 ", last run {} failed",
-                run.started_at.with_timezone(&tz).format("%m-%d %H:%M")
+                tz.format(run.started_at, "%m-%d %H:%M")
             ),
-            Some(run) => format!(
-                ", last run {}",
-                run.started_at.with_timezone(&tz).format("%m-%d %H:%M")
-            ),
+            Some(run) => format!(", last run {}", tz.format(run.started_at, "%m-%d %H:%M")),
             None => String::new(),
         };
         out.push_str(&format!(
@@ -444,10 +437,7 @@ async fn list(
             job.name,
             crate::cron::describe_schedule(&job.schedule),
             if job.enabled {
-                format!(
-                    "next {}",
-                    job.next_run_at.with_timezone(&tz).format("%a %m-%d %H:%M")
-                )
+                format!("next {}", tz.format(job.next_run_at, "%a %m-%d %H:%M"))
             } else if done(&job) {
                 "done".to_string()
             } else {
