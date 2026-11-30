@@ -77,7 +77,7 @@ htmd = "0.5"
 pdf-extract = "0.12"
 # Text of Word and Excel files sent in a chat (issue #106), read in the
 # gateway's converter child like PDFs.
-calamine = { version = "0.38", default-features = false, features = ["dates"] }
+calamine = { version = "0.39", default-features = false, features = ["dates"] }
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 quick-xml = "0.42"
 # `havn backup` archives (issue #163).
