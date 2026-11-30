@@ -1044,7 +1044,7 @@ Pull requests are welcome. Before yours is merged, sign the [Contributor License
 
     I have read the CLA and I sign it.
 
-The `cla` check on the pull request says whether every author has signed; signatures are kept on the `cla-signatures` branch. The agreement lets Havn's copyright holder offer it under other terms as well as the AGPL; you keep the copyright in your contributions.
+The `cla` check on the pull request says whether its opener, every commit author and every co-author has signed; a commit's author email has to be linked to a GitHub account for it to count. Signatures are kept on the `cla-signatures` branch, with the version of the agreement signed. The agreement lets Havn's copyright holder offer it under other terms as well as the AGPL; you keep the copyright in your contributions.
 
 ## License
 
