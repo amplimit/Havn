@@ -114,11 +114,9 @@ impl std::fmt::Display for Zone {
 }
 
 fn timestamp(at: DateTime<Utc>) -> Option<jiff::Timestamp> {
-    jiff::Timestamp::new(
-        at.timestamp(),
-        i32::try_from(at.timestamp_subsec_nanos()).ok()?,
-    )
-    .ok()
+    // chrono writes a leap second as nanoseconds past a second's worth.
+    let nanos = at.timestamp_subsec_nanos().min(999_999_999);
+    jiff::Timestamp::new(at.timestamp(), i32::try_from(nanos).ok()?).ok()
 }
 
 fn chrono_of(at: jiff::Timestamp) -> Option<DateTime<Utc>> {
@@ -237,12 +235,6 @@ impl Calendar {
     #[must_use]
     pub fn zone(&self) -> &str {
         self.zone.name()
-    }
-
-    /// The zone the schedule runs in.
-    #[must_use]
-    pub fn time_zone(&self) -> &Zone {
-        &self.zone
     }
 
     #[must_use]
