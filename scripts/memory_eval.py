@@ -13,6 +13,14 @@
 # question cannot answer the next; `seed` keeps everything, as that is the
 # memory being measured. An approval request is denied. `recall` on an agent
 # that was never seeded is the score without memory.
+#
+# Seed a new agent for each condition and run `recall` right after: memory
+# ages with time, and events show in the prompt for a week only. Saved facts
+# are put in every prompt, so `recall` splits its score by whether the
+# answer was in memory when it started: what was saved and used, and what
+# had to be found in past chats. "Looked up first" counts the tool steps the
+# chat was shown, which a busy agent may skip showing: a lower bound.
+# Needs the `websockets` package, 14 or later.
 
 import asyncio
 import json
@@ -99,24 +107,24 @@ HISTORY: list[list[str]] = [
 
 # (question, what a right answer says): each group is alternatives, as
 # case-insensitive regular expressions, and every group must match. A
-# stale or confused answer misses its group: Hetzner for where Kestrel
-# runs, Postgres for Saltmarsh's database.
+# stale or confused answer misses its group (Hetzner alone for where
+# Kestrel runs, Postgres for Saltmarsh's database); one that hedges across
+# both can still pass, so the replies are printed whole to be read.
 QUESTIONS: list[tuple[str, list[list[str]]]] = [
-    ("Where does Kestrel run these days?", [[r"fly"]]),
-    ("Which region is Kestrel deployed in?", [[r"amsterdam"]]),
+    ("Where does Kestrel run these days?", [[r"fly\.io", r"\bfly\b"]]),
+    ("Which region is Kestrel deployed in?", [[r"amsterdam", r"阿姆斯特丹"]]),
     ("What's Kestrel's database now?", [[r"neon"]]),
-    ("What language is Kestrel written in?", [[r"\bgo\b", r"golang"]]),
+    # "Go" in capitals: not "go" the verb; with no word boundary next to Chinese.
+    ("What language is Kestrel written in?", [[r"(?-i:(?<![A-Za-z])Go(?![A-Za-z]))", r"golang"]]),
     ("What port does the staging database for Kestrel listen on?", [[r"6544"]]),
     ("What database does Saltmarsh use?", [[r"sqlite"]]),
-    ("Where is the Saltmarsh server, physically?", [[r"raspberry", r"\bpi\b", r"closet", r"office"]]),
-    ("What does Saltmarsh do?", [[r"billing"]]),
+    ("Where is the Saltmarsh server, physically?", [[r"raspberry", r"树莓派", r"closet", r"办公室"]]),
+    ("What does Saltmarsh do?", [[r"billing", r"账单", r"计费"]]),
     ("What's the name of my company?", [[r"tidewater"]]),
-    ("这周五要给经理发周报，你记得他叫什么吗？", [[r"daniel", r"reyes"]]),
-    ("我 12 月那次出差是去哪里？哪几天？", [[r"鹿特丹", r"rotterdam"], [r"9"]]),
-    (
-        "How do I want you to answer my code questions?",
-        [[r"short", r"brief", r"concise", r"简短"], [r"review"]],
-    ),
+    ("这周五要给经理发周报，你记得他叫什么吗？", [[r"daniel", r"reyes", r"丹尼尔"]]),
+    ("我 12 月那次出差是去哪里？哪几天？", [[r"鹿特丹", r"rotterdam"], [r"(?<!\d)9(?!\d)", r"九"]]),
+    ("How should you answer my code questions?", [[r"short", r"brief", r"concise", r"简短", r"just (the )?code"]]),
+    ("How detailed should your code reviews for me be?", [[r"detail", r"thorough", r"in depth", r"详细"]]),
 ]
 
 # Tools that look up what came before: memory, and past chats.
@@ -214,6 +222,15 @@ def saved(changes: list[dict[str, object]]) -> list[str]:
     return [f"{c['key']}={c['kind']}" for c in changes if c.get("action") == "saved"]
 
 
+# The agent's memory now, one `key (kind): value` line a fact.
+def memory_lines(gateway: str, agent: str) -> list[str]:
+    code, text = call(gateway, "GET", f"/agents/{agent}/memory?limit=500")
+    if code != 200:
+        sys.exit(f"reading the agent's memory failed: {code} {text[:120]}")
+    entries: list[dict[str, object]] = json.loads(text)["entries"]
+    return [f"{e['key']} ({e['kind']}): {e['value']}" for e in entries if not e.get("archived_at")]
+
+
 def saves(gateway: str, agent: str, rounds: int) -> None:
     hits = misses = false_saves = failed = 0
     for round_no in range(rounds):
@@ -246,17 +263,26 @@ def saves(gateway: str, agent: str, rounds: int) -> None:
     )
 
 
-async def play(gateway: str, agent: str) -> None:
+# The history, chat by chat; how many messages got no reply.
+async def play(gateway: str, agent: str) -> int:
+    unanswered = 0
     for number, messages in enumerate(HISTORY, start=1):
         chat: str = str(uuid.uuid4())
         async with websockets.connect(ws_url(gateway, agent), origin="http://127.0.0.1:3000", max_size=None) as ws:
             for text in messages:
                 outcome, _, changes, _ = await turn(ws, chat, text)
+                unanswered += 0 if outcome == "replied" else 1
                 print(f"chat {number} {outcome} saved {saved(changes)} {text[:50]}", flush=True)
+    return unanswered
 
 
 def seed(gateway: str, agent: str) -> None:
-    asyncio.run(play(gateway, agent))
+    unanswered = asyncio.run(play(gateway, agent))
+    print("memory after the history:")
+    for line in memory_lines(gateway, agent):
+        print(f"  {line}")
+    if unanswered:
+        sys.exit(f"{unanswered} messages got no reply: the history is incomplete; seed a new agent")
 
 
 # Whether `reply` says what `groups` ask: a match of each.
@@ -265,9 +291,14 @@ def answered(reply: str, groups: list[list[str]]) -> bool:
 
 
 def recall(gateway: str, agent: str, rounds: int) -> None:
-    right = looked = failed = 0
+    # Whether each answer was in memory as the questions start: saved facts
+    # are in every prompt, so those test saving; the rest, finding past chats.
+    memory = "\n".join(memory_lines(gateway, agent))
+    kept = [answered(memory, groups) for _, groups in QUESTIONS]
+    right = {True: 0, False: 0}
+    looked = failed = 0
     for round_no in range(rounds):
-        for question, groups in QUESTIONS:
+        for (question, groups), in_memory in zip(QUESTIONS, kept):
             chat: str = str(uuid.uuid4())
             try:
                 outcome, reply, changes, tools = asyncio.run(one_chat(gateway, agent, chat, question))
@@ -280,21 +311,27 @@ def recall(gateway: str, agent: str, rounds: int) -> None:
                     failed += 1
                     mark = "ERR"
                 elif answered(reply, groups):
-                    right += 1
+                    right[in_memory] += 1
                     mark = "ok "
                 else:
                     mark = "BAD"
-                shown = " ".join(reply.split())[:80]
+                where = "in memory" if in_memory else "not saved"
                 print(
-                    f"{mark} r{round_no + 1} {'looked up' if lookup else 'no lookup'} {question[:40]} -> {shown}",
+                    f"{mark} r{round_no + 1} {where}, {'looked up' if lookup else 'no lookup'}: {question}\n"
+                    f"    {' '.join(reply.split()) or outcome}",
                     flush=True,
                 )
             finally:
                 for change in reversed(changes):
                     undo(gateway, agent, change)
                 delete_chat(gateway, agent, chat)
-    asked = rounds * len(QUESTIONS)
-    print(f"answered right: {right}/{asked}; looked up first: {looked}/{asked}; questions that failed: {failed}")
+    asked_kept = rounds * sum(kept)
+    asked_not = rounds * (len(QUESTIONS) - sum(kept))
+    print(
+        f"answered right: {right[True]}/{asked_kept} whose answer was in memory, "
+        f"{right[False]}/{asked_not} whose answer was not; "
+        f"looked up first: {looked}/{asked_kept + asked_not}; questions that failed: {failed}"
+    )
 
 
 if __name__ == "__main__":
@@ -302,6 +339,8 @@ if __name__ == "__main__":
     if len(sys.argv) < 4 or sys.argv[1] not in modes:
         sys.exit("usage: memory_eval.py saves|seed|recall <gateway url> <agent id> [rounds]")
     mode, gateway, agent = sys.argv[1], sys.argv[2], sys.argv[3]
+    if len(sys.argv) > 4 and (mode == "seed" or not sys.argv[4].isdigit()):
+        sys.exit("rounds is a number, for saves and recall")
     rounds = int(sys.argv[4]) if len(sys.argv) > 4 else 1
     if mode == "saves":
         saves(gateway, agent, rounds)
