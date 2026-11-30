@@ -375,6 +375,54 @@ pub async fn forget(
     }
 }
 
+/// `GET /agents/:id/dreaming`: whether a dreaming pass runs (issue
+/// #336), when the last one ran, and its report.
+pub async fn dreaming(
+    State(state): State<AppState>,
+    user: AuthedUser,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let agent = crate::api::agents::resolve_agent(&id, &user, &state).await?;
+    let status: serde_json::Value = crate::api::agents::agent_data(
+        &state,
+        user.id,
+        agent.id,
+        havn_proto::DataQuery::Dreaming { start: false },
+        false,
+    )
+    .await?;
+    Ok(Json(status))
+}
+
+/// `POST /agents/:id/dreaming`: start a dreaming pass now, unless one
+/// runs; the status as `GET` gives it, with `started`.
+pub async fn dream(
+    State(state): State<AppState>,
+    user: AuthedUser,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let agent = crate::api::agents::resolve_agent(&id, &user, &state).await?;
+    let status: serde_json::Value = crate::api::agents::agent_data(
+        &state,
+        user.id,
+        agent.id,
+        havn_proto::DataQuery::Dreaming { start: true },
+        false,
+    )
+    .await?;
+    if status.get("started").and_then(serde_json::Value::as_bool) == Some(true) {
+        audit::record_agent_action(
+            &state.db,
+            user.id,
+            agent.id,
+            "memory.dreaming.started",
+            serde_json::json!({}),
+        )
+        .await;
+    }
+    Ok(Json(status))
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used, clippy::unwrap_used)]

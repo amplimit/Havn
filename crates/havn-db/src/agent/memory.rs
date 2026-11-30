@@ -594,6 +594,39 @@ pub async fn sources(pool: &SqlitePool, memory_id: &str) -> Result<Vec<String>> 
     Ok(rows.into_iter().map(|(turn,)| turn).collect())
 }
 
+/// The active private entries a pass checks against the chats (issue
+/// #336): those likely to change (projects, events) first, then the most
+/// recalled, at most `limit`. Public entries are the owner's, and stay.
+pub async fn list_to_check(pool: &SqlitePool, limit: u32) -> Result<Vec<Entry>> {
+    let rows: Vec<EntryRow> = sqlx::query_as::<_, EntryRow>(
+        "SELECT id, key, value, kind, source, ttl_days, archived_at, created_at, updated_at, \
+                recall_count, last_recalled_at, supersedes_id, visibility, suggested_public \
+         FROM memory \
+         WHERE archived_at IS NULL AND visibility = 'private' \
+         ORDER BY CASE kind WHEN 'project' THEN 0 WHEN 'event' THEN 0 ELSE 1 END, \
+                  recall_count DESC, updated_at DESC, id \
+         LIMIT ?1",
+    )
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().map(Entry::from).collect())
+}
+
+/// Mark active entry `id` as inferred, not told (issue #336): the chats
+/// show less certainty than it states. False when `id` is not active or
+/// already inferred.
+pub async fn mark_inferred(pool: &SqlitePool, id: &str) -> Result<bool> {
+    let res = sqlx::query(
+        "UPDATE memory SET source = ?1 WHERE id = ?2 AND archived_at IS NULL AND source != ?1",
+    )
+    .bind(Source::AgentInferred.as_str())
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(res.rows_affected() == 1)
+}
+
 /// Bump `recall_count` and `last_recalled_at` for every active row whose
 /// id is in `ids`. Single SQL statement — no per-row round trip.
 /// Called from [`search`] after fetching hits.
@@ -1101,6 +1134,52 @@ mod tests {
             ttl_days: None,
             visibility: VisibilityRule::Keep,
         }
+    }
+
+    #[tokio::test]
+    async fn facts_to_check_put_what_changes_first_and_leave_public_ones() {
+        let pool = connect_in_memory().await.expect("connect");
+        let new = |key: &'static str, kind: Kind| NewEntry {
+            key,
+            value: "v",
+            kind,
+            source: Source::UserTold,
+            ttl_days: None,
+            visibility: VisibilityRule::Keep,
+        };
+        remember(&pool, new("user.name", Kind::Identity))
+            .await
+            .expect("remember");
+        remember(&pool, new("pref.short", Kind::Preference))
+            .await
+            .expect("remember");
+        remember(&pool, new("project.kestrel", Kind::Project))
+            .await
+            .expect("remember");
+        remember(&pool, new("public.motto", Kind::Identity))
+            .await
+            .expect("remember");
+        set_visibility(&pool, "public.motto", None, Visibility::Public)
+            .await
+            .expect("public");
+        let recalled = get(&pool, "pref.short").await.expect("get").expect("entry");
+        bump_recall_for(&pool, std::slice::from_ref(&recalled.id))
+            .await
+            .expect("bump");
+        let keys: Vec<String> = list_to_check(&pool, 10)
+            .await
+            .expect("list")
+            .into_iter()
+            .map(|e| e.key)
+            .collect();
+        assert_eq!(keys, ["project.kestrel", "pref.short", "user.name"]);
+        assert_eq!(list_to_check(&pool, 1).await.expect("list").len(), 1);
+
+        assert!(mark_inferred(&pool, &recalled.id).await.expect("mark"));
+        assert!(!mark_inferred(&pool, &recalled.id).await.expect("again"));
+        let now = get(&pool, "pref.short").await.expect("get").expect("entry");
+        assert_eq!(now.source, Source::AgentInferred);
+        assert_eq!(now.value, "v");
     }
 
     #[tokio::test]

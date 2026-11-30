@@ -17,6 +17,7 @@
 mod approvals;
 mod curator;
 mod curator_scheduler;
+mod dreaming;
 mod embedding;
 mod hooks;
 #[cfg(target_os = "linux")]
@@ -163,6 +164,8 @@ struct Ctx {
     /// the gateway's default, until `/agent_model` changes it. A chat with
     /// a model of its own uses that instead.
     model: Arc<std::sync::RwLock<Arc<String>>>,
+    /// Dreaming passes (issue #336): to start one from the dashboard.
+    dreamer: dreaming::Dreamer,
     max_tokens: u32,
     /// Pending oneshots for outbound `agent_query` calls (spec §4.4
     /// v0.7). The `agent_query` tool inserts an entry per call; the
@@ -928,6 +931,20 @@ async fn main() -> anyhow::Result<()> {
         }
     }
 
+    // 7a. Dreaming (issue #336): the facts saved checked against the
+    //     owner's chats while the agent is idle, on the agent's model as
+    //     `/agent_model` leaves it.
+    let model = Arc::new(std::sync::RwLock::new(session_model));
+    let dreamer = dreaming::Dreamer {
+        pool: pool.clone(),
+        workspace_dir: Arc::clone(&workspace_dir),
+        writer_tx: writer_tx.clone(),
+        pending: Arc::clone(&pending),
+        model: Arc::clone(&model),
+        running: Arc::default(),
+    };
+    let _dreaming_task = tokio::spawn(dreaming::run(dreamer.clone(), Arc::clone(&last_inbound)));
+
     // 7. Reader loop dispatches gateway → agent frames.
     let ctx = Ctx {
         writer_tx: writer_tx.clone(),
@@ -940,7 +957,8 @@ async fn main() -> anyhow::Result<()> {
         tools: parent_registry,
         tool_env,
         last_inbound,
-        model: Arc::new(std::sync::RwLock::new(session_model)),
+        model,
+        dreamer,
         max_tokens: session_max_tokens,
         agent_query_pending,
         gateway_pending,
@@ -5115,6 +5133,12 @@ async fn answer_data_request(req: DataRequest, ctx: &Ctx) -> DataResponse {
                     .await
                     .map_err(|e| e.to_string())?;
                 Ok(serde_json::json!({ "found": found, "created": created }))
+            }
+            DataQuery::Dreaming { start } => {
+                let started = start && dreaming::start(&ctx.dreamer);
+                let mut status = dreaming::status(&ctx.dreamer).await;
+                status["started"] = serde_json::Value::Bool(started);
+                Ok(status)
             }
             DataQuery::UndoMemory { key, before, after } => {
                 let undone = memory::undo(&ctx.pool, &key, after.as_deref(), before.as_deref())
