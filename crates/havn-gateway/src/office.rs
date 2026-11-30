@@ -850,6 +850,12 @@ struct Grid {
     used: Option<((u32, u32), (u32, u32))>,
     cells: BTreeMap<(u32, u32), String>,
     formulas: Vec<String>,
+    /// For each formula listed, in how many more cells the same text
+    /// stands: an array formula (as Excel's dynamic arrays spill) is given
+    /// for every cell of its range, and is listed once.
+    repeats: Vec<usize>,
+    /// The formulas listed, by their text, to their place in `formulas`.
+    listed: HashMap<String, usize>,
     more_formulas: usize,
 }
 
@@ -886,7 +892,10 @@ impl Grid {
             self.cells.insert((row, col), cell_text(&value(data)));
         }
         if let Some(formula) = formula {
-            if self.formulas.len() == MAX_FORMULAS {
+            let text = cell_text(formula.trim_start_matches('='));
+            if let Some(&at) = self.listed.get(&text) {
+                self.repeats[at] += 1;
+            } else if self.formulas.len() == MAX_FORMULAS {
                 self.more_formulas += 1;
             } else {
                 let saved = if matches!(data, Data::Empty) {
@@ -894,12 +903,10 @@ impl Grid {
                 } else {
                     cell_text(&value(data))
                 };
-                self.formulas.push(format!(
-                    "- {}{}: ={} -> {saved}",
-                    column(col),
-                    row + 1,
-                    cell_text(formula.trim_start_matches('='))
-                ));
+                self.formulas
+                    .push(format!("- {}{}: ={text} -> {saved}", column(col), row + 1));
+                self.repeats.push(0);
+                self.listed.insert(text, self.formulas.len() - 1);
             }
         }
         true
@@ -996,7 +1003,17 @@ impl Grid {
         }
         out.push('\n');
         if !self.formulas.is_empty() {
-            let _ = write!(out, "Formulas:\n\n{}\n", self.formulas.join("\n"));
+            let lines: Vec<String> = self
+                .formulas
+                .iter()
+                .zip(&self.repeats)
+                .map(|(line, &more)| match more {
+                    0 => line.clone(),
+                    1 => format!("{line} (the same formula in 1 more cell)"),
+                    _ => format!("{line} (the same formula in {more} more cells)"),
+                })
+                .collect();
+            let _ = write!(out, "Formulas:\n\n{}\n", lines.join("\n"));
             if self.more_formulas > 0 {
                 let _ = writeln!(out, "[{} more formulas not shown]", self.more_formulas);
             }
@@ -1812,6 +1829,35 @@ mod tests {
             ("xl/_rels/workbook.xml.rels", rels),
             ("xl/worksheets/sheet1.xml", &sheet),
         ])
+    }
+
+    #[test]
+    fn an_array_formula_is_listed_once_for_its_range() {
+        let rows: String = (2..=801)
+            .map(|r| {
+                let f = if r == 2 {
+                    r#"<f t="array" ref="B2:B801">_xlfn._xlws.SORT(A2:A801)</f>"#
+                } else {
+                    ""
+                };
+                format!(
+                    r#"<row r="{r}"><c r="A{r}"><v>{}</v></c><c r="B{r}">{f}<v>{r}</v></c><c r="C{r}"><f>A{r}*2</f><v>0</v></c></row>"#,
+                    1000 - r
+                )
+            })
+            .collect();
+        let text = sheet_text(&workbook(&format!("<sheetData>{rows}</sheetData>"))).expect("text");
+        assert!(
+            text.contains(
+                "- B2: =_xlfn._xlws.SORT(A2:A801) -> 2 (the same formula in 799 more cells)"
+            ),
+            "{text}"
+        );
+        assert_eq!(text.matches("SORT(").count(), 1, "{text}");
+        // The array takes one of the 500 places: C2 to C500 fill the rest.
+        assert!(text.contains("- C500: =A500*2"), "{text}");
+        assert!(!text.contains("- C501:"), "{text}");
+        assert!(text.contains("[301 more formulas not shown]"), "{text}");
     }
 
     #[test]
