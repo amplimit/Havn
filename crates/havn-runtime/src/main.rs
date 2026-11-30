@@ -535,8 +535,9 @@ async fn main() -> anyhow::Result<()> {
     };
 
     // 3b. Sandbox application — moved from pre-Welcome to here so the
-    //     embedder init at step 3 can download model files / cache to
-    //     `~/.cache/fastembed/` etc. Once init is done the embedder
+    //     embedder init at step 3 can download model files to its
+    //     `cache_dir` (the workspace's `.havn/models` unless configured).
+    //     Once init is done the embedder
     //     holds the model in memory; subsequent embed calls don't
     //     touch the filesystem outside the workspace, so Landlock can
     //     safely lock down now. Trade-off: ~10 ms of unsandboxed time
