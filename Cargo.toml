@@ -65,7 +65,10 @@ chrono-tz = "0.10"
 clap = { version = "4", features = ["derive", "env"] }
 
 # Database (SQLite only — see project_havn_scope memory).
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros", "chrono", "uuid", "json"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros", "chrono", "uuid", "json"] }
+# Not used directly: a floor under the SQLite that sqlx bundles, which is
+# RUSTSEC-2026-0459 below 0.39 and which sqlx 0.9 alone would allow.
+libsqlite3-sys = { version = ">=0.39, <0.41", default-features = false }
 
 # HTTP client (rustls — no OpenSSL dep).
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "stream", "http2", "multipart"] }

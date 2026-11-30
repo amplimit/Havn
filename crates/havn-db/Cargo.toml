@@ -10,6 +10,7 @@ repository.workspace = true
 [dependencies]
 havn-core.workspace = true
 sqlx.workspace = true
+libsqlite3-sys.workspace = true
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true

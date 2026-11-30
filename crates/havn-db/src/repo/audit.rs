@@ -122,7 +122,7 @@ pub async fn list(pool: &SqlitePool, filter: ListFilter) -> Result<Vec<AuditEntr
         binds.push(before.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string());
     }
     sql.push_str(" ORDER BY created_at DESC LIMIT ?");
-    let mut q = sqlx::query_as::<_, EntryRow>(&sql);
+    let mut q = sqlx::query_as::<_, EntryRow>(sqlx::AssertSqlSafe(sql));
     for v in &binds {
         q = q.bind(v);
     }

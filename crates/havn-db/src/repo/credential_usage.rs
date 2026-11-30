@@ -202,7 +202,7 @@ pub async fn usage_by_day(
                   CASE WHEN cu.asked_model != '' THEN cu.asked_model ELSE cu.model END \
          ORDER BY day DESC, SUM(cu.tokens_in + cu.tokens_out) DESC"
     );
-    let mut query = sqlx::query_as::<_, DayUsage>(&sql).bind(since_rfc3339);
+    let mut query = sqlx::query_as::<_, DayUsage>(sqlx::AssertSqlSafe(sql)).bind(since_rfc3339);
     if let Some(user) = user {
         query = query.bind(user.to_string());
     }
@@ -537,9 +537,7 @@ mod tests {
 
     #[tokio::test]
     async fn usage_rows_and_their_indexes_survive_migration_0025() {
-        use sqlx::migrate::Migrator;
         use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
-        use std::borrow::Cow;
 
         #[derive(Debug, PartialEq, sqlx::FromRow)]
         struct Row {
@@ -577,17 +575,10 @@ mod tests {
             )
             .await
             .expect("connect");
-        let before = Migrator {
-            migrations: Cow::Owned(
-                crate::MIGRATOR
-                    .iter()
-                    .filter(|m| m.version < 25)
-                    .cloned()
-                    .collect(),
-            ),
-            ..Migrator::DEFAULT
-        };
-        before.run(&pool).await.expect("migrate up to 0024");
+        crate::MIGRATOR
+            .run_to(24, &pool)
+            .await
+            .expect("migrate up to 0024");
         let f = fixture(&pool).await;
         let settled = reserve(&pool, reservation(&f, 10, 100, Caps::default()))
             .await

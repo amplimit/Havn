@@ -227,9 +227,9 @@ const INVITE_COLUMNS: &str = "id, channel, account_id, created_at, expires_at, \
                               used_by_sender, used_at, revoked_at, user_id";
 
 pub async fn find_invite(pool: &SqlitePool, id: Uuid) -> Result<Option<Invite>> {
-    let row: Option<InviteRow> = sqlx::query_as(&format!(
+    let row: Option<InviteRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {INVITE_COLUMNS} FROM channel_invites WHERE id = ?1"
-    ))
+    )))
     .bind(id.to_string())
     .fetch_optional(pool)
     .await?;
@@ -251,7 +251,7 @@ pub async fn list_invites(
         sql.push_str(" AND account_id = ?");
     }
     sql.push_str(" ORDER BY created_at DESC, id DESC");
-    let mut q = sqlx::query_as::<_, InviteRow>(&sql);
+    let mut q = sqlx::query_as::<_, InviteRow>(sqlx::AssertSqlSafe(sql));
     for v in [channel, account_id].into_iter().flatten() {
         q = q.bind(v);
     }
@@ -309,13 +309,13 @@ pub async fn redeem(
     };
     let now_ts = timestamp(now);
     let mut tx = pool.begin().await?;
-    let claimed: Option<InviteRow> = sqlx::query_as(&format!(
+    let claimed: Option<InviteRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "UPDATE channel_invites SET used_by_sender = ?1, used_at = ?2 \
          WHERE code_hash = ?3 AND channel = ?4 AND account_id = ?5 \
            AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ?2 \
            AND (?6 = 0 OR user_id IS NOT NULL) \
          RETURNING {INVITE_COLUMNS}"
-    ))
+    )))
     .bind(sender_id)
     .bind(&now_ts)
     .bind(hash_code(&canonical))
@@ -433,9 +433,9 @@ pub async fn linked_user(
     channel: &str,
     sender_id: &str,
 ) -> Result<Option<ChannelLink>> {
-    let row: Option<LinkRow> = sqlx::query_as(&format!(
+    let row: Option<LinkRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "{LINK_SELECT} WHERE l.channel = ?1 AND l.sender_id = ?2"
-    ))
+    )))
     .bind(channel)
     .bind(sender_id)
     .fetch_optional(pool)
@@ -447,17 +447,19 @@ pub async fn linked_user(
 pub async fn list_links(pool: &SqlitePool, user: Option<UserId>) -> Result<Vec<ChannelLink>> {
     let rows: Vec<LinkRow> = match user {
         Some(user) => {
-            sqlx::query_as(&format!(
+            sqlx::query_as(sqlx::AssertSqlSafe(format!(
                 "{LINK_SELECT} WHERE l.user_id = ?1 ORDER BY l.channel, l.sender_id"
-            ))
+            )))
             .bind(user.to_string())
             .fetch_all(pool)
             .await?
         }
         None => {
-            sqlx::query_as(&format!("{LINK_SELECT} ORDER BY l.channel, l.sender_id"))
-                .fetch_all(pool)
-                .await?
+            sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "{LINK_SELECT} ORDER BY l.channel, l.sender_id"
+            )))
+            .fetch_all(pool)
+            .await?
         }
     };
     rows.into_iter().map(ChannelLink::try_from).collect()
