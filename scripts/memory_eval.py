@@ -439,11 +439,14 @@ if __name__ == "__main__":
     if len(sys.argv) > 4 and (mode in ("seed", "forget") or not sys.argv[4].isdigit() or int(sys.argv[4]) < 1):
         sys.exit("rounds is a number from 1, for saves and recall")
     rounds = int(sys.argv[4]) if len(sys.argv) > 4 else 1
-    if mode == "saves":
-        saves(gateway, agent, rounds)
-    elif mode == "seed":
-        seed(gateway, agent)
-    elif mode == "forget":
-        forget(gateway, agent)
-    else:
-        recall(gateway, agent, rounds)
+    try:
+        if mode == "saves":
+            saves(gateway, agent, rounds)
+        elif mode == "seed":
+            seed(gateway, agent)
+        elif mode == "forget":
+            forget(gateway, agent)
+        else:
+            recall(gateway, agent, rounds)
+    except RuntimeError as e:
+        sys.exit(str(e))
