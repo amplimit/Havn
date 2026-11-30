@@ -1028,10 +1028,10 @@ impl Grid {
                     match more {
                         0 => line.clone(),
                         1 => format!(
-                            "{line} (the same formula in 1 more cell, {at}; its value is in the table)"
+                            "{line} (the same formula in 1 more cell, {at}; its value is in the table where it is shown)"
                         ),
                         _ => format!(
-                            "{line} (the same formula in {more} more cells, the last {at}; their values are in the table)"
+                            "{line} (the same formula in {more} more cells, the last at {at}; their values are in the table where they are shown)"
                         ),
                     }
                 })
@@ -1872,7 +1872,7 @@ mod tests {
         let text = sheet_text(&workbook(&format!("<sheetData>{rows}</sheetData>"))).expect("text");
         assert!(
             text.contains(
-                "- B2: =_xlfn._xlws.SORT(A2:A801) -> 2 (the same formula in 799 more cells, the last B801; their values are in the table)"
+                "- B2: =_xlfn._xlws.SORT(A2:A801) -> 2 (the same formula in 799 more cells, the last at B801; their values are in the table where they are shown)"
             ),
             "{text}"
         );
