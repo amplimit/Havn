@@ -6182,8 +6182,8 @@ mod tests {
                     .id;
                 let mut llm = llm(&base);
                 // Each built-in API's own (OpenRouter's is OpenAI's); a key
-                // takes a while to decrypt, so a 429, tried again, is tried
-                // on one.
+                // takes a while to decrypt the first time, so a 429, tried
+                // again, is tried on one.
                 for provider in ["anthropic", "openai", "gemini"] {
                     llm.base_url
                         .insert(provider.into(), format!("{base}/{provider}"));
