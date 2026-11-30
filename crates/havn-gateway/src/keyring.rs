@@ -40,7 +40,7 @@
 use age::secrecy::SecretString;
 use secrecy::{ExposeSecret as _, SecretSlice};
 use sha2::{Digest as _, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read as _, Write as _};
 use std::sync::{Arc, Mutex, PoisonError};
 use thiserror::Error;
@@ -92,11 +92,24 @@ pub struct KeyRing {
 
 #[derive(Default)]
 struct Opened {
-    values: Mutex<HashMap<[u8; 32], SecretSlice<u8>>>,
-    /// Held while one value is decrypted: scrypt at work factor 19 takes
-    /// 512 MiB, so callers that all find nothing kept, as after a
-    /// restart, decrypt one after another, and each value once.
-    turn: tokio::sync::Mutex<()>,
+    values: Mutex<Values>,
+    /// Held while one value is decrypted, by the thread decrypting it:
+    /// scrypt at work factor 19 takes 512 MiB, so callers that all find
+    /// nothing kept, as after a restart, decrypt one after another, and
+    /// each value once, also when a caller stops waiting.
+    turn: Arc<tokio::sync::Mutex<()>>,
+    #[cfg(test)]
+    runs: std::sync::atomic::AtomicUsize,
+}
+
+#[derive(Default)]
+struct Values {
+    /// What each ciphertext decrypted to, or why it did not: the same
+    /// ciphertext and passphrase always give the same.
+    kept: HashMap<[u8; 32], Result<SecretSlice<u8>, String>>,
+    /// Removed credentials' ciphertexts, not kept again by a decryption
+    /// that was under way or a call still retrying.
+    forgotten: HashSet<[u8; 32]>,
 }
 
 impl std::fmt::Debug for KeyRing {
@@ -173,23 +186,28 @@ impl KeyRing {
     }
 
     /// A credential's key: what was decrypted of `ciphertext` before, or
-    /// [`Self::decrypt`] on a blocking thread, one value at a time, kept
-    /// until [`Self::forget`].
+    /// [`Self::decrypt`] on a blocking thread, one value at a time. The
+    /// value, or the failure, is kept until [`Self::forget`].
     pub async fn open(&self, ciphertext: &[u8]) -> Result<Vec<u8>, KeyringError> {
         let key = digest(ciphertext);
-        if let Some(plaintext) = self.kept(&key) {
-            return Ok(plaintext);
+        if let Some(opened) = self.kept(&key) {
+            return opened;
         }
-        let _turn = self.opened.turn.lock().await;
-        if let Some(plaintext) = self.kept(&key) {
-            return Ok(plaintext);
+        let turn = Arc::clone(&self.opened.turn).lock_owned().await;
+        if let Some(opened) = self.kept(&key) {
+            return opened;
         }
         let ring = self.clone();
         let ciphertext = ciphertext.to_vec();
         match tokio::task::spawn_blocking(move || {
-            let plaintext = ring.decrypt(&ciphertext)?;
-            ring.keep(key, &plaintext);
-            Ok(plaintext)
+            let _turn = turn;
+            #[cfg(test)]
+            ring.opened
+                .runs
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let opened = ring.decrypt(&ciphertext);
+            ring.keep(key, &opened);
+            opened
         })
         .await
         {
@@ -199,31 +217,50 @@ impl KeyRing {
         }
     }
 
-    /// Drop what [`Self::open`] kept of `ciphertext`, for a credential
-    /// that is removed.
+    /// Drop what [`Self::open`] kept of `ciphertext`, and keep nothing of
+    /// it again, for a credential that is removed.
     pub fn forget(&self, ciphertext: &[u8]) {
-        self.values().remove(&digest(ciphertext));
+        let key = digest(ciphertext);
+        let mut values = self.values();
+        values.kept.remove(&key);
+        if values.forgotten.len() >= MAX_KEPT {
+            values.forgotten.clear();
+        }
+        values.forgotten.insert(key);
     }
 
-    fn values(&self) -> std::sync::MutexGuard<'_, HashMap<[u8; 32], SecretSlice<u8>>> {
+    fn values(&self) -> std::sync::MutexGuard<'_, Values> {
         self.opened
             .values
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn kept(&self, key: &[u8; 32]) -> Option<Vec<u8>> {
-        self.values()
-            .get(key)
-            .map(|plaintext| plaintext.expose_secret().to_vec())
+    fn kept(&self, key: &[u8; 32]) -> Option<Result<Vec<u8>, KeyringError>> {
+        self.values().kept.get(key).map(|opened| match opened {
+            Ok(plaintext) => Ok(plaintext.expose_secret().to_vec()),
+            Err(e) => Err(KeyringError::Decrypt(e.clone())),
+        })
     }
 
-    fn keep(&self, key: [u8; 32], plaintext: &[u8]) {
+    fn keep(&self, key: [u8; 32], opened: &Result<Vec<u8>, KeyringError>) {
         let mut values = self.values();
-        if values.len() >= MAX_KEPT {
-            values.clear();
+        if values.forgotten.contains(&key) {
+            return;
         }
-        values.insert(key, SecretSlice::from(plaintext.to_vec()));
+        if values.kept.len() >= MAX_KEPT {
+            values.kept.clear();
+        }
+        let opened = match opened {
+            Ok(plaintext) => Ok(SecretSlice::from(plaintext.clone())),
+            Err(e) => Err(e.to_string()),
+        };
+        values.kept.insert(key, opened);
+    }
+
+    #[cfg(test)]
+    fn runs(&self) -> usize {
+        self.opened.runs.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Cheap unit-equality for tests that want to assert two
@@ -251,6 +288,7 @@ mod tests {
     #![allow(clippy::expect_used, clippy::unwrap_used)]
 
     use super::*;
+    use std::time::Duration;
 
     #[test]
     fn round_trip_recovers_plaintext() {
@@ -281,32 +319,54 @@ mod tests {
     fn encrypt_and_decrypt_keep_nothing() {
         let ring = KeyRing::from_passphrase("nothing");
         let ct = ring.encrypt(b"v1").expect("encrypt");
-        assert_eq!(ring.kept(&digest(&ct)), None);
+        assert!(ring.kept(&digest(&ct)).is_none());
         assert_eq!(ring.decrypt(&ct).expect("decrypt"), b"v1");
-        assert_eq!(ring.kept(&digest(&ct)), None);
+        assert!(ring.kept(&digest(&ct)).is_none());
     }
 
     #[tokio::test]
-    async fn open_keeps_what_it_decrypted_until_forgotten() {
+    async fn open_decrypts_once_until_forgotten() {
         let ring = KeyRing::from_passphrase("open");
         let ct = ring.encrypt(b"sk-open").expect("encrypt");
-        let key = digest(&ct);
         let clone = ring.clone();
         let (a, b) = tokio::join!(ring.open(&ct), clone.open(&ct));
         assert_eq!(a.expect("open"), b"sk-open");
         assert_eq!(b.expect("open"), b"sk-open");
-        assert_eq!(
-            ring.kept(&key).as_deref(),
-            Some(&b"sk-open"[..]),
-            "kept, and shared by clones"
-        );
         assert_eq!(ring.open(&ct).await.expect("kept"), b"sk-open");
+        assert_eq!(ring.runs(), 1, "two at once and one after: one scrypt");
         clone.forget(&ct);
-        assert_eq!(ring.kept(&key), None);
+        assert!(ring.kept(&digest(&ct)).is_none());
+        assert_eq!(ring.open(&ct).await.expect("open"), b"sk-open");
+        assert_eq!(ring.runs(), 2);
+        assert!(
+            ring.kept(&digest(&ct)).is_none(),
+            "a forgotten value is not kept again"
+        );
     }
 
     #[tokio::test]
-    async fn open_keeps_no_failure() {
+    async fn a_caller_that_stops_waiting_keeps_the_turn_until_scrypt_ends() {
+        let ring = KeyRing::from_passphrase("cut");
+        let ct = ring.encrypt(b"sk-cut").expect("encrypt");
+        let cut = tokio::time::timeout(Duration::from_millis(1), ring.open(&ct)).await;
+        assert!(cut.is_err(), "the first open is dropped while it decrypts");
+        assert_eq!(ring.open(&ct).await.expect("open"), b"sk-cut");
+        assert_eq!(ring.runs(), 1, "the second waited and found it kept");
+    }
+
+    #[tokio::test]
+    async fn a_value_forgotten_while_it_is_decrypted_is_not_kept() {
+        let ring = KeyRing::from_passphrase("forget");
+        let ct = ring.encrypt(b"sk-gone").expect("encrypt");
+        let cut = tokio::time::timeout(Duration::from_millis(1), ring.open(&ct)).await;
+        assert!(cut.is_err());
+        ring.forget(&ct);
+        drop(Arc::clone(&ring.opened.turn).lock_owned().await);
+        assert!(ring.kept(&digest(&ct)).is_none());
+    }
+
+    #[tokio::test]
+    async fn open_keeps_a_failure() {
         let ct = KeyRing::from_passphrase("right")
             .encrypt(b"x")
             .expect("encrypt");
@@ -315,7 +375,11 @@ mod tests {
             wrong.open(&ct).await,
             Err(KeyringError::Decrypt(_))
         ));
-        assert_eq!(wrong.kept(&digest(&ct)), None);
+        assert!(matches!(
+            wrong.open(&ct).await,
+            Err(KeyringError::Decrypt(_))
+        ));
+        assert_eq!(wrong.runs(), 1, "the same ciphertext fails the same way");
     }
 
     #[test]
