@@ -30,6 +30,7 @@ import { ApiError, api, type AgentView, type TeamView } from "@/lib/api";
 
 const POLL_MS = 5000;
 const DASHBOARD_VERSION = process.env.NEXT_PUBLIC_DASHBOARD_VERSION ?? "unknown";
+const SOURCE_URL = process.env.NEXT_PUBLIC_SOURCE_URL;
 
 const ACTIVE_BG = "rgba(83, 58, 253, 0.07)";
 /** Where the browser keeps whether the sidebar is narrowed to its icons. */
@@ -458,6 +459,14 @@ function VersionLine({ gateway, newer }: { gateway: string | null; newer: string
       <p>
         dashboard {DASHBOARD_VERSION}
         {gateway !== null && <> · gateway {gateway}</>}
+        {SOURCE_URL && (
+          <>
+            {" · "}
+            <a href={SOURCE_URL} target="_blank" rel="noreferrer" className="underline">
+              source
+            </a>
+          </>
+        )}
       </p>
       <div role="status">
         {mismatch && (

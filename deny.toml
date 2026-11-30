@@ -43,6 +43,19 @@ allow = [
     "CDLA-Permissive-2.0",
 ]
 confidence-threshold = 0.8
+# Havn's own crates are AGPL-3.0-only (issue #369). The licence is allowed
+# for them by name, not in `allow`: an AGPL dependency would keep Havn from
+# being offered under other terms.
+exceptions = [
+    { allow = ["AGPL-3.0-only"], crate = "havn-cli" },
+    { allow = ["AGPL-3.0-only"], crate = "havn-core" },
+    { allow = ["AGPL-3.0-only"], crate = "havn-db" },
+    { allow = ["AGPL-3.0-only"], crate = "havn-gateway" },
+    { allow = ["AGPL-3.0-only"], crate = "havn-init" },
+    { allow = ["AGPL-3.0-only"], crate = "havn-proto" },
+    { allow = ["AGPL-3.0-only"], crate = "havn-runtime" },
+    { allow = ["AGPL-3.0-only"], crate = "havn-spawner" },
+]
 
 [bans]
 multiple-versions = "warn"

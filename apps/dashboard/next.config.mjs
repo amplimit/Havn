@@ -5,7 +5,7 @@
  */
 import { readFileSync } from "node:fs";
 
-const { version } = JSON.parse(
+const { version, repository } = JSON.parse(
   readFileSync(new URL("./package.json", import.meta.url), "utf8"),
 );
 
@@ -13,7 +13,13 @@ const { version } = JSON.parse(
 const nextConfig = {
   reactStrictMode: true,
   output: "export",
-  env: { NEXT_PUBLIC_DASHBOARD_VERSION: version },
+  // The source of the running version, linked from the sidebar: what the
+  // AGPL (section 13) asks a modified Havn to offer its users. A fork sets
+  // its own `repository`.
+  env: {
+    NEXT_PUBLIC_DASHBOARD_VERSION: version,
+    NEXT_PUBLIC_SOURCE_URL: `${repository}/tree/v${version}`,
+  },
   // Pin the file-tracing root so Next doesn't pick a parent lockfile and
   // emit the multi-lockfile warning.
   outputFileTracingRoot: import.meta.dirname,
