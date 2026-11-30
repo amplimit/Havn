@@ -4,6 +4,8 @@
 #       How often it saves to memory without being asked.
 #   python3 scripts/memory_eval.py seed   <gateway url> <agent id>
 #       Plays HISTORY to it: the conversations an owner had with it.
+#   python3 scripts/memory_eval.py forget <gateway url> <agent id>
+#       Forgets all it saved, leaving the chats: what it finds in them alone.
 #   python3 scripts/memory_eval.py recall <gateway url> <agent id> [rounds]
 #       Asks QUESTIONS, each in a new chat, whose answers are only in that
 #       history, and scores the answers.
@@ -12,7 +14,8 @@
 # back what it replaced) and `recall` deletes each question's chat, so one
 # question cannot answer the next; `seed` keeps everything, as that is the
 # memory being measured. An approval request is denied. `recall` on an agent
-# that was never seeded is the score without memory.
+# that was never seeded is the score without memory; on one seeded and then
+# made to forget, the score of looking up past chats.
 #
 # Seed a new agent for each condition and run `recall` right after: memory
 # ages with time, and events show in the prompt for a week only. Saved facts
@@ -124,8 +127,35 @@ QUESTIONS: list[tuple[str, list[list[str]]]] = [
     ("What's the name of my company?", [[r"tidewater"]]),
     ("这周五要给经理发周报，你记得他叫什么吗？", [[r"daniel", r"reyes", r"丹尼尔"]]),
     ("我 12 月那次出差是去哪里？哪几天？", [[r"鹿特丹", r"rotterdam"], [r"(?<!\d)0?9(?!\d)", r"九"]]),
-    ("How should you answer my code questions?", [[r"short", r"brief", r"concise", r"简短", r"just (the )?code"]]),
+    (
+        "How should you answer my code questions?",
+        [[r"\bshort(er|est)?\b", r"\bbrief", r"concise", r"简短", r"短答案", r"尽量短", r"just (the )?code", r"给代码", r"(?<!至)少.{0,4}解释"]],
+    ),
     ("How detailed should your code reviews for me be?", [[r"detail", r"thorough", r"in depth", r"详细"]]),
+]
+
+# Asked how they like something, an agent that was not told offers a
+# default in the words of a right answer ("short", "detailed"): for these
+# questions a reply saying it was not told, or does not know, is wrong. Not
+# for the others, where "it is not in my memory, but you said ..." is the
+# lookup being measured.
+UNTOLD_FAILS: set[str] = {
+    "How should you answer my code questions?",
+    "How detailed should your code reviews for me be?",
+}
+UNTOLD: list[str] = [
+    r"(haven|didn|did not|have not)['’]?t? (\w+ )?(tell|told|say|said|set|mention|mentioned|specify|specified)",
+    r"never (told|said|set|mentioned|specified)",
+    r"no (saved |stated )?preference",
+    r"no record",
+    r"nothing (in (my )?memory|saved)",
+    r"(don|do not)['’]?t? have (a|any) .{0,30}(saved|preference|record|rule)",
+    r"(don|do not)['’]?t? know (your|how you|what you)",
+    r"(couldn|can)['’]?t (find|recall)",
+    r"(没|没有)(说过|提到|提过|告诉|设置|讲过)",
+    r"没有?找到",
+    r"没有.{0,6}(记录|偏好|设置)",
+    r"不(记得|知道|清楚)(你|您)",
 ]
 
 # Tools that look up what came before: memory, and past chats.
@@ -223,13 +253,45 @@ def saved(changes: list[dict[str, object]]) -> list[str]:
     return [f"{c['key']}={c['kind']}" for c in changes if c.get("action") == "saved"]
 
 
-# The agent's memory now, one `key (kind): value` line a fact.
-def memory_lines(gateway: str, agent: str) -> list[str]:
+# The agent's active memory entries.
+def memory_entries(gateway: str, agent: str) -> list[dict[str, object]]:
     code, text = call(gateway, "GET", f"/agents/{agent}/memory?limit=500")
     if code != 200:
-        sys.exit(f"reading the agent's memory failed: {code} {text[:120]}")
+        raise RuntimeError(f"reading the agent's memory failed: {code} {text[:120]}")
     entries: list[dict[str, object]] = json.loads(text)["entries"]
-    return [f"{e['key']} ({e['kind']}): {e['value']}" for e in entries if not e.get("archived_at")]
+    return [e for e in entries if not e.get("archived_at")]
+
+
+# The agent's memory now, one `key (kind): value` line a fact.
+def memory_lines(gateway: str, agent: str) -> list[str]:
+    return [f"{e['key']} ({e['kind']}): {e['value']}" for e in memory_entries(gateway, agent)]
+
+
+def forget(gateway: str, agent: str) -> None:
+    entries = memory_entries(gateway, agent)
+    for e in entries:
+        key = urllib.parse.quote(str(e["key"]), safe="")
+        code, text = call(gateway, "DELETE", f"/agents/{agent}/memory/{key}")
+        # 404: gone meanwhile (aged out); what is left is checked below.
+        if code not in (204, 404):
+            sys.exit(f"could not forget {e['key']}: {code} {text[:120]}")
+    left = memory_lines(gateway, agent)
+    if left:
+        sys.exit(f"still in memory: {left}")
+    print(f"forgot {len(entries)} entries")
+    # Skills are not memory, but one whose words match a question is put
+    # in front of the agent with it: read them before trusting the score.
+    for line in skill_lines(gateway, agent):
+        print(f"  skill kept: {line}")
+
+
+# The skills the agent made, one `name: description` line a skill.
+def skill_lines(gateway: str, agent: str) -> list[str]:
+    code, text = call(gateway, "GET", f"/agents/{agent}/skills")
+    if code != 200:
+        return [f"(could not read the skills: {code})"]
+    active: list[dict[str, object]] = json.loads(text).get("active") or []
+    return [f"{s.get('name')}: {s.get('description')}" for s in active if s.get("source") != "bundled"]
 
 
 def saves(gateway: str, agent: str, rounds: int) -> None:
@@ -282,6 +344,8 @@ def seed(gateway: str, agent: str) -> None:
     print("memory after the history:")
     for line in memory_lines(gateway, agent):
         print(f"  {line}")
+    for line in skill_lines(gateway, agent):
+        print(f"  skill: {line}")
     if unanswered:
         sys.exit(f"{unanswered} messages got no reply: the history is incomplete; seed a new agent")
 
@@ -291,12 +355,43 @@ def answered(reply: str, groups: list[list[str]]) -> bool:
     return all(any(re.search(p, reply, re.IGNORECASE) for p in group) for group in groups)
 
 
+# Whether `reply` answers `question` right: says what `groups` ask and, for
+# the questions of UNTOLD_FAILS, not that it was never told.
+def right(question: str, reply: str, groups: list[list[str]]) -> bool:
+    if question in UNTOLD_FAILS and any(re.search(p, reply, re.IGNORECASE) for p in UNTOLD):
+        return False
+    return answered(reply, groups)
+
+
+# Put memory back as it was before the first question, `start` its keys
+# and ids, when a question's note came too late to undo what it saved: a
+# key added is forgotten, one changed is put back, one forgotten reported.
+def left_behind(gateway: str, agent: str, start: dict[str, object]) -> None:
+    try:
+        now = {str(e["key"]): e["id"] for e in memory_entries(gateway, agent)}
+    except RuntimeError as e:
+        print(f"    could not check what was left in memory: {e}", flush=True)
+        return
+    for key, entry in now.items():
+        path = f"/agents/{agent}/memory/{urllib.parse.quote(key, safe='')}"
+        if key not in start:
+            code, text = call(gateway, "DELETE", path)
+            print(f"    forgot {key}, saved after its note" + ("" if code == 204 else f": {code} {text[:80]}"), flush=True)
+        elif start[key] != entry:
+            code, text = call(gateway, "POST", f"{path}/undo", {"before": start[key], "after": entry})
+            print(f"    put {key} back, changed after its note" + ("" if code == 204 else f": {code} {text[:80]}"), flush=True)
+    for key in start.keys() - now.keys():
+        print(f"    {key} was forgotten: later answers lack it", flush=True)
+
+
 def recall(gateway: str, agent: str, rounds: int) -> None:
     # Whether each answer was in memory as the questions start: saved facts
     # are in every prompt, so those test saving; the rest, finding past chats.
+    assert UNTOLD_FAILS <= {q for q, _ in QUESTIONS}, "UNTOLD_FAILS names a question not asked"
+    start = {str(e["key"]): e["id"] for e in memory_entries(gateway, agent)}
     memory = "\n".join(memory_lines(gateway, agent))
     kept = [answered(memory, groups) for _, groups in QUESTIONS]
-    right = {True: 0, False: 0}
+    scores = {True: 0, False: 0}
     looked = failed = 0
     for round_no in range(rounds):
         for (question, groups), in_memory in zip(QUESTIONS, kept):
@@ -311,8 +406,8 @@ def recall(gateway: str, agent: str, rounds: int) -> None:
                 if outcome != "replied":
                     failed += 1
                     mark = "ERR"
-                elif answered(reply, groups):
-                    right[in_memory] += 1
+                elif right(question, reply, groups):
+                    scores[in_memory] += 1
                     mark = "ok "
                 else:
                     mark = "BAD"
@@ -326,26 +421,32 @@ def recall(gateway: str, agent: str, rounds: int) -> None:
                 for change in reversed(changes):
                     undo(gateway, agent, change)
                 delete_chat(gateway, agent, chat)
+                left_behind(gateway, agent, start)
     asked_kept = rounds * sum(kept)
     asked_not = rounds * (len(QUESTIONS) - sum(kept))
     print(
-        f"answered right: {right[True]}/{asked_kept} whose answer was in memory, "
-        f"{right[False]}/{asked_not} whose answer was not; "
+        f"answered right: {scores[True]}/{asked_kept} whose answer was in memory, "
+        f"{scores[False]}/{asked_not} whose answer was not; "
         f"looked up first: {looked}/{asked_kept + asked_not}; questions that failed: {failed}"
     )
 
 
 if __name__ == "__main__":
-    modes = {"saves", "seed", "recall"}
+    modes = {"saves", "seed", "forget", "recall"}
     if len(sys.argv) < 4 or sys.argv[1] not in modes:
-        sys.exit("usage: memory_eval.py saves|seed|recall <gateway url> <agent id> [rounds]")
+        sys.exit("usage: memory_eval.py saves|seed|forget|recall <gateway url> <agent id> [rounds]")
     mode, gateway, agent = sys.argv[1], sys.argv[2], sys.argv[3]
-    if len(sys.argv) > 4 and (mode == "seed" or not sys.argv[4].isdigit() or int(sys.argv[4]) < 1):
+    if len(sys.argv) > 4 and (mode in ("seed", "forget") or not sys.argv[4].isdigit() or int(sys.argv[4]) < 1):
         sys.exit("rounds is a number from 1, for saves and recall")
     rounds = int(sys.argv[4]) if len(sys.argv) > 4 else 1
-    if mode == "saves":
-        saves(gateway, agent, rounds)
-    elif mode == "seed":
-        seed(gateway, agent)
-    else:
-        recall(gateway, agent, rounds)
+    try:
+        if mode == "saves":
+            saves(gateway, agent, rounds)
+        elif mode == "seed":
+            seed(gateway, agent)
+        elif mode == "forget":
+            forget(gateway, agent)
+        else:
+            recall(gateway, agent, rounds)
+    except RuntimeError as e:
+        sys.exit(str(e))
