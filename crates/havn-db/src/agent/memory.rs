@@ -570,7 +570,7 @@ pub async fn fetch_by_id(pool: &SqlitePool, id: &str) -> Result<Option<Entry>> {
     fetch_one(pool, "WHERE id = ?1 AND archived_at IS NULL", &[id]).await
 }
 
-/// Note that entry `memory_id` was saved in conversation turn `turn`
+/// Note that entry `memory_id` was saved in reply to conversation turn `turn`
 /// (issue #336); noted once however often.
 pub async fn note_source(pool: &SqlitePool, memory_id: &str, turn: &str) -> Result<()> {
     sqlx::query("INSERT OR IGNORE INTO memory_sources (memory_id, turn_id) VALUES (?1, ?2)")
@@ -581,7 +581,7 @@ pub async fn note_source(pool: &SqlitePool, memory_id: &str, turn: &str) -> Resu
     Ok(())
 }
 
-/// The conversation turns entry `memory_id` was saved in, the first first:
+/// The conversation turns entry `memory_id` was saved in reply to, the first first:
 /// none for one saved before sources were kept, from the dashboard, or
 /// whose turns were deleted with their chats.
 pub async fn sources(pool: &SqlitePool, memory_id: &str) -> Result<Vec<String>> {

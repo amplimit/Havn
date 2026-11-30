@@ -24,8 +24,11 @@ tokio::task_local! {
     /// to show under the reply (issue #105). Set around a user turn.
     pub static MEMORY_CHANGES: std::sync::Arc<std::sync::Mutex<Vec<Noted>>>;
     /// The conversation turn a reply answers, set around its tool loop: a
-    /// fact saved there was said in it (issue #336). Not set for a chat's
-    /// summary or the dashboard, whose facts come from no one turn.
+    /// fact saved there was saved in reply to it (issue #336). It may have
+    /// been said earlier in the chat, or found by a tool or a subagent of
+    /// the reply: what checks it reads the branch up to this turn and the
+    /// replies to it. Not set for a chat's summary, the dashboard, a
+    /// heartbeat or a scheduled run, whose facts no one turn said.
     pub static SOURCE_TURN: String;
 }
 
@@ -330,8 +333,9 @@ pub async fn save(
     } else {
         memory::remember(&ctx.agent_db, entry).await?
     };
-    // Where it was said, to check it against later; a fact saved without
-    // it is kept all the same.
+    // The turn it was saved in reply to, to check it against later; a
+    // fact whose turn cannot be noted (its chat deleted meanwhile) is
+    // kept all the same.
     if let Ok(turn) = SOURCE_TURN.try_with(Clone::clone)
         && let Err(e) = memory::note_source(&ctx.agent_db, &row_id, &turn).await
     {
@@ -834,6 +838,25 @@ mod tests {
             .await
             .expect("get")
             .expect("saved")
+            .id;
+        assert!(
+            memory::sources(&ctx.agent_db, &id)
+                .await
+                .expect("sources")
+                .is_empty()
+        );
+        // A turn gone meanwhile (its chat deleted): the fact is kept.
+        let gone = super::super::gateway::FROM_OWNER
+            .scope(
+                true,
+                SOURCE_TURN.scope("no-such-turn".to_string(), remember("user.nick")),
+            )
+            .await;
+        assert!(!gone.is_error(), "{}", gone.text());
+        let id = memory::get(&ctx.agent_db, "user.nick")
+            .await
+            .expect("get")
+            .expect("kept")
             .id;
         assert!(
             memory::sources(&ctx.agent_db, &id)
