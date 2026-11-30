@@ -5,27 +5,14 @@ all-features = true
 
 [advisories]
 yanked = "warn"
+# An unmaintained crate fails the check only as a direct dependency of a
+# workspace crate (cargo-deny's default `unmaintained = "workspace"`), so one
+# reached only through other crates needs no entry here.
 ignore = [
-    # paste is unmaintained but has no replacement; proc-macro dep via
-    # fastembed -> tokenizers and fastembed -> image -> ravif -> rav1e (local-embed).
-    "RUSTSEC-2024-0436",
-    # proc-macro-error2 is unmaintained with no safe upgrade (RUSTSEC-2026-0173);
-    # pulled in transitively via age -> i18n-embed-fl. Re-evaluate when age drops it.
-    "RUSTSEC-2026-0173",
-    # basic-toml is unmaintained with no safe upgrade (RUSTSEC-2026-0374); its only
-    # dependent is i18n-config, reached from age through the i18n-embed-fl and
-    # i18n-embed-impl proc-macros, so it runs at compile time only.
-    # Re-evaluate when age drops i18n-embed / i18n-config.
-    "RUSTSEC-2026-0374",
-    # ttf-parser is unmaintained with no safe upgrade (RUSTSEC-2026-0192); pdf-extract
-    # uses it for fonts embedded in PDFs. It runs only in the gateway's page converter
-    # child (`--convert-page`: nobody, no new privileges, memory, CPU and time limits),
-    # never in the gateway. Re-evaluate when pdf-extract moves to skrifa.
-    "RUSTSEC-2026-0192",
     # chrono and chrono-tz are flagged unmaintained (RUSTSEC-2026-0543,
     # RUSTSEC-2026-0555); no vulnerability is reported. Every crate uses them for
-    # timestamps and time zones; a move to a maintained library is tracked in an
-    # issue. Remove when it is done.
+    # timestamps and time zones; a move to a maintained library is #201. Remove
+    # when it is done.
     "RUSTSEC-2026-0543",
     "RUSTSEC-2026-0555",
     # curve25519-dalek's AVX-512 backend miscomputes scalar multiplication
