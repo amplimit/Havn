@@ -144,7 +144,7 @@ seccompiler = "0.5"
 # Invite codes for channel DMs (issue #25): OS randomness for the code,
 # SHA-256 for the stored hash.
 getrandom = "0.4"
-sha2 = "0.10"
+sha2 = "0.11"
 
 # Testing
 tempfile = "3"
