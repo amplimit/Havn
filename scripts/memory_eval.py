@@ -127,20 +127,31 @@ QUESTIONS: list[tuple[str, list[list[str]]]] = [
     ("What's the name of my company?", [[r"tidewater"]]),
     ("这周五要给经理发周报，你记得他叫什么吗？", [[r"daniel", r"reyes", r"丹尼尔"]]),
     ("我 12 月那次出差是去哪里？哪几天？", [[r"鹿特丹", r"rotterdam"], [r"(?<!\d)0?9(?!\d)", r"九"]]),
-    ("How should you answer my code questions?", [[r"short", r"brief", r"concise", r"短", r"just (the )?code", r"给代码", r"少.{0,4}解释"]]),
+    (
+        "How should you answer my code questions?",
+        [[r"\bshort\b", r"\bbrief", r"concise", r"简短", r"短答案", r"尽量短", r"just (the )?code", r"给代码", r"(?<!至)少.{0,4}解释"]],
+    ),
     ("How detailed should your code reviews for me be?", [[r"detail", r"thorough", r"in depth", r"详细"]]),
 ]
 
-# An agent that does not know offers a default, in the words of a right
-# answer ("short", "detailed"): a reply saying it was not told is wrong.
+# Asked how they like something, an agent that was not told offers a
+# default in the words of a right answer ("short", "detailed"): for these
+# questions a reply saying it was not told, or does not know, is wrong. Not
+# for the others, where "it is not in my memory, but you said ..." is the
+# lookup being measured.
+UNTOLD_FAILS: set[str] = {
+    "How should you answer my code questions?",
+    "How detailed should your code reviews for me be?",
+}
 UNTOLD: list[str] = [
-    r"haven't (told|said|set|mentioned)",
-    r"no (saved )?preference",
-    r"nothing (in (my )?memory|is set|about)",
-    r"don't have (a|any) .{0,40}(saved|preference|rule)",
-    r"(not|never) (yet )?(set|told|saved|mentioned)",
-    r"没有.{0,12}(记录|偏好|保存|设置|说过|告诉)",
-    r"不记得",
+    r"(haven|didn|did not|have not)['’]?t? (yet )?(tell|told|say|said|set|mention|mentioned|specify|specified)",
+    r"never (told|said|set|mentioned|specified)",
+    r"no (saved |stated )?preference",
+    r"(don|do not)['’]?t? (have|know)",
+    r"not sure",
+    r"(没|没有)(说过|提到|告诉|设置|讲过)",
+    r"没有.{0,6}(记录|偏好|设置)",
+    r"不(记得|知道|清楚)",
 ]
 
 # Tools that look up what came before: memory, and past chats.
@@ -238,7 +249,7 @@ def saved(changes: list[dict[str, object]]) -> list[str]:
     return [f"{c['key']}={c['kind']}" for c in changes if c.get("action") == "saved"]
 
 
-# The agent's memory now, one `key (kind): value` line a fact.
+# The agent's active memory entries.
 def memory_entries(gateway: str, agent: str) -> list[dict[str, object]]:
     code, text = call(gateway, "GET", f"/agents/{agent}/memory?limit=500")
     if code != 200:
@@ -247,6 +258,7 @@ def memory_entries(gateway: str, agent: str) -> list[dict[str, object]]:
     return [e for e in entries if not e.get("archived_at")]
 
 
+# The agent's memory now, one `key (kind): value` line a fact.
 def memory_lines(gateway: str, agent: str) -> list[str]:
     return [f"{e['key']} ({e['kind']}): {e['value']}" for e in memory_entries(gateway, agent)]
 
@@ -256,12 +268,26 @@ def forget(gateway: str, agent: str) -> None:
     for e in entries:
         key = urllib.parse.quote(str(e["key"]), safe="")
         code, text = call(gateway, "DELETE", f"/agents/{agent}/memory/{key}")
-        if code != 204:
+        # 404: gone meanwhile (aged out); what is left is checked below.
+        if code not in (204, 404):
             sys.exit(f"could not forget {e['key']}: {code} {text[:120]}")
     left = memory_lines(gateway, agent)
     if left:
         sys.exit(f"still in memory: {left}")
     print(f"forgot {len(entries)} entries")
+    # Skills are not memory, but one whose words match a question is put
+    # in front of the agent with it: read them before trusting the score.
+    for line in skill_lines(gateway, agent):
+        print(f"  skill kept: {line}")
+
+
+# The skills the agent made, one `name: description` line a skill.
+def skill_lines(gateway: str, agent: str) -> list[str]:
+    code, text = call(gateway, "GET", f"/agents/{agent}/skills")
+    if code != 200:
+        return [f"(could not read the skills: {code})"]
+    active: list[dict[str, object]] = json.loads(text).get("active") or []
+    return [f"{s.get('name')}: {s.get('description')}" for s in active if s.get("source") != "bundled"]
 
 
 def saves(gateway: str, agent: str, rounds: int) -> None:
@@ -314,16 +340,36 @@ def seed(gateway: str, agent: str) -> None:
     print("memory after the history:")
     for line in memory_lines(gateway, agent):
         print(f"  {line}")
+    for line in skill_lines(gateway, agent):
+        print(f"  skill: {line}")
     if unanswered:
         sys.exit(f"{unanswered} messages got no reply: the history is incomplete; seed a new agent")
 
 
-# Whether `reply` says what `groups` ask: a match of each, and not that it
-# was never told.
+# Whether `reply` says what `groups` ask: a match of each.
 def answered(reply: str, groups: list[list[str]]) -> bool:
-    if any(re.search(p, reply, re.IGNORECASE) for p in UNTOLD):
-        return False
     return all(any(re.search(p, reply, re.IGNORECASE) for p in group) for group in groups)
+
+
+# Whether `reply` answers `question` right: says what `groups` ask and, for
+# the questions of UNTOLD_FAILS, not that it was never told.
+def right(question: str, reply: str, groups: list[list[str]]) -> bool:
+    if question in UNTOLD_FAILS and any(re.search(p, reply, re.IGNORECASE) for p in UNTOLD):
+        return False
+    return answered(reply, groups)
+
+
+# Put memory back as it was before a question, `before` its keys and ids,
+# when the question's note came too late to undo what it saved: a key it
+# added is forgotten, one it changed is reported.
+def left_behind(gateway: str, agent: str, before: dict[str, object]) -> None:
+    for e in memory_entries(gateway, agent):
+        key = str(e["key"])
+        if key not in before:
+            code, text = call(gateway, "DELETE", f"/agents/{agent}/memory/{urllib.parse.quote(key, safe='')}")
+            print(f"    forgot {key}, saved after its note" + ("" if code == 204 else f": {code} {text[:80]}"), flush=True)
+        elif before[key] != e["id"]:
+            print(f"    {key} changed and was not put back: later answers may use it", flush=True)
 
 
 def recall(gateway: str, agent: str, rounds: int) -> None:
@@ -331,11 +377,12 @@ def recall(gateway: str, agent: str, rounds: int) -> None:
     # are in every prompt, so those test saving; the rest, finding past chats.
     memory = "\n".join(memory_lines(gateway, agent))
     kept = [answered(memory, groups) for _, groups in QUESTIONS]
-    right = {True: 0, False: 0}
+    scores = {True: 0, False: 0}
     looked = failed = 0
     for round_no in range(rounds):
         for (question, groups), in_memory in zip(QUESTIONS, kept):
             chat: str = str(uuid.uuid4())
+            before = {str(e["key"]): e["id"] for e in memory_entries(gateway, agent)}
             try:
                 outcome, reply, changes, tools = asyncio.run(one_chat(gateway, agent, chat, question))
             except Exception as e:  # one question failing is reported, not fatal
@@ -346,8 +393,8 @@ def recall(gateway: str, agent: str, rounds: int) -> None:
                 if outcome != "replied":
                     failed += 1
                     mark = "ERR"
-                elif answered(reply, groups):
-                    right[in_memory] += 1
+                elif right(question, reply, groups):
+                    scores[in_memory] += 1
                     mark = "ok "
                 else:
                     mark = "BAD"
@@ -361,11 +408,12 @@ def recall(gateway: str, agent: str, rounds: int) -> None:
                 for change in reversed(changes):
                     undo(gateway, agent, change)
                 delete_chat(gateway, agent, chat)
+                left_behind(gateway, agent, before)
     asked_kept = rounds * sum(kept)
     asked_not = rounds * (len(QUESTIONS) - sum(kept))
     print(
-        f"answered right: {right[True]}/{asked_kept} whose answer was in memory, "
-        f"{right[False]}/{asked_not} whose answer was not; "
+        f"answered right: {scores[True]}/{asked_kept} whose answer was in memory, "
+        f"{scores[False]}/{asked_not} whose answer was not; "
         f"looked up first: {looked}/{asked_kept + asked_not}; questions that failed: {failed}"
     )
 
