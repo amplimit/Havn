@@ -4,8 +4,9 @@ name: cla
 # sentence below on a pull request signs it: `sign` records the commenter
 # in signatures.json on the cla-signatures branch. `check` then looks at
 # the pull request's opener, commit authors and co-authors, sets the `cla`
-# status and keeps one comment saying who has not signed. Neither job
-# checks out the pull request's code.
+# status and keeps one comment saying who has not signed, and what the
+# owner is to check by hand. Neither job checks out the pull request's
+# code.
 
 on:
   pull_request_target:
@@ -13,11 +14,7 @@ on:
   issue_comment:
     types: [created]
 
-permissions:
-  contents: write
-  issues: write
-  pull-requests: read
-  statuses: write
+permissions: {}
 
 jobs:
   sign:
@@ -25,6 +22,8 @@ jobs:
       github.event_name == 'issue_comment' && github.event.issue.pull_request &&
       contains(github.event.comment.body, 'I have read the CLA and I sign it.')
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     steps:
       # v9.0.0
       - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
@@ -83,7 +82,8 @@ jobs:
             // Two people signing at once: the second write fails on the stale sha and reads again.
             for (let attempt = 1; ; attempt++) {
               const { signed, sha } = await load();
-              if (signed.some((s) => s.id === comment.user.id)) return;
+              // Each version is signed once; a later one can be signed too.
+              if (signed.some((s) => s.id === comment.user.id && s.cla_version === version)) return;
               signed.push({
                 login: comment.user.login,
                 id: comment.user.id,
@@ -106,8 +106,13 @@ jobs:
   check:
     needs: sign
     if: >-
-      always() && (github.event_name == 'pull_request_target' || github.event.issue.pull_request)
+      !cancelled() && (github.event_name == 'pull_request_target' || github.event.issue.pull_request)
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: read
+      statuses: write
     # The latest run for a pull request is the one that counts.
     concurrency:
       group: cla-check-${{ github.event.pull_request.number || github.event.issue.number }}
@@ -124,6 +129,9 @@ jobs:
             // The copyright holder (perctrix), by account id, which a renamed
             // login cannot pass on.
             const OWNER_ID = 117523987;
+            // Co-authors that are AI assistants, not authors who could sign:
+            // what they wrote is the committer's contribution.
+            const ASSISTANTS = new Set(["noreply@anthropic.com"]);
             const MAX_COMMITS = 250;
             const { owner, repo } = context.repo;
             const document = `https://github.com/${owner}/${repo}/blob/main/CLA.md`;
@@ -143,57 +151,100 @@ jobs:
                 return [];
               }
             };
+            const accounts = new Map();
+            const account = async (id) => {
+              if (!accounts.has(id)) {
+                try {
+                  accounts.set(id, (await github.request("GET /user/{account_id}", { account_id: id })).data);
+                } catch (e) {
+                  if (e.status !== 404) throw e;
+                  accounts.set(id, null);
+                }
+              }
+              return accounts.get(id);
+            };
 
             const pr = (await github.rest.pulls.get({ owner, repo, pull_number: number })).data;
-            const missing = [];
-            if (pr.user.id !== OWNER_ID && pr.user.type !== "Bot") {
-              const signed = new Set((await load()).map((s) => s.id));
-              const commits = await github.paginate(github.rest.pulls.listCommits, { owner, repo, pull_number: number, per_page: 100 });
-              const people = new Map([[pr.user.id, pr.user.login]]);
-              const look = new Set();
-              for (const c of commits) {
-                const user = c.author;
-                if (!user) {
-                  look.add(`${shown(c.commit.author.name)} (a commit author whose email is not linked to a GitHub account)`);
-                } else if (user.id === OWNER_ID || user.type === "Bot") {
-                  // In someone else's pull request a commit's author is only its email: not taken on trust.
-                  look.add(`${shown(c.commit.author.name)} (a commit attributed to @${user.login}, to be checked by hand)`);
-                } else {
-                  people.set(user.id, user.login);
+            const byOwner = pr.user.id === OWNER_ID;
+            const people = new Map();
+            const look = new Set();
+            if (!byOwner && pr.user.type !== "Bot") people.set(pr.user.id, pr.user.login);
+            const commits = await github.paginate(github.rest.pulls.listCommits, { owner, repo, pull_number: number, per_page: 100 });
+            for (const c of commits) {
+              const user = c.author;
+              if (!user) {
+                look.add(`${shown(c.commit.author.name)} (a commit author whose email is not linked to a GitHub account)`);
+              } else if (user.id === OWNER_ID || user.type === "Bot") {
+                // Only a commit's email says who wrote it. In the owner's own pull
+                // request, or with a signature GitHub verified (the owner signs
+                // commits; GitHub signs those made on the web), it is taken as so.
+                if (!byOwner && !c.commit.verification?.verified) {
+                  look.add(`${shown(c.commit.author.name)} (an unsigned commit attributed to @${user.login})`);
                 }
-                for (const line of c.commit.message.split("\n")) {
-                  const co = /^co-authored-by:\s*(.*?)\s*<([^>]*)>\s*$/i.exec(line.trim());
-                  if (!co) continue;
-                  const id = /^(\d+)\+[^@]+@users\.noreply\.github\.com$/i.exec(co[2])?.[1];
-                  if (id && Number(id) !== OWNER_ID) {
-                    people.set(Number(id), co[2].split("+")[1].split("@")[0]);
-                  } else {
-                    look.add(`${shown(co[1])} (a co-author, to be checked by hand)`);
-                  }
+              } else {
+                people.set(user.id, user.login);
+              }
+              for (const line of c.commit.message.split("\n")) {
+                const co = /^co-authored-by:\s*(.*?)\s*<([^>]*)>\s*$/i.exec(line.trim());
+                if (!co || ASSISTANTS.has(co[2].toLowerCase())) continue;
+                const noreply = /^(\d+)\+([^@]+)@users\.noreply\.github\.com$/i.exec(co[2]);
+                if (!noreply) {
+                  look.add(`${shown(co[1])} (a co-author)`);
+                  continue;
+                }
+                const id = Number(noreply[1]);
+                if (id === OWNER_ID) continue;
+                const found = await account(id);
+                if (!found || found.login.toLowerCase() !== noreply[2].toLowerCase()) {
+                  look.add(`${shown(co[1])} (a co-author whose address names no such account)`);
+                } else if (found.type !== "Bot") {
+                  people.set(found.id, found.login);
                 }
               }
-              if (pr.commits > MAX_COMMITS) {
-                look.add(`commits after the first ${MAX_COMMITS} (GitHub lists no more; to be checked by hand)`);
-              }
-              for (const [id, login] of people) {
-                if (!signed.has(id)) missing.push(`@${login}`);
-              }
-              missing.push(...look);
             }
+            if (pr.commits > MAX_COMMITS) {
+              look.add(`the commits after the first ${MAX_COMMITS}, which GitHub does not list`);
+            }
+
+            const signed = new Set((await load()).map((s) => s.id));
+            const unsigned = [...people].filter(([id]) => !signed.has(id)).map(([, login]) => `@${login}`);
+            const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: number, per_page: 100 });
+            // The owner checked what is listed by hand, for this head.
+            const checked = look.size > 0 && comments.some((c) => {
+              const m = /^cla checked ([0-9a-f]{7,40})\.?$/i.exec(c.body.trim());
+              return c.user.id === OWNER_ID && m && pr.head.sha.startsWith(m[1].toLowerCase());
+            });
+            const open = unsigned.length + (checked ? 0 : look.size);
 
             await github.rest.repos.createCommitStatus({
               owner, repo, sha: pr.head.sha, context: "cla", target_url: document,
-              state: missing.length === 0 ? "success" : "failure",
-              description: missing.length === 0 ? "Every author has signed the CLA" : `Not signed or to be checked: ${missing.length}`,
+              state: open === 0 ? "success" : "failure",
+              description: open === 0
+                ? "The CLA is signed"
+                : `Not signed: ${unsigned.length}; to check by hand: ${checked ? 0 : look.size}`,
             });
 
-            const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: number, per_page: 100 });
+            const parts = [MARK];
+            if (open === 0) {
+              parts.push(`Every author of this pull request has signed the [Contributor License Agreement](${document}). Thank you.`);
+            }
+            if (unsigned.length > 0) {
+              parts.push(
+                `Thank you for your pull request. Before it can be merged, its authors need to sign the [Contributor License Agreement](${document}), once: comment on this pull request with exactly`,
+                `    ${SENTENCE}`,
+                `Not signed yet: ${unsigned.join(", ")}`,
+              );
+            }
+            if (look.size > 0 && !checked) {
+              parts.push(
+                `For the owner to check by hand:\n\n${[...look].map((m) => `- ${m}`).join("\n")}`,
+                `Once checked, the owner comments \`CLA checked ${pr.head.sha.slice(0, 12)}\`; a new push needs it again.`,
+              );
+            }
+            const body = parts.join("\n\n");
             const ours = comments.find((c) => c.user.type === "Bot" && c.body.includes(MARK));
-            const body = missing.length === 0
-              ? `${MARK}\nEvery author of this pull request has signed the [Contributor License Agreement](${document}). Thank you.`
-              : `${MARK}\nThank you for your pull request. Before it can be merged, its authors need to sign the [Contributor License Agreement](${document}), once: comment on this pull request with exactly\n\n    ${SENTENCE}\n\nNot signed yet, or to be checked:\n\n${missing.map((m) => `- ${m}`).join("\n")}`;
             if (ours) {
               if (ours.body !== body) await github.rest.issues.updateComment({ owner, repo, comment_id: ours.id, body });
-            } else if (missing.length > 0) {
+            } else if (open > 0) {
               await github.rest.issues.createComment({ owner, repo, issue_number: number, body });
             }

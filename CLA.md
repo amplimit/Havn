@@ -34,7 +34,7 @@ To the extent the law allows, You waive, and agree not to assert, any moral righ
 
 1. You are of the age of majority where You live, and legally entitled to grant these licences.
 2. If an employer or anyone else has rights in what You create, including Your Contributions, You have their permission to submit the Contributions under this agreement, or they have waived those rights in them. If the Maintainer asks, You will have that permission confirmed in writing.
-3. Each Contribution is Your original work. If any part of it is not, You say so in the submission, with its source and licence, and You do not submit it unless that licence lets the Maintainer distribute it under terms other than those Havn is distributed under. You will also say which patents and trademarks You know of that apply to it.
+3. Each Contribution is Your original work. If any part of it is not, You say so in the submission, with its source and licence, and You do not submit it unless that licence lets the Maintainer distribute it under terms other than those Havn is distributed under. You will also say which patents and trademarks You know of that apply to any part of Your Contributions.
 4. You will tell the Maintainer of any fact that makes these representations untrue.
 
 ## 6. What You keep
