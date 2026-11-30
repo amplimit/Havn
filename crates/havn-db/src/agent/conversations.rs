@@ -615,7 +615,8 @@ pub async fn with_versions(
         "SELECT id, parent_id FROM conversations WHERE channel_id = ? \
          AND (parent_id IS NULL OR parent_id IN ({marks})) ORDER BY created_at, rowid"
     );
-    let mut query = sqlx::query_as::<_, (String, Option<String>)>(&sql).bind(chat);
+    let mut query =
+        sqlx::query_as::<_, (String, Option<String>)>(sqlx::AssertSqlSafe(sql)).bind(chat);
     for parent in &parents {
         query = query.bind(*parent);
     }
@@ -833,7 +834,7 @@ pub async fn search_chats(
     } else {
         " ORDER BY rank LIMIT ?"
     });
-    let mut q = sqlx::query_as::<_, ChatTurnRow>(&sql);
+    let mut q = sqlx::query_as::<_, ChatTurnRow>(sqlx::AssertSqlSafe(sql));
     if !long.is_empty() {
         let phrases: Vec<String> = long
             .iter()
@@ -866,11 +867,11 @@ pub async fn around(
 ) -> Result<Option<Vec<ChatTurn>>> {
     const SELECT: &str = "SELECT c.id, c.channel_id AS chat, h.title, c.role, c.content, \
                           c.created_at FROM conversations c JOIN chats h ON h.id = c.channel_id";
-    let found: Option<ChatTurnRow> = sqlx::query_as(&format!(
+    let found: Option<ChatTurnRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "{SELECT} WHERE c.id = ?1 AND (h.scope = ?2 OR (?3 AND h.scope IN \
              (SELECT scope FROM owner_scopes))) \
              AND h.id NOT IN (SELECT chat_id FROM webhook_chats)"
-    ))
+    )))
     .bind(turn)
     .bind(scope)
     .bind(owner)
@@ -879,7 +880,7 @@ pub async fn around(
     let Some(found) = found else {
         return Ok(None);
     };
-    let before: Vec<ChatTurnRow> = sqlx::query_as(&format!(
+    let before: Vec<ChatTurnRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "WITH RECURSIVE up(id, depth) AS ( \
              SELECT parent_id, 1 FROM conversations WHERE id = ?1 \
              UNION ALL \
@@ -888,7 +889,7 @@ pub async fn around(
          ) \
          {SELECT} JOIN up ON up.id = c.id \
          WHERE c.role IN ('user', 'assistant') AND c.channel_id = ?3 ORDER BY up.depth LIMIT ?2"
-    ))
+    )))
     .bind(turn)
     .bind(context)
     .bind(&found.chat)
@@ -901,9 +902,9 @@ pub async fn around(
         if after.len() >= context as usize {
             break;
         }
-        let next: Option<ChatTurnRow> = sqlx::query_as(&format!(
+        let next: Option<ChatTurnRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "{SELECT} WHERE c.parent_id = ?1 AND c.channel_id = ?2              ORDER BY c.created_at DESC, c.rowid DESC LIMIT 1"
-        ))
+        )))
         .bind(&at)
         .bind(&found.chat)
         .fetch_optional(pool)
@@ -963,7 +964,7 @@ pub async fn chats_titled(
         sql.push_str(" AND c.title LIKE ? ESCAPE '\\'");
     }
     sql.push_str(" ORDER BY c.updated_at DESC, c.rowid DESC LIMIT ?");
-    let mut q = sqlx::query_as::<_, TitledChat>(&sql)
+    let mut q = sqlx::query_as::<_, TitledChat>(sqlx::AssertSqlSafe(sql))
         .bind(scope)
         .bind(owner);
     for term in &terms {

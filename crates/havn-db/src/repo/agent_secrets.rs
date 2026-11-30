@@ -128,9 +128,9 @@ fn from_row(row: Row) -> Result<AgentSecret> {
 
 /// The agent's secrets, set and asked for, by name.
 pub async fn list(pool: &SqlitePool, agent_id: AgentId) -> Result<Vec<AgentSecret>> {
-    let rows: Vec<Row> = sqlx::query_as(&format!(
+    let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {COLUMNS} FROM agent_secrets WHERE agent_id = ?1 ORDER BY name"
-    ))
+    )))
     .bind(agent_id.to_string())
     .fetch_all(pool)
     .await?;
@@ -139,9 +139,9 @@ pub async fn list(pool: &SqlitePool, agent_id: AgentId) -> Result<Vec<AgentSecre
 
 /// One secret of the agent, set or asked for.
 pub async fn find(pool: &SqlitePool, agent_id: AgentId, name: &str) -> Result<Option<AgentSecret>> {
-    let row: Option<Row> = sqlx::query_as(&format!(
+    let row: Option<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {COLUMNS} FROM agent_secrets WHERE agent_id = ?1 AND name = ?2"
-    ))
+    )))
     .bind(agent_id.to_string())
     .bind(name)
     .fetch_optional(pool)
@@ -338,9 +338,9 @@ const OAUTH_COLUMNS: &str = "server, url, value, expires_at, error, updated_at";
 
 /// The agent's MCP servers connected with OAuth, by server name.
 pub async fn oauth_list(pool: &SqlitePool, agent_id: AgentId) -> Result<Vec<McpOAuthRow>> {
-    let rows: Vec<OAuthRow> = sqlx::query_as(&format!(
+    let rows: Vec<OAuthRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {OAUTH_COLUMNS} FROM mcp_oauth WHERE agent_id = ?1 ORDER BY server"
-    ))
+    )))
     .bind(agent_id.to_string())
     .fetch_all(pool)
     .await?;

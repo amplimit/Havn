@@ -222,7 +222,7 @@ pub async fn bump_use_for(pool: &SqlitePool, ids: &[String]) -> Result<()> {
              last_used_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') \
          WHERE id IN ({placeholders})"
     );
-    let mut q = sqlx::query(&sql);
+    let mut q = sqlx::query(sqlx::AssertSqlSafe(sql));
     for id in ids {
         q = q.bind(id);
     }

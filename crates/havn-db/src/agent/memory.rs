@@ -502,7 +502,8 @@ pub async fn embedded_candidates(
                AND embedding_dim = ?1 \
                AND kind IN ({placeholders})"
         );
-        let mut q = sqlx::query_as::<_, (String, Vec<u8>, i64)>(&sql).bind(expected_i64);
+        let mut q = sqlx::query_as::<_, (String, Vec<u8>, i64)>(sqlx::AssertSqlSafe(sql))
+            .bind(expected_i64);
         for k in kinds {
             q = q.bind(k.as_str());
         }
@@ -549,7 +550,7 @@ pub async fn fts_hits(
              WHERE memory_fts MATCH ?1 AND m.archived_at IS NULL AND m.kind IN ({placeholders}) \
              ORDER BY rank LIMIT ?2"
         );
-        let mut q = sqlx::query_as::<_, (String, f64)>(&sql)
+        let mut q = sqlx::query_as::<_, (String, f64)>(sqlx::AssertSqlSafe(sql))
             .bind(query)
             .bind(limit);
         for k in kinds {
@@ -586,7 +587,7 @@ async fn bump_recall(pool: &SqlitePool, ids: &[String]) -> Result<()> {
              last_recalled_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') \
          WHERE id IN ({placeholders})"
     );
-    let mut q = sqlx::query(&sql);
+    let mut q = sqlx::query(sqlx::AssertSqlSafe(sql));
     for id in ids {
         q = q.bind(id);
     }
@@ -793,7 +794,9 @@ pub async fn search(
              WHERE memory_fts MATCH ?1 AND m.archived_at IS NULL AND m.kind IN ({placeholders}) \
              ORDER BY rank LIMIT ?2"
         );
-        let mut q = sqlx::query_as::<_, EntryRow>(&sql).bind(query).bind(limit);
+        let mut q = sqlx::query_as::<_, EntryRow>(sqlx::AssertSqlSafe(sql))
+            .bind(query)
+            .bind(limit);
         for k in kinds {
             q = q.bind(k.as_str());
         }
@@ -994,7 +997,7 @@ async fn fetch_one(pool: &SqlitePool, where_clause: &str, args: &[&str]) -> Resu
                 recall_count, last_recalled_at, supersedes_id, visibility, suggested_public \
          FROM memory {where_clause}"
     );
-    let mut q = sqlx::query_as::<_, EntryRow>(&sql);
+    let mut q = sqlx::query_as::<_, EntryRow>(sqlx::AssertSqlSafe(sql));
     for a in args {
         q = q.bind(*a);
     }

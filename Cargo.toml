@@ -65,7 +65,7 @@ chrono-tz = "0.10"
 clap = { version = "4", features = ["derive", "env"] }
 
 # Database (SQLite only — see project_havn_scope memory).
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros", "chrono", "uuid", "json"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros", "chrono", "uuid", "json"] }
 
 # HTTP client (rustls — no OpenSSL dep).
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "stream", "http2", "multipart"] }

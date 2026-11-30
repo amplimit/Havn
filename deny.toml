@@ -17,18 +17,6 @@ ignore = [
     # i18n-embed-impl proc-macros, so it runs at compile time only.
     # Re-evaluate when age drops i18n-embed / i18n-config.
     "RUSTSEC-2026-0374",
-    # rmcp < 3.9 buffers Streamable HTTP response bodies without a bound
-    # (RUSTSEC-2026-0462). havn builds rmcp with default-features = false and only
-    # client + transport-child-process + macros, so that transport is not compiled.
-    # Remove when rmcp is upgraded to >= 3.9.
-    "RUSTSEC-2026-0462",
-    # Bundled SQLite in libsqlite3-sys < 0.39 (RUSTSEC-2026-0459, CVE-2026-119375).
-    # Both sqlx 0.8 and 0.9 cap libsqlite3-sys below 0.39, so the bundled copy cannot
-    # be upgraded yet. sqlx's sqlite-unbundled feature would link a system SQLite
-    # instead, but release binaries are static musl builds that must bundle it.
-    # Tracked in a repository security advisory; remove once sqlx allows
-    # libsqlite3-sys >= 0.39.
-    "RUSTSEC-2026-0459",
     # ttf-parser is unmaintained with no safe upgrade (RUSTSEC-2026-0192); pdf-extract
     # uses it for fonts embedded in PDFs. It runs only in the gateway's page converter
     # child (`--convert-page`: nobody, no new privileges, memory, CPU and time limits),

@@ -123,27 +123,31 @@ pub async fn create(pool: &SqlitePool, new: NewWebhook<'_>) -> Result<Webhook> {
     .bind(new.deliver)
     .execute(&mut *tx)
     .await?;
-    let row: Row = sqlx::query_as(&format!("SELECT {COLUMNS} FROM webhooks WHERE id = ?1"))
-        .bind(id.to_string())
-        .fetch_one(&mut *tx)
-        .await?;
+    let row: Row = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {COLUMNS} FROM webhooks WHERE id = ?1"
+    )))
+    .bind(id.to_string())
+    .fetch_one(&mut *tx)
+    .await?;
     tx.commit().await?;
     from_row(row)
 }
 
 pub async fn find(pool: &SqlitePool, id: Uuid) -> Result<Option<Webhook>> {
-    let row: Option<Row> = sqlx::query_as(&format!("SELECT {COLUMNS} FROM webhooks WHERE id = ?1"))
-        .bind(id.to_string())
-        .fetch_optional(pool)
-        .await?;
+    let row: Option<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {COLUMNS} FROM webhooks WHERE id = ?1"
+    )))
+    .bind(id.to_string())
+    .fetch_optional(pool)
+    .await?;
     row.map(from_row).transpose()
 }
 
 /// `agent_id`'s webhooks, oldest first.
 pub async fn list_for_agent(pool: &SqlitePool, agent_id: AgentId) -> Result<Vec<Webhook>> {
-    let rows: Vec<Row> = sqlx::query_as(&format!(
+    let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {COLUMNS} FROM webhooks WHERE agent_id = ?1 ORDER BY created_at, id"
-    ))
+    )))
     .bind(agent_id.to_string())
     .fetch_all(pool)
     .await?;
