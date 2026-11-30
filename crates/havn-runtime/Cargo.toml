@@ -49,7 +49,7 @@ sse-stream.workspace = true
 
 # Optional: local fastembed-rs provider for hybrid retrieval. See
 # `features.local-embed` above + `embedding/local.rs`.
-fastembed = { version = "5", optional = true }
+fastembed = { version = "7", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 landlock = { workspace = true }

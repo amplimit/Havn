@@ -79,7 +79,7 @@ impl std::fmt::Debug for LocalEmbedder {
 impl LocalEmbedder {
     #[cfg(feature = "local-embed")]
     pub fn new(cfg: LocalConfig) -> Result<Self, EmbedError> {
-        use fastembed::{EmbeddingModel, InitOptions, TextEmbedding};
+        use fastembed::{EmbeddingModel, TextEmbedding, TextInitOptions};
         let model = match cfg.model.as_str() {
             "BAAI/bge-small-en-v1.5" => EmbeddingModel::BGESmallENV15,
             "BAAI/bge-base-en-v1.5" => EmbeddingModel::BGEBaseENV15,
@@ -94,7 +94,7 @@ impl LocalEmbedder {
                 )));
             }
         };
-        let mut opts = InitOptions::new(model);
+        let mut opts = TextInitOptions::new(model);
         if let Some(dir) = &cfg.cache_dir {
             opts = opts.with_cache_dir(std::path::PathBuf::from(dir));
         }
