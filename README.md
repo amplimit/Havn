@@ -1,7 +1,7 @@
 # Havn
 
 [![Release](https://img.shields.io/github/v/release/amplimit/Havn?sort=semver)](https://github.com/amplimit/Havn/releases/latest)
-[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![License](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-1.100%2B-orange.svg?logo=rust)](rust-toolchain.toml)
 [![Platform](https://img.shields.io/badge/platform-linux-lightgrey.svg?logo=linux&logoColor=white)](#key-features)
 [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/amplimit/Havn)
@@ -1042,6 +1042,12 @@ Some agent workloads need capabilities havn doesn't build into core (browser, co
 
 Copyright 2025-2026 Amplimit
 
-Licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE) for details.
+Licensed under the GNU Affero General Public License, version 3 only (`AGPL-3.0-only`). See [LICENSE](LICENSE) for details. Havn 0.2.17 and earlier releases are under the Apache License, Version 2.0, and stay so.
+
+In short (the licence itself is what counts): running Havn as it is released asks nothing of you. If you modify it and let people use it over a network, the AGPL asks you to offer them the source of your modified version (section 13). Conveying Havn, modified or not, comes with sections 4 to 6: the licence and notices passed on, the source (or a way to get it) with any binaries, and, for a modified version, notices saying that it was modified and when.
+
+The dashboard's sidebar and the `/help` reply in a chat link Havn's source: the `HAVN_SOURCE_URL` the build was made with, else the tag of its version in the repository (`repository` in `Cargo.toml` and `apps/dashboard/package.json`), which is the source of a release. A modified Havn builds with `HAVN_SOURCE_URL`, in the environment of both `cargo build` and the dashboard's `npm run build`, set to the source it runs.
+
+The channel adapters and capability packs above are separate programs, which speak to Havn over its channel protocol or run as tools, and are under their own licence (Apache-2.0).
 
 Each release tarball carries `LICENSE` and `THIRD-PARTY-NOTICES.txt`: the licences of the Rust crates its binaries are built from (with the files and data some of them bundle, such as hayro's PDF fonts, CMaps, glyph names and font metrics), of what they are statically linked with (the Rust standard library, and musl libc and LLVM's libunwind as zig builds them), and of the npm packages of the dashboard `havn-gateway` embeds, with those Next.js vendors and the Tailwind CSS that ships. The release build makes the notices with [cargo-about](https://github.com/EmbarkStudios/cargo-about) and `contrib/notices/`, and fails when a dependency is under a licence `deny.toml` does not allow, or when `contrib/notices/about.toml`'s list differs from it. `install.sh` puts both files in `/usr/local/share/doc/havn` (next to the prefix the binaries go to); `havn update` replaces only the binaries.

@@ -62,3 +62,29 @@ checksum = "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac"
 path = "assets/LICENSE.txt"
 license = "BSD-3-Clause"
 checksum = "742665db9c8e1bc72603c6d319ca3e90b83bd6d95202f0cd4ef11068a07a9c29"
+
+# Havn's own crates, AGPL-3.0-only (issue #369): accepted for them by
+# name, as deny.toml's exceptions, not in `accepted`.
+[havn-cli]
+accepted = ["AGPL-3.0-only"]
+
+[havn-core]
+accepted = ["AGPL-3.0-only"]
+
+[havn-db]
+accepted = ["AGPL-3.0-only"]
+
+[havn-gateway]
+accepted = ["AGPL-3.0-only"]
+
+[havn-init]
+accepted = ["AGPL-3.0-only"]
+
+[havn-proto]
+accepted = ["AGPL-3.0-only"]
+
+[havn-runtime]
+accepted = ["AGPL-3.0-only"]
+
+[havn-spawner]
+accepted = ["AGPL-3.0-only"]
