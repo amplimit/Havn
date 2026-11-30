@@ -179,7 +179,7 @@ struct Ctx {
     incoming_query_registry: ToolRegistry,
     /// The owner's time zone, in which the agent tells the time; the
     /// gateway updates it when the owner changes it.
-    timezone: Arc<std::sync::RwLock<chrono_tz::Tz>>,
+    timezone: Arc<std::sync::RwLock<havn_core::calendar::Zone>>,
     /// Conversations with a turn running, for stop and queueing.
     turns: Arc<turns::Turns>,
     /// Tool calls waiting for the user's approval.
@@ -3247,14 +3247,15 @@ async fn handle_inbound(
     let mut replies = steps::messages_of_replies(&replies).into_iter();
     let mut messages: Vec<serde_json::Value> = Vec::with_capacity(history.len());
     // When earlier messages were sent (issue #221), in the owner's zone.
-    let zone = *ctx
+    let zone = ctx
         .timezone
         .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
     for t in &history {
         match t.role {
             Role::User => {
-                let said = with_sent_time(&t.content, t.created_at, zone);
+                let said = with_sent_time(&t.content, t.created_at, &zone);
                 messages.push(serde_json::json!({ "role": "user", "content": said }));
             }
             Role::Assistant => {
@@ -3650,9 +3651,9 @@ async fn run_tool_loop(
 }
 
 /// The zone named `name`, or UTC when there is none or it is unknown.
-fn zone_or_utc(name: Option<&str>) -> chrono_tz::Tz {
-    name.and_then(|n| n.parse().ok())
-        .unwrap_or(chrono_tz::Tz::UTC)
+fn zone_or_utc(name: Option<&str>) -> havn_core::calendar::Zone {
+    name.and_then(havn_core::calendar::Zone::named)
+        .unwrap_or_else(havn_core::calendar::Zone::utc)
 }
 
 /// Facts of each kind given at most, and characters of all of them (issue
@@ -4031,45 +4032,43 @@ async fn with_rules(pool: &sqlx::SqlitePool, msg: &InboundMessage, talk: String)
 /// `zone` (issues #221 and #220): the newest is the time now, and the
 /// older ones read the same from turn to turn, so the conversation keeps
 /// its prompt cache.
-fn with_sent_time(text: &str, at: chrono::DateTime<chrono::Utc>, zone: chrono_tz::Tz) -> String {
-    format!(
-        "[Sent {}]\n{text}",
-        at.with_timezone(&zone).format("%a %Y-%m-%d %H:%M")
-    )
+fn with_sent_time(
+    text: &str,
+    at: chrono::DateTime<chrono::Utc>,
+    zone: &havn_core::calendar::Zone,
+) -> String {
+    format!("[Sent {}]\n{text}", zone.format(at, "%a %Y-%m-%d %H:%M"))
 }
 
 /// The prompt section of a conversation's time: the zone its messages'
 /// times are in, which changes only with the zone or its offset.
-fn zone_section(now: chrono::DateTime<chrono::Utc>, zone: chrono_tz::Tz) -> String {
-    let local = now.with_timezone(&zone);
+fn zone_section(now: chrono::DateTime<chrono::Utc>, zone: &havn_core::calendar::Zone) -> String {
     lang().pick(format!(
         "## Time\n\nEach of the person's messages starts with when it was sent, as [Sent \
          ...], in their time zone, {} (UTC{}); the newest is the time now. Read \"today\", \
          \"tomorrow\", \"at 9\" and other times they give in this zone unless they say \
          otherwise. If they say they are elsewhere, set their zone with set_timezone.",
         zone.name(),
-        local.format("%:z"),
+        zone.format(now, "%:z"),
     ), format!(
         "## 时间\n\n对方的每条消息开头都写着发送时间，格式是 [Sent ...]，用的是对方的时区 {}（UTC{}）；最新一条的时间就是现在。对方说的「今天」「明天」「9 点」等时间，除非另有说明，都按这个时区理解。如果对方说自己在别处，用 set_timezone 设置其时区。",
         zone.name(),
-        local.format("%:z"),
+        zone.format(now, "%:z"),
     ))
 }
 
 /// The prompt section that tells the model the current time in `zone`.
-fn time_section(now: chrono::DateTime<chrono::Utc>, zone: chrono_tz::Tz) -> String {
-    let local = now.with_timezone(&zone);
+fn time_section(now: chrono::DateTime<chrono::Utc>, zone: &havn_core::calendar::Zone) -> String {
     if lang() == havn_core::Language::Chinese {
-        use chrono::Datelike as _;
         const DAYS: [&str; 7] = ["一", "二", "三", "四", "五", "六", "日"];
-        let day = DAYS[local.weekday().num_days_from_monday() as usize];
+        let day = DAYS[zone.days_from_monday(now)];
         return format!(
             "## 当前时间\n\n现在是星期{day} {}，用户时区为 {}（UTC{}）；UTC 时间 {}。用户说的\
              「今天」「明天」「9 点」等时间，除非另有说明，都按这个时区理解。如果用户说自己在\
              别处，用 set_timezone 设置其时区。",
-            local.format("%Y-%m-%d %H:%M"),
+            zone.format(now, "%Y-%m-%d %H:%M"),
             zone.name(),
-            local.format("%:z"),
+            zone.format(now, "%:z"),
             now.format("%Y-%m-%d %H:%M"),
         );
     }
@@ -4077,15 +4076,15 @@ fn time_section(now: chrono::DateTime<chrono::Utc>, zone: chrono_tz::Tz) -> Stri
         "## Current time\n\nIt is {} in the user's time zone, {} (UTC{}); {} UTC. Read \
          \"today\", \"tomorrow\", \"at 9\" and other times the user gives in this zone unless \
          they say otherwise. If they say they are elsewhere, set their zone with set_timezone.",
-        local.format("%A, %Y-%m-%d %H:%M"),
+        zone.format(now, "%A, %Y-%m-%d %H:%M"),
         zone.name(),
-        local.format("%:z"),
+        zone.format(now, "%:z"),
         now.format("%Y-%m-%d %H:%M"),
     ), format!(
         "## 当前时间\n\n现在是 {}，用户时区为 {}（UTC{}）；UTC 时间 {}。用户说的「今天」「明天」「9 点」等时间，除非另有说明，都按这个时区理解。如果用户说自己在别处，用 set_timezone 设置其时区。",
-        local.format("%A, %Y-%m-%d %H:%M"),
+        zone.format(now, "%A, %Y-%m-%d %H:%M"),
         zone.name(),
-        local.format("%:z"),
+        zone.format(now, "%:z"),
         now.format("%Y-%m-%d %H:%M"),
     ))
 }
@@ -4225,14 +4224,15 @@ async fn augment_with_skills(
     // Section 3, last: the time. A conversation's messages carry when they
     // were sent, so its prompt names the zone only; a scheduled run or a
     // heartbeat, which has no message from anyone, is told the time.
-    let zone = *ctx
+    let zone = ctx
         .timezone
         .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
     if talk.is_some() {
-        augmented.augmented(&zone_section(chrono::Utc::now(), zone))
+        augmented.augmented(&zone_section(chrono::Utc::now(), &zone))
     } else {
-        augmented.augmented(&time_section(chrono::Utc::now(), zone))
+        augmented.augmented(&time_section(chrono::Utc::now(), &zone))
     }
 }
 
@@ -6450,15 +6450,15 @@ run ls"
 
     #[test]
     fn messages_say_when_they_were_sent_the_same_in_every_turn() {
-        let zone: chrono_tz::Tz = "Europe/Berlin".parse().expect("zone");
+        let zone = havn_core::calendar::Zone::named("Europe/Berlin").expect("zone");
         let at = chrono::DateTime::parse_from_rfc3339("2026-11-20T08:30:00Z")
             .expect("time")
             .with_timezone(&chrono::Utc);
         assert_eq!(
-            with_sent_time("hi", at, zone),
+            with_sent_time("hi", at, &zone),
             "[Sent Fri 2026-11-20 09:30]\nhi"
         );
-        let section = zone_section(at, zone);
+        let section = zone_section(at, &zone);
         assert!(section.contains("Europe/Berlin (UTC+01:00)"), "{section}");
         assert!(
             !section.contains("09:30"),
@@ -6791,15 +6791,15 @@ run ls"
         let now = chrono::Utc
             .with_ymd_and_hms(2026, 11, 15, 23, 30, 0)
             .unwrap();
-        let shanghai = time_section(now, zone_or_utc(Some("Asia/Shanghai")));
+        let shanghai = time_section(now, &zone_or_utc(Some("Asia/Shanghai")));
         assert!(shanghai.contains("Monday, 2026-11-16 07:30"), "{shanghai}");
         assert!(shanghai.contains("Asia/Shanghai (UTC+08:00)"), "{shanghai}");
         assert!(shanghai.contains("2026-11-15 23:30 UTC"), "{shanghai}");
         let summer = chrono::Utc.with_ymd_and_hms(2026, 7, 1, 12, 0, 0).unwrap();
-        assert!(time_section(summer, zone_or_utc(Some("Europe/Berlin"))).contains("UTC+02:00"));
-        assert!(time_section(now, zone_or_utc(Some("Europe/Berlin"))).contains("UTC+01:00"));
-        assert_eq!(zone_or_utc(Some("nowhere")), chrono_tz::Tz::UTC);
-        assert_eq!(zone_or_utc(None), chrono_tz::Tz::UTC);
+        assert!(time_section(summer, &zone_or_utc(Some("Europe/Berlin"))).contains("UTC+02:00"));
+        assert!(time_section(now, &zone_or_utc(Some("Europe/Berlin"))).contains("UTC+01:00"));
+        assert_eq!(zone_or_utc(Some("nowhere")).name(), "UTC");
+        assert_eq!(zone_or_utc(None).name(), "UTC");
     }
 
     #[tokio::test]

@@ -56,8 +56,11 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"]
 # IDs / time
 uuid = { version = "1.23", features = ["v5", "v7", "serde"] }
 chrono = { version = "0.4", default-features = false, features = ["std", "serde", "clock"] }
-# IANA time zones (with the tz database built in) for the user's local time.
-chrono-tz = "0.10"
+# IANA time zones for the user's local time, with the tz database built in
+# (a sandbox need not have one; issue #201). Only the bundled database is
+# read while no other crate turns on jiff's `tzdb-zoneinfo` (its default):
+# one that did would make jiff prefer the host's /usr/share/zoneinfo.
+jiff = { version = "1.0.3", default-features = false, features = ["std", "tzdb-bundle-always"] }
 
 # CLI
 clap = { version = "4", features = ["derive", "env"] }
