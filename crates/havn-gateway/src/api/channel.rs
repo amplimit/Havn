@@ -770,7 +770,7 @@ async fn authenticate(
         ApiError::Internal("credential decryption unavailable".into())
     })?;
 
-    let plaintext = ring.decrypt(&row.api_key_ciphertext).map_err(|e| {
+    let plaintext = ring.open(&row.api_key_ciphertext).await.map_err(|e| {
         warn!(error = %e, "channel WS: failed to decrypt adapter token credential");
         ApiError::Unauthorized
     })?;

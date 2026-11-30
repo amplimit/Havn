@@ -29,10 +29,25 @@
 //! - **Rotation deferred.** Spec doesn't require it. If we need it
 //!   later, the path is a `havn credential migrate-key OLD NEW`
 //!   subcommand that decrypts with OLD and re-encrypts with NEW.
+//! - **Decrypted once.** age makes scrypt take about a second on the
+//!   machine that encrypts, and a credential is used on every model
+//!   call, so [`KeyRing::open`] keeps what it decrypted in memory, by
+//!   its ciphertext, until [`KeyRing::forget`] (issue #363). A
+//!   credential's key cannot be changed, only the credential removed.
+//!   Agent secrets and OAuth grants keep their own values and use
+//!   [`KeyRing::decrypt`], which keeps nothing.
 
 use age::secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretSlice};
+use sha2::{Digest as _, Sha256};
+use std::collections::{HashMap, HashSet};
 use std::io::{Read as _, Write as _};
+use std::sync::{Arc, Mutex, PoisonError};
 use thiserror::Error;
+
+fn digest(ciphertext: &[u8]) -> [u8; 32] {
+    Sha256::digest(ciphertext).into()
+}
 
 /// The fixed prefix every age ciphertext begins with. We use it to
 /// detect whether a stored credential row is already encrypted.
@@ -41,6 +56,17 @@ pub const AGE_HEADER: &[u8] = b"age-encryption.org/v1\n";
 /// Env var name the operator uses to provide the passphrase. Held
 /// here as a const so tests + the boot guard agree.
 pub const ENV_VAR: &str = "HAVN_AGE_KEY";
+
+/// The highest scrypt work factor (`N = 2^22`) decrypted. age otherwise
+/// accepts at most 4 above the one it measures on the machine decrypting,
+/// so a database restored on a much slower machine, or read while the
+/// machine is very busy, could not be decrypted. age writes the factor
+/// that takes about a second where it encrypts (19 on a current desktop),
+/// and 2^22 takes 4 GiB of memory.
+const MAX_WORK_FACTOR: u8 = 22;
+
+/// How many decrypted values a key ring keeps; past it, it starts over.
+const MAX_KEPT: usize = 1024;
 
 #[derive(Debug, Error)]
 #[non_exhaustive]
@@ -53,13 +79,37 @@ pub enum KeyringError {
     MissingEnv,
 }
 
-/// In-memory handle to the operator's passphrase. Constructed once
+/// In-memory handle to the operator's passphrase, and to what
+/// [`Self::open`] decrypted, which its clones share. Constructed once
 /// at gateway startup; passed by reference into encrypt/decrypt
 /// sites. Wraps `SecretString` so the bytes don't get logged via
 /// stray `Debug` derives.
 #[derive(Clone)]
 pub struct KeyRing {
     passphrase: SecretString,
+    opened: Arc<Opened>,
+}
+
+#[derive(Default)]
+struct Opened {
+    values: Mutex<Values>,
+    /// Held while one value is decrypted, by the thread decrypting it:
+    /// scrypt at work factor 19 takes 512 MiB, so callers that all find
+    /// nothing kept, as after a restart, decrypt one after another, and
+    /// each value once, also when a caller stops waiting.
+    turn: Arc<tokio::sync::Mutex<()>>,
+    #[cfg(test)]
+    runs: std::sync::atomic::AtomicUsize,
+}
+
+#[derive(Default)]
+struct Values {
+    /// What each ciphertext decrypted to, or why it did not: the same
+    /// ciphertext and passphrase always give the same.
+    kept: HashMap<[u8; 32], Result<SecretSlice<u8>, String>>,
+    /// Removed credentials' ciphertexts, not kept again by a decryption
+    /// that was under way or a call still retrying.
+    forgotten: HashSet<[u8; 32]>,
 }
 
 impl std::fmt::Debug for KeyRing {
@@ -79,6 +129,7 @@ impl KeyRing {
     pub fn from_passphrase(passphrase: impl Into<String>) -> Self {
         Self {
             passphrase: SecretString::from(passphrase.into()),
+            opened: Arc::default(),
         }
     }
 
@@ -117,10 +168,13 @@ impl KeyRing {
     /// `Decrypt` — we deliberately don't distinguish them at the
     /// API surface (an attacker with access to error messages
     /// shouldn't get a "key was wrong" oracle).
+    ///
+    /// It runs scrypt each time and keeps nothing; [`Self::open`] keeps.
     pub fn decrypt(&self, ciphertext: &[u8]) -> Result<Vec<u8>, KeyringError> {
         let decryptor =
             age::Decryptor::new(ciphertext).map_err(|e| KeyringError::Decrypt(e.to_string()))?;
-        let identity = age::scrypt::Identity::new(self.passphrase.clone());
+        let mut identity = age::scrypt::Identity::new(self.passphrase.clone());
+        identity.set_max_work_factor(MAX_WORK_FACTOR);
         let mut reader = decryptor
             .decrypt(std::iter::once(&identity as &dyn age::Identity))
             .map_err(|e| KeyringError::Decrypt(e.to_string()))?;
@@ -131,13 +185,90 @@ impl KeyRing {
         Ok(out)
     }
 
+    /// A credential's key: what was decrypted of `ciphertext` before, or
+    /// [`Self::decrypt`] on a blocking thread, one value at a time. The
+    /// value, or the failure, is kept until [`Self::forget`].
+    pub async fn open(&self, ciphertext: &[u8]) -> Result<Vec<u8>, KeyringError> {
+        let key = digest(ciphertext);
+        if let Some(opened) = self.kept(&key) {
+            return opened;
+        }
+        let turn = Arc::clone(&self.opened.turn).lock_owned().await;
+        if let Some(opened) = self.kept(&key) {
+            return opened;
+        }
+        let ring = self.clone();
+        let ciphertext = ciphertext.to_vec();
+        match tokio::task::spawn_blocking(move || {
+            let _turn = turn;
+            #[cfg(test)]
+            ring.opened
+                .runs
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let opened = ring.decrypt(&ciphertext);
+            ring.keep(key, &opened);
+            opened
+        })
+        .await
+        {
+            Ok(opened) => opened,
+            Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
+            Err(e) => Err(KeyringError::Decrypt(e.to_string())),
+        }
+    }
+
+    /// Drop what [`Self::open`] kept of `ciphertext`, and keep nothing of
+    /// it again, for a credential that is removed.
+    pub fn forget(&self, ciphertext: &[u8]) {
+        let key = digest(ciphertext);
+        let mut values = self.values();
+        values.kept.remove(&key);
+        if values.forgotten.len() >= MAX_KEPT {
+            values.forgotten.clear();
+        }
+        values.forgotten.insert(key);
+    }
+
+    fn values(&self) -> std::sync::MutexGuard<'_, Values> {
+        self.opened
+            .values
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn kept(&self, key: &[u8; 32]) -> Option<Result<Vec<u8>, KeyringError>> {
+        self.values().kept.get(key).map(|opened| match opened {
+            Ok(plaintext) => Ok(plaintext.expose_secret().to_vec()),
+            Err(e) => Err(KeyringError::Decrypt(e.clone())),
+        })
+    }
+
+    fn keep(&self, key: [u8; 32], opened: &Result<Vec<u8>, KeyringError>) {
+        let mut values = self.values();
+        if values.forgotten.contains(&key) {
+            return;
+        }
+        if values.kept.len() >= MAX_KEPT {
+            values.kept.clear();
+        }
+        let opened = match opened {
+            Ok(plaintext) => Ok(SecretSlice::from(plaintext.clone())),
+            Err(e) => Err(e.to_string()),
+        };
+        values.kept.insert(key, opened);
+    }
+
+    #[cfg(test)]
+    fn runs(&self) -> usize {
+        self.opened.runs.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// Cheap unit-equality for tests that want to assert two
     /// `KeyRing` instances were built from the same passphrase
     /// without exposing the bytes. Constant-time would be nicer
     /// but timing oracles on test code don't matter.
     #[cfg(test)]
     fn passphrase_str(&self) -> &str {
-        use secrecy::ExposeSecret as _;
         self.passphrase.expose_secret()
     }
 }
@@ -157,6 +288,7 @@ mod tests {
     #![allow(clippy::expect_used, clippy::unwrap_used)]
 
     use super::*;
+    use std::time::Duration;
 
     #[test]
     fn round_trip_recovers_plaintext() {
@@ -181,6 +313,73 @@ mod tests {
             ring.decrypt(CIPHERTEXT).expect("decrypt"),
             b"sk-made-by-age-0.11"
         );
+    }
+
+    #[test]
+    fn encrypt_and_decrypt_keep_nothing() {
+        let ring = KeyRing::from_passphrase("nothing");
+        let ct = ring.encrypt(b"v1").expect("encrypt");
+        assert!(ring.kept(&digest(&ct)).is_none());
+        assert_eq!(ring.decrypt(&ct).expect("decrypt"), b"v1");
+        assert!(ring.kept(&digest(&ct)).is_none());
+    }
+
+    #[tokio::test]
+    async fn open_decrypts_once_until_forgotten() {
+        let ring = KeyRing::from_passphrase("open");
+        let ct = ring.encrypt(b"sk-open").expect("encrypt");
+        let clone = ring.clone();
+        let (a, b) = tokio::join!(ring.open(&ct), clone.open(&ct));
+        assert_eq!(a.expect("open"), b"sk-open");
+        assert_eq!(b.expect("open"), b"sk-open");
+        assert_eq!(ring.open(&ct).await.expect("kept"), b"sk-open");
+        assert_eq!(ring.runs(), 1, "two at once and one after: one scrypt");
+        clone.forget(&ct);
+        assert!(ring.kept(&digest(&ct)).is_none());
+        assert_eq!(ring.open(&ct).await.expect("open"), b"sk-open");
+        assert_eq!(ring.runs(), 2);
+        assert!(
+            ring.kept(&digest(&ct)).is_none(),
+            "a forgotten value is not kept again"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_caller_that_stops_waiting_keeps_the_turn_until_scrypt_ends() {
+        let ring = KeyRing::from_passphrase("cut");
+        let ct = ring.encrypt(b"sk-cut").expect("encrypt");
+        let cut = tokio::time::timeout(Duration::from_millis(1), ring.open(&ct)).await;
+        assert!(cut.is_err(), "the first open is dropped while it decrypts");
+        assert_eq!(ring.open(&ct).await.expect("open"), b"sk-cut");
+        assert_eq!(ring.runs(), 1, "the second waited and found it kept");
+    }
+
+    #[tokio::test]
+    async fn a_value_forgotten_while_it_is_decrypted_is_not_kept() {
+        let ring = KeyRing::from_passphrase("forget");
+        let ct = ring.encrypt(b"sk-gone").expect("encrypt");
+        let cut = tokio::time::timeout(Duration::from_millis(1), ring.open(&ct)).await;
+        assert!(cut.is_err());
+        ring.forget(&ct);
+        drop(Arc::clone(&ring.opened.turn).lock_owned().await);
+        assert!(ring.kept(&digest(&ct)).is_none());
+    }
+
+    #[tokio::test]
+    async fn open_keeps_a_failure() {
+        let ct = KeyRing::from_passphrase("right")
+            .encrypt(b"x")
+            .expect("encrypt");
+        let wrong = KeyRing::from_passphrase("wrong");
+        assert!(matches!(
+            wrong.open(&ct).await,
+            Err(KeyringError::Decrypt(_))
+        ));
+        assert!(matches!(
+            wrong.open(&ct).await,
+            Err(KeyringError::Decrypt(_))
+        ));
+        assert_eq!(wrong.runs(), 1, "the same ciphertext fails the same way");
     }
 
     #[test]

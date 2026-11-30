@@ -145,7 +145,7 @@ pub async fn update(
     Json(req): Json<UpdateCredentialRequest>,
 ) -> Result<Json<CredentialView>, ApiError> {
     let id = parse_id(&id)?;
-    let owner = ensure_owner(&state, &user, id).await?;
+    let owner = ensure_owner(&state, &user, id).await?.scope_id;
     let updated = repo::update(
         &state.db,
         id,
@@ -173,8 +173,11 @@ pub async fn delete(
     Path(id): Path<String>,
 ) -> Result<StatusOk, ApiError> {
     let id = parse_id(&id)?;
-    let _ = ensure_owner(&state, &user, id).await?;
+    let credential = ensure_owner(&state, &user, id).await?;
     repo::delete(&state.db, id).await?;
+    if let Some(ring) = &state.keyring {
+        ring.forget(&credential.api_key_ciphertext);
+    }
     info!(credential_id = %id, "credential deleted");
     audit::record_user_action(
         &state.db,
@@ -210,12 +213,12 @@ async fn ensure_owner(
     state: &AppState,
     user: &AuthedUser,
     id: CredentialId,
-) -> Result<String, ApiError> {
+) -> Result<Credential, ApiError> {
     let cred = repo::find_by_id(&state.db, id)
         .await?
         .ok_or(ApiError::NotFound)?;
     if cred.scope != CredentialScope::User || cred.scope_id != user.id.to_string() {
         return Err(ApiError::NotFound);
     }
-    Ok(cred.scope_id)
+    Ok(cred)
 }

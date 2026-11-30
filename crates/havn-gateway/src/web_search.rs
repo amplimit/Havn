@@ -462,7 +462,8 @@ impl WebSearch {
         let mut last = String::from("no usable credential");
         for credential in &candidate.credentials {
             let key = match keyring
-                .decrypt(&credential.api_key_ciphertext)
+                .open(&credential.api_key_ciphertext)
+                .await
                 .ok()
                 .and_then(|k| String::from_utf8(k).ok())
             {

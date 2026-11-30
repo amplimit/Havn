@@ -168,8 +168,11 @@ pub async fn delete(
     let team = parse_team(&team)?;
     let cred_id = parse_credential(&cred_id)?;
     perm::require_admin(&state.db, user.id, team).await?;
-    ensure_team_owned(&state, team, cred_id).await?;
+    let credential = ensure_team_owned(&state, team, cred_id).await?;
     repo::delete(&state.db, cred_id).await?;
+    if let Some(ring) = &state.keyring {
+        ring.forget(&credential.api_key_ciphertext);
+    }
     audit::record(
         &state.db,
         user.id,

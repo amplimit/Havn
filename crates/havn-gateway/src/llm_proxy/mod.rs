@@ -3235,7 +3235,11 @@ async fn try_one(
     // the same either way (fix the env, restart). Disable the credential
     // so the resolver doesn't keep grinding on it. Without a credential,
     // the call goes without a key.
-    let plaintext = match cred.map(|c| keyring.decrypt(&c.api_key_ciphertext)) {
+    let opened = match cred {
+        Some(c) => Some(keyring.open(&c.api_key_ciphertext).await),
+        None => None,
+    };
+    let plaintext = match opened {
         None => Vec::new(),
         Some(Ok(p)) => p,
         Some(Err(e)) => {
@@ -6178,8 +6182,8 @@ mod tests {
                     .id;
                 let mut llm = llm(&base);
                 // Each built-in API's own (OpenRouter's is OpenAI's); a key
-                // takes a while to decrypt, so a 429, tried again, is tried
-                // on one.
+                // takes a while to decrypt the first time, so a 429, tried
+                // again, is tried on one.
                 for provider in ["anthropic", "openai", "gemini"] {
                     llm.base_url
                         .insert(provider.into(), format!("{base}/{provider}"));
