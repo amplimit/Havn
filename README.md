@@ -1044,9 +1044,9 @@ Copyright 2025-2026 Amplimit
 
 Licensed under the GNU Affero General Public License, version 3 only (`AGPL-3.0-only`). See [LICENSE](LICENSE) for details. Havn 0.2.17 and earlier releases are under the Apache License, Version 2.0, and stay so.
 
-In short (the licence itself is what counts): running Havn as it is released asks nothing of you. If you modify it and let people use it over a network, the AGPL asks you to offer them the source of your modified version (section 13). Conveying Havn, modified or not, comes with sections 4 to 6: the licence and notices passed on, the source with any binaries, and, for a modified version, notices saying that it was modified and when.
+In short (the licence itself is what counts): running Havn as it is released asks nothing of you. If you modify it and let people use it over a network, the AGPL asks you to offer them the source of your modified version (section 13). Conveying Havn, modified or not, comes with sections 4 to 6: the licence and notices passed on, the source (or a way to get it) with any binaries, and, for a modified version, notices saying that it was modified and when.
 
-The dashboard's sidebar and the `/help` reply in a chat link the source of the running build: this version's tag in the repository (`repository` in `Cargo.toml` and `apps/dashboard/package.json`), or the `HAVN_SOURCE_URL` the build was made with. A modified Havn sets `HAVN_SOURCE_URL` to the source it runs.
+The dashboard's sidebar and the `/help` reply in a chat link Havn's source: the `HAVN_SOURCE_URL` the build was made with, else the tag of its version in the repository (`repository` in `Cargo.toml` and `apps/dashboard/package.json`), which is the source of a release. A modified Havn builds with `HAVN_SOURCE_URL`, in the environment of both `cargo build` and the dashboard's `npm run build`, set to the source it runs.
 
 The channel adapters and capability packs above are separate programs, which speak to Havn over its channel protocol or run as tools, and are under their own licence (Apache-2.0).
 

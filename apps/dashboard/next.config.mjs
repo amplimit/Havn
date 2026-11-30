@@ -12,9 +12,9 @@ const { version, repository } = JSON.parse(
 // The source of the running version, linked from the sidebar, as the AGPL
 // (section 13) asks of a modified Havn: `HAVN_SOURCE_URL` at build time,
 // which a modified Havn sets to the source it runs, else this version's tag
-// in `repository`.
+// in `repository`. Empty is unset, as in the gateway's.
 const source =
-  process.env.HAVN_SOURCE_URL ??
+  process.env.HAVN_SOURCE_URL ||
   (typeof repository === "string" ? `${repository}/tree/v${version}` : undefined);
 
 /** @type {import('next').NextConfig} */

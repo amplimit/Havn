@@ -306,16 +306,14 @@ pub async fn list(_user: crate::auth::AuthedUser) -> axum::Json<Vec<CommandView>
 /// repository.
 #[must_use]
 pub fn source_url() -> String {
-    option_env!("HAVN_SOURCE_URL").map_or_else(
-        || {
-            format!(
-                "{}/tree/v{}",
-                env!("CARGO_PKG_REPOSITORY"),
-                env!("CARGO_PKG_VERSION")
-            )
-        },
-        str::to_owned,
-    )
+    match option_env!("HAVN_SOURCE_URL") {
+        Some(url) if !url.is_empty() => url.to_owned(),
+        _ => format!(
+            "{}/tree/v{}",
+            env!("CARGO_PKG_REPOSITORY"),
+            env!("CARGO_PKG_VERSION")
+        ),
+    }
 }
 
 /// `/help`: every command, the ones `admin` may not use marked, and where
@@ -346,11 +344,10 @@ pub fn help(admin: bool, language: havn_core::Language) -> String {
         "Anything else you write goes to the agent.",
         "其他任何内容都会发给 agent。",
     ));
-    out.push_str(language.pick("
-
-Havn is free software (AGPL-3.0): source at ", "
-
-Havn 是自由软件（AGPL-3.0），源码："));
+    out.push_str(language.pick(
+        "\n\nHavn is free software (AGPL-3.0): source at ",
+        "\n\nHavn 是自由软件（AGPL-3.0），源码：",
+    ));
     out.push_str(&source_url());
     out
 }
@@ -1337,7 +1334,15 @@ mod tests {
     #[test]
     fn help_names_the_source() {
         let url = source_url();
-        assert!(url.starts_with("https://github.com/amplimit/havn/tree/v"), "{url}");
+        let tag = format!(
+            "{}/tree/v{}",
+            env!("CARGO_PKG_REPOSITORY"),
+            env!("CARGO_PKG_VERSION")
+        );
+        match option_env!("HAVN_SOURCE_URL") {
+            Some(set) if !set.is_empty() => assert_eq!(url, set),
+            _ => assert_eq!(url, tag),
+        }
         assert!(help(false, havn_core::Language::English).ends_with(&format!("source at {url}")));
         assert!(help(false, havn_core::Language::Chinese).ends_with(&url));
     }
