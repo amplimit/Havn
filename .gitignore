@@ -3,6 +3,10 @@
 **/*.rs.bk
 Cargo.lock.bak
 
+# Python (scripts/)
+__pycache__/
+*.pyc
+
 # IDE
 .idea/
 .vscode/
