@@ -170,6 +170,20 @@ mod tests {
     }
 
     #[test]
+    fn what_age_0_11_encrypted_still_decrypts() {
+        // Made by age 0.11.5 with a passphrase, as every credential and agent
+        // secret stored before 0.3.0 was; with scrypt's work factor at 10
+        // (2^10) rather than the one age measures on the machine, which a
+        // slower machine refuses to decrypt.
+        const CIPHERTEXT: &[u8] = b"age-encryption.org/v1\n-> scrypt C8J5fhqOieJm9XkCw0Wxog 10\nuUw/Byix5lakM2DrPWj69zxSf6FUgT6k+OTN/3Hunr4\n--- 0EBQPcQBdsAi9ygE+cZA/bJD7PuZS2PHiQGmQyeq0gM\n|%\x8d\xb6\x03hj\x00\x17\xde\xb15L\xda\xcd\xfa\xfe\xe9\xf8z\xa0l^\xa2t\x97\xc0\xb4W\xf9\x16\x86\x9ff\xa9ZRW]T\x01)AW\xba\xb1\n\x02\xa5w\xa4";
+        let ring = KeyRing::from_passphrase("fixture passphrase");
+        assert_eq!(
+            ring.decrypt(CIPHERTEXT).expect("decrypt"),
+            b"sk-made-by-age-0.11"
+        );
+    }
+
+    #[test]
     fn ciphertexts_are_non_deterministic() {
         // age uses random salt + nonce per encryption; same plaintext
         // under same passphrase MUST yield different ciphertext bytes.

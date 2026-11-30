@@ -9,9 +9,6 @@ ignore = [
     # paste is unmaintained but has no replacement; proc-macro dep via
     # fastembed -> tokenizers and fastembed -> image -> ravif -> rav1e (local-embed).
     "RUSTSEC-2024-0436",
-    # proc-macro-error2 is unmaintained with no safe upgrade (RUSTSEC-2026-0173);
-    # pulled in transitively via age -> i18n-embed-fl. Re-evaluate when age drops it.
-    "RUSTSEC-2026-0173",
     # basic-toml is unmaintained with no safe upgrade (RUSTSEC-2026-0374); its only
     # dependent is i18n-config, reached from age through the i18n-embed-fl and
     # i18n-embed-impl proc-macros, so it runs at compile time only.
