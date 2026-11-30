@@ -1470,13 +1470,17 @@ fn page_images(
         // Drawn on white, every pixel is opaque: premultiplied is plain.
         let rgb: Vec<u8> = pixmap
             .data_as_u8_slice()
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .flat_map(|p| [p[0], p[1], p[2]])
             .collect();
         // A page with next to no ink, a blank back or a divider, is told
         // as such, and no image is kept of it.
         let inked = rgb
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .filter(|p| p.iter().any(|c| *c < INK))
             .count();
         if inked * 10_000 < rgb.len() / 3 * BLANK_PER_TEN_THOUSAND {

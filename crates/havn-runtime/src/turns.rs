@@ -147,9 +147,12 @@ impl Turns {
             .filter(|(_, turn)| turn.scope == scope)
             .map(|(chat, _)| chat.clone())
             .collect();
-        chats
-            .iter()
-            .fold(false, |any, chat| self.stop_at(chat, now) || any)
+        // Every chat is stopped, so no short-circuit.
+        let mut stopped = false;
+        for chat in &chats {
+            stopped |= self.stop_at(chat, now);
+        }
+        stopped
     }
 
     /// The messages of `chat` not answered yet: the one being answered and

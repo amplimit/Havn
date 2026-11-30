@@ -645,7 +645,7 @@ async fn call_unless_stopped(
     context: &'static str,
     messages: &mut [Value],
     system_prompt: &SystemPrompt,
-) -> Result<anyhow::Result<LlmResponse>, Option<LlmResponse>> {
+) -> Result<anyhow::Result<LlmResponse>, Option<Box<LlmResponse>>> {
     let Some(stop) = &handle.stop else {
         return Ok(call_llm(handle, context, messages, system_prompt).await);
     };
@@ -662,7 +662,7 @@ async fn call_unless_stopped(
     }
     let response = call_llm(handle, context, messages, system_prompt).await;
     if stop.is_cancelled() {
-        return Err(response.ok());
+        return Err(response.ok().map(Box::new));
     }
     Ok(response)
 }

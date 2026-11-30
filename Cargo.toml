@@ -14,10 +14,9 @@ members = [
 [workspace.package]
 version = "0.2.17"
 edition = "2024"
-rust-version = "1.94"
+rust-version = "1.100"
 license = "Apache-2.0"
 repository = "https://github.com/amplimit/havn"
-homepage = "https://github.com/amplimit/havn"
 authors = ["Amplimit <oss@amplimit.com>"]
 
 [workspace.dependencies]
@@ -26,7 +25,6 @@ havn-core = { path = "crates/havn-core", version = "0.2.17" }
 havn-proto = { path = "crates/havn-proto", version = "0.2.17" }
 havn-spawner = { path = "crates/havn-spawner", version = "0.2.17" }
 havn-db = { path = "crates/havn-db", version = "0.2.17" }
-havn-init = { path = "crates/havn-init", version = "0.2.17" }
 
 # Async runtime
 tokio = { version = "1.52", features = ["macros", "rt-multi-thread", "net", "io-util", "signal", "sync", "time", "fs", "process"] }
@@ -149,7 +147,6 @@ getrandom = "0.3"
 sha2 = "0.10"
 
 # Testing
-tokio-test = "0.4"
 tempfile = "3"
 
 # Unix syscalls (signal delivery for graceful agent stop).
