@@ -300,7 +300,26 @@ pub async fn list(_user: crate::auth::AuthedUser) -> axum::Json<Vec<CommandView>
     )
 }
 
-/// `/help`: every command, the ones `admin` may not use marked.
+/// Where the source of this build is, which `/help` and the dashboard name
+/// for the AGPL's section 13: `HAVN_SOURCE_URL` at build time, which a
+/// modified Havn sets to the source it runs, else this version's tag in the
+/// repository.
+#[must_use]
+pub fn source_url() -> String {
+    option_env!("HAVN_SOURCE_URL").map_or_else(
+        || {
+            format!(
+                "{}/tree/v{}",
+                env!("CARGO_PKG_REPOSITORY"),
+                env!("CARGO_PKG_VERSION")
+            )
+        },
+        str::to_owned,
+    )
+}
+
+/// `/help`: every command, the ones `admin` may not use marked, and where
+/// Havn's source is.
 #[must_use]
 pub fn help(admin: bool, language: havn_core::Language) -> String {
     let mut out = String::from(language.pick("Commands:\n", "命令：\n"));
@@ -327,6 +346,12 @@ pub fn help(admin: bool, language: havn_core::Language) -> String {
         "Anything else you write goes to the agent.",
         "其他任何内容都会发给 agent。",
     ));
+    out.push_str(language.pick("
+
+Havn is free software (AGPL-3.0): source at ", "
+
+Havn 是自由软件（AGPL-3.0），源码："));
+    out.push_str(&source_url());
     out
 }
 
@@ -1307,5 +1332,13 @@ mod tests {
         assert!(help(false, havn_core::Language::English).contains("/model [name | number | default] - Show the models, or switch this chat's [admins only]"));
         assert!(!help(true, havn_core::Language::English).contains("[admins only]"));
         assert!(help(true, havn_core::Language::English).contains("(also /reset, /clear)"));
+    }
+
+    #[test]
+    fn help_names_the_source() {
+        let url = source_url();
+        assert!(url.starts_with("https://github.com/amplimit/havn/tree/v"), "{url}");
+        assert!(help(false, havn_core::Language::English).ends_with(&format!("source at {url}")));
+        assert!(help(false, havn_core::Language::Chinese).ends_with(&url));
     }
 }

@@ -3,7 +3,7 @@
   "version": "0.2.17",
   "private": true,
   "license": "AGPL-3.0-only",
-  "repository": "https://github.com/amplimit/Havn",
+  "repository": "https://github.com/amplimit/havn",
   "description": "havn dashboard — agent list, chat, credentials, settings (spec §10).",
   "engines": {
     "node": ">=22.13"
