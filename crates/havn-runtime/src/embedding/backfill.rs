@@ -65,7 +65,7 @@ pub async fn run_to_completion(pool: SqlitePool, embedder: Arc<dyn EmbeddingProv
             return;
         }
         let mut written = 0u64;
-        for ((key, _), vec) in batch.into_iter().zip(vectors.into_iter()) {
+        for ((key, _), vec) in batch.into_iter().zip(vectors) {
             match havn_db::agent::memory::set_embedding(&pool, &key, &vec).await {
                 Ok(true) => written += 1,
                 Ok(false) => {
@@ -158,7 +158,7 @@ pub async fn skills_run_to_completion(pool: SqlitePool, embedder: Arc<dyn Embedd
             return;
         }
         let mut written = 0u64;
-        for ((name, _), vec) in batch.into_iter().zip(vectors.into_iter()) {
+        for ((name, _), vec) in batch.into_iter().zip(vectors) {
             match havn_db::agent::skills_index::set_embedding(&pool, &name, &vec).await {
                 Ok(true) => written += 1,
                 Ok(false) => {

@@ -90,7 +90,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: install pinned toolchain + musl target
-        # rust-toolchain.toml pins the channel (1.94.0). `rustup target add`
+        # rust-toolchain.toml pins the channel (1.100.1). `rustup target add`
         # runs against that pinned toolchain — not `stable` — so the musl std
         # lands where the build actually uses it. (Adding the target to
         # `stable` instead is why an earlier run failed with E0463 "can't find
