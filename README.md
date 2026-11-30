@@ -1038,9 +1038,17 @@ Some agent workloads need capabilities havn doesn't build into core (browser, co
 | Browser | [havn-pack-browser](https://github.com/amplimit/havn-pack-browser) | Playwright CLI + Chromium for web browsing |
 | Video | [havn-pack-video](https://github.com/amplimit/havn-pack-video) | The `/watch` skill (claude-video) + ffmpeg: frames, contact sheets and captions of a video, its sound for `transcribe`, clips |
 
+## Contributing
+
+Pull requests are welcome. Before yours is merged, sign the [Contributor License Agreement](CLA.md), once, by commenting on it:
+
+    I have read the CLA and I sign it.
+
+The `cla` check on the pull request says whether its opener, its commit authors and its co-authors (by their GitHub noreply address) have signed; a commit's author email has to be linked to a GitHub account for it to count. What it cannot tell from GitHub (an author without a linked account, another co-author, a commit in the owner's or a bot's name that the account did not sign as its committer, such as the owner's "Update branch" merges) it lists for the owner to check by hand. Co-authors that are AI assistants (Claude, by its `noreply@anthropic.com` address, and accounts GitHub marks as bots, such as Copilot) need not sign: what they produced is part of the contribution of the person who submits it, who answers for it under the agreement; other assistants go to the owner. Signatures are kept on the `cla-signatures` branch, with the version of the agreement signed. The agreement lets Havn's copyright holder offer it under other terms as well as the AGPL; you keep the copyright in your contributions.
+
 ## License
 
-Copyright 2025-2026 Amplimit
+Copyright 2025-2026 Steven Chen, carrying on business as Amplimit
 
 Licensed under the GNU Affero General Public License, version 3 only (`AGPL-3.0-only`). See [LICENSE](LICENSE) for details. Havn 0.2.17 and earlier releases are under the Apache License, Version 2.0, and stay so.
 
