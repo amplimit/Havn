@@ -23,6 +23,10 @@ tokio::task_local! {
     /// What the memory tools change in a reply's turn, for the dashboard
     /// to show under the reply (issue #105). Set around a user turn.
     pub static MEMORY_CHANGES: std::sync::Arc<std::sync::Mutex<Vec<Noted>>>;
+    /// The conversation turn a reply answers, set around its tool loop: a
+    /// fact saved there was said in it (issue #336). Not set for a chat's
+    /// summary or the dashboard, whose facts come from no one turn.
+    pub static SOURCE_TURN: String;
 }
 
 /// A turn's net change to one key: the entry before its first change
@@ -326,6 +330,13 @@ pub async fn save(
     } else {
         memory::remember(&ctx.agent_db, entry).await?
     };
+    // Where it was said, to check it against later; a fact saved without
+    // it is kept all the same.
+    if let Ok(turn) = SOURCE_TURN.try_with(Clone::clone)
+        && let Err(e) = memory::note_source(&ctx.agent_db, &row_id, &turn).await
+    {
+        tracing::warn!(key, error = %e, "could not note where a fact was said");
+    }
     // As the write decided it.
     let (visibility, suggested) = memory::fetch_by_id(&ctx.agent_db, &row_id)
         .await?
@@ -782,6 +793,54 @@ mod tests {
         assert!(body.contains("[identity]"), "kind tag missing: {body}");
                 })
             .await;
+    }
+
+    #[tokio::test]
+    async fn a_fact_saved_in_a_turn_notes_the_turn() {
+        use havn_db::agent::conversations::Role;
+        let ctx = ctx().await;
+        let chat = conversations::heartbeat_chat(&ctx.agent_db, "webchat:1", "notes")
+            .await
+            .expect("chat");
+        let turn = conversations::record_in_chat(&ctx.agent_db, &chat, Role::User, "I'm Ada")
+            .await
+            .expect("record")
+            .expect("turn");
+        let remember = |key: &'static str| {
+            MemoryRememberTool.execute(
+                &ctx,
+                json!({"key": key, "value": "Ada", "kind": "identity", "source": "user_told"}),
+            )
+        };
+        let said = super::super::gateway::FROM_OWNER
+            .scope(true, SOURCE_TURN.scope(turn.clone(), remember("user.name")))
+            .await;
+        assert!(!said.is_error(), "{}", said.text());
+        let id = memory::get(&ctx.agent_db, "user.name")
+            .await
+            .expect("get")
+            .expect("saved")
+            .id;
+        assert_eq!(
+            memory::sources(&ctx.agent_db, &id).await.expect("sources"),
+            [turn]
+        );
+        // Outside a turn (a summary, the dashboard): no source.
+        let unsaid = super::super::gateway::FROM_OWNER
+            .scope(true, remember("user.alias"))
+            .await;
+        assert!(!unsaid.is_error(), "{}", unsaid.text());
+        let id = memory::get(&ctx.agent_db, "user.alias")
+            .await
+            .expect("get")
+            .expect("saved")
+            .id;
+        assert!(
+            memory::sources(&ctx.agent_db, &id)
+                .await
+                .expect("sources")
+                .is_empty()
+        );
     }
 
     #[tokio::test]
