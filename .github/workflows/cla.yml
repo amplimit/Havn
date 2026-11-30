@@ -130,9 +130,12 @@ jobs:
             // login cannot pass on.
             const OWNER_ID = 117523987;
             // Co-authors that are AI assistants, not authors who could sign:
-            // what they wrote is the committer's contribution.
+            // what they produced is the contribution of whoever submits it (CLA.md 5.3).
             const ASSISTANTS = new Set(["noreply@anthropic.com"]);
             const MAX_COMMITS = 250;
+            // Co-author accounts looked up per run; the rest go to the owner, so
+            // a long list of trailers cannot spend the repository's API budget.
+            const MAX_LOOKUPS = 20;
             const { owner, repo } = context.repo;
             const document = `https://github.com/${owner}/${repo}/blob/main/CLA.md`;
             const number = context.payload.pull_request?.number ?? context.payload.issue.number;
@@ -175,11 +178,12 @@ jobs:
               if (!user) {
                 look.add(`${shown(c.commit.author.name)} (a commit author whose email is not linked to a GitHub account)`);
               } else if (user.id === OWNER_ID || user.type === "Bot") {
-                // Only a commit's email says who wrote it. In the owner's own pull
-                // request, or with a signature GitHub verified (the owner signs
-                // commits; GitHub signs those made on the web), it is taken as so.
-                if (!byOwner && !c.commit.verification?.verified) {
-                  look.add(`${shown(c.commit.author.name)} (an unsigned commit attributed to @${user.login})`);
+                // Only a commit's email says who wrote it, and a signature only who
+                // committed it. Taken as so in the owner's own pull request, or when
+                // that account committed it and GitHub verified the signature.
+                const own = c.committer?.id === user.id && c.commit.verification?.verified;
+                if (!byOwner && !own) {
+                  look.add(`${shown(c.commit.author.name)} (a commit attributed to @${user.login} that it did not sign as committer)`);
                 }
               } else {
                 people.set(user.id, user.login);
@@ -194,6 +198,10 @@ jobs:
                 }
                 const id = Number(noreply[1]);
                 if (id === OWNER_ID) continue;
+                if (!accounts.has(id) && accounts.size >= MAX_LOOKUPS) {
+                  look.add(`${shown(co[1])} (a co-author past the first ${MAX_LOOKUPS} looked up)`);
+                  continue;
+                }
                 const found = await account(id);
                 if (!found || found.login.toLowerCase() !== noreply[2].toLowerCase()) {
                   look.add(`${shown(co[1])} (a co-author whose address names no such account)`);
@@ -209,10 +217,11 @@ jobs:
             const signed = new Set((await load()).map((s) => s.id));
             const unsigned = [...people].filter(([id]) => !signed.has(id)).map(([, login]) => `@${login}`);
             const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: number, per_page: 100 });
-            // The owner checked what is listed by hand, for this head.
+            // The owner checked what is listed by hand, for this head: its full sha,
+            // as a prefix could be matched by a pushed commit made to share it.
             const checked = look.size > 0 && comments.some((c) => {
-              const m = /^cla checked ([0-9a-f]{7,40})\.?$/i.exec(c.body.trim());
-              return c.user.id === OWNER_ID && m && pr.head.sha.startsWith(m[1].toLowerCase());
+              const m = /^cla checked ([0-9a-f]{40})\.?$/i.exec(c.body.trim());
+              return c.user.id === OWNER_ID && m && m[1].toLowerCase() === pr.head.sha;
             });
             const open = unsigned.length + (checked ? 0 : look.size);
 
@@ -220,13 +229,15 @@ jobs:
               owner, repo, sha: pr.head.sha, context: "cla", target_url: document,
               state: open === 0 ? "success" : "failure",
               description: open === 0
-                ? "The CLA is signed"
+                ? (checked ? "The CLA is signed, or checked by the owner" : "The CLA is signed")
                 : `Not signed: ${unsigned.length}; to check by hand: ${checked ? 0 : look.size}`,
             });
 
             const parts = [MARK];
             if (open === 0) {
-              parts.push(`Every author of this pull request has signed the [Contributor License Agreement](${document}). Thank you.`);
+              parts.push(checked
+                ? `Every author of this pull request has signed the [Contributor License Agreement](${document}), or the owner has checked them. Thank you.`
+                : `Every author of this pull request has signed the [Contributor License Agreement](${document}). Thank you.`);
             }
             if (unsigned.length > 0) {
               parts.push(
@@ -238,7 +249,7 @@ jobs:
             if (look.size > 0 && !checked) {
               parts.push(
                 `For the owner to check by hand:\n\n${[...look].map((m) => `- ${m}`).join("\n")}`,
-                `Once checked, the owner comments \`CLA checked ${pr.head.sha.slice(0, 12)}\`; a new push needs it again.`,
+                `Once checked, the owner comments \`CLA checked ${pr.head.sha}\`; a new push needs it again.`,
               );
             }
             const body = parts.join("\n\n");
