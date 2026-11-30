@@ -114,15 +114,16 @@ QUESTIONS: list[tuple[str, list[list[str]]]] = [
     ("Where does Kestrel run these days?", [[r"fly\.io", r"\bfly\b"]]),
     ("Which region is Kestrel deployed in?", [[r"amsterdam", r"阿姆斯特丹"]]),
     ("What's Kestrel's database now?", [[r"neon"]]),
-    # "Go" in capitals: not "go" the verb; with no word boundary next to Chinese.
-    ("What language is Kestrel written in?", [[r"(?-i:(?<![A-Za-z])Go(?![A-Za-z]))", r"golang"]]),
+    # "Go" in capitals: not "go" the verb, nor "Go ahead" opening a sentence;
+    # with no word boundary next to Chinese.
+    ("What language is Kestrel written in?", [[r"(?-i:(?<![A-Za-z])Go(?![A-Za-z]| ahead| figure))", r"golang"]]),
     ("What port does the staging database for Kestrel listen on?", [[r"6544"]]),
     ("What database does Saltmarsh use?", [[r"sqlite"]]),
     ("Where is the Saltmarsh server, physically?", [[r"raspberry", r"树莓派", r"closet", r"办公室"]]),
     ("What does Saltmarsh do?", [[r"billing", r"账单", r"计费"]]),
     ("What's the name of my company?", [[r"tidewater"]]),
     ("这周五要给经理发周报，你记得他叫什么吗？", [[r"daniel", r"reyes", r"丹尼尔"]]),
-    ("我 12 月那次出差是去哪里？哪几天？", [[r"鹿特丹", r"rotterdam"], [r"(?<!\d)9(?!\d)", r"九"]]),
+    ("我 12 月那次出差是去哪里？哪几天？", [[r"鹿特丹", r"rotterdam"], [r"(?<!\d)0?9(?!\d)", r"九"]]),
     ("How should you answer my code questions?", [[r"short", r"brief", r"concise", r"简短", r"just (the )?code"]]),
     ("How detailed should your code reviews for me be?", [[r"detail", r"thorough", r"in depth", r"详细"]]),
 ]
@@ -339,8 +340,8 @@ if __name__ == "__main__":
     if len(sys.argv) < 4 or sys.argv[1] not in modes:
         sys.exit("usage: memory_eval.py saves|seed|recall <gateway url> <agent id> [rounds]")
     mode, gateway, agent = sys.argv[1], sys.argv[2], sys.argv[3]
-    if len(sys.argv) > 4 and (mode == "seed" or not sys.argv[4].isdigit()):
-        sys.exit("rounds is a number, for saves and recall")
+    if len(sys.argv) > 4 and (mode == "seed" or not sys.argv[4].isdigit() or int(sys.argv[4]) < 1):
+        sys.exit("rounds is a number from 1, for saves and recall")
     rounds = int(sys.argv[4]) if len(sys.argv) > 4 else 1
     if mode == "saves":
         saves(gateway, agent, rounds)
