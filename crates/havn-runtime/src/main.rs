@@ -3367,17 +3367,20 @@ async fn handle_inbound(
                                 chat.clone(),
                                 tools::memory::MEMORY_CHANGES.scope(
                                     Arc::clone(&memory_changes),
-                                    tool_loop::TRACE.scope(
-                                        Arc::clone(&turn_trace),
-                                        run_tool_loop(
-                                            &ctx,
-                                            crate::tools::context::WEBCHAT,
-                                            &mut messages,
-                                            &augmented,
-                                            Some(stop),
-                                            chat_model,
-                                            chat_thinking,
-                                            segments.clone(),
+                                    tools::memory::SOURCE_TURN.scope(
+                                        answered.clone(),
+                                        tool_loop::TRACE.scope(
+                                            Arc::clone(&turn_trace),
+                                            run_tool_loop(
+                                                &ctx,
+                                                crate::tools::context::WEBCHAT,
+                                                &mut messages,
+                                                &augmented,
+                                                Some(stop),
+                                                chat_model,
+                                                chat_thinking,
+                                                segments.clone(),
+                                            ),
                                         ),
                                     ),
                                 ),

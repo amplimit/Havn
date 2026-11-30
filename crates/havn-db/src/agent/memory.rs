@@ -570,6 +570,30 @@ pub async fn fetch_by_id(pool: &SqlitePool, id: &str) -> Result<Option<Entry>> {
     fetch_one(pool, "WHERE id = ?1 AND archived_at IS NULL", &[id]).await
 }
 
+/// Note that entry `memory_id` was saved in reply to conversation turn `turn`
+/// (issue #336); noted once however often.
+pub async fn note_source(pool: &SqlitePool, memory_id: &str, turn: &str) -> Result<()> {
+    sqlx::query("INSERT OR IGNORE INTO memory_sources (memory_id, turn_id) VALUES (?1, ?2)")
+        .bind(memory_id)
+        .bind(turn)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// The conversation turns entry `memory_id` was saved in reply to, the first first:
+/// none for one saved before sources were kept, from the dashboard, or
+/// whose turns were deleted with their chats.
+pub async fn sources(pool: &SqlitePool, memory_id: &str) -> Result<Vec<String>> {
+    let rows: Vec<(String,)> = sqlx::query_as(
+        "SELECT turn_id FROM memory_sources WHERE memory_id = ?1 ORDER BY noted_at, turn_id",
+    )
+    .bind(memory_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().map(|(turn,)| turn).collect())
+}
+
 /// Bump `recall_count` and `last_recalled_at` for every active row whose
 /// id is in `ids`. Single SQL statement — no per-row round trip.
 /// Called from [`search`] after fetching hits.
@@ -1077,6 +1101,56 @@ mod tests {
             ttl_days: None,
             visibility: VisibilityRule::Keep,
         }
+    }
+
+    #[tokio::test]
+    async fn a_fact_keeps_the_turns_it_was_saved_in() {
+        use crate::agent::conversations::{self, Role};
+        let pool = connect_in_memory().await.expect("connect");
+        let chat = conversations::heartbeat_chat(&pool, "webchat:1", "notes")
+            .await
+            .expect("chat");
+        let said = |text: &'static str| {
+            let (pool, chat) = (pool.clone(), chat.clone());
+            async move {
+                conversations::record_in_chat(&pool, &chat, Role::User, text)
+                    .await
+                    .expect("record")
+                    .expect("turn")
+            }
+        };
+        let (first, second) = (said("I live in Graz").await, said("still Graz").await);
+        let id = remember(&pool, ev("user.city", "Graz"))
+            .await
+            .expect("remember");
+        assert!(sources(&pool, &id).await.expect("sources").is_empty());
+        note_source(&pool, &id, &first).await.expect("note");
+        note_source(&pool, &id, &first).await.expect("noted once");
+        // Saved again from another turn: the same entry, both turns.
+        let again = remember(&pool, ev("user.city", "Graz"))
+            .await
+            .expect("remember");
+        assert_eq!(again, id);
+        note_source(&pool, &id, &second).await.expect("note");
+        assert_eq!(
+            sources(&pool, &id).await.expect("sources"),
+            [first.clone(), second]
+        );
+        // Superseded: the new entry has its own turns, the old keeps its.
+        let moved = remember(&pool, ev("user.city", "Linz"))
+            .await
+            .expect("remember");
+        assert_ne!(moved, id);
+        assert!(sources(&pool, &moved).await.expect("sources").is_empty());
+        assert_eq!(sources(&pool, &id).await.expect("sources").len(), 2);
+        // The chat deleted, its turns go, and the entries stay.
+        assert!(
+            conversations::delete_chat(&pool, "webchat:1", &chat)
+                .await
+                .expect("delete")
+        );
+        assert!(sources(&pool, &id).await.expect("sources").is_empty());
+        assert!(get(&pool, "user.city").await.expect("get").is_some());
     }
 
     #[tokio::test]
