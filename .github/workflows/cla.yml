@@ -1,0 +1,119 @@
+name: cla
+
+# The contributor license agreement (CLA.md, issue #369). Each pull request's
+# commit authors, and the person who opened it, must have signed: by
+# commenting the sentence below on a pull request, which records them in
+# signatures.json on the cla-signatures branch. The `cla` status says
+# whether they all have. The workflow never checks out the pull request's
+# code.
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize]
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  statuses: write
+
+jobs:
+  cla:
+    if: github.event_name == 'pull_request_target' || github.event.issue.pull_request
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/github-script@v9
+        with:
+          script: |
+            const SENTENCE = "I have read the CLA and I sign it.";
+            const BRANCH = "cla-signatures";
+            const FILE = "signatures.json";
+            const MARK = "<!-- cla -->";
+            // The copyright holder, who signs nothing.
+            const OWNERS = new Set(["perctrix"]);
+            const { owner, repo } = context.repo;
+            const document = `https://github.com/${owner}/${repo}/blob/main/CLA.md`;
+            const number = context.payload.pull_request?.number ?? context.payload.issue.number;
+
+            const load = async () => {
+              try {
+                const { data } = await github.rest.repos.getContent({ owner, repo, path: FILE, ref: BRANCH });
+                return { signed: JSON.parse(Buffer.from(data.content, "base64").toString("utf8")), sha: data.sha };
+              } catch (e) {
+                if (e.status !== 404) throw e;
+                return { signed: [], sha: undefined };
+              }
+            };
+
+            const save = async (signed, sha, message) => {
+              const content = Buffer.from(`${JSON.stringify(signed, null, 2)}\n`).toString("base64");
+              if (sha !== undefined) {
+                await github.rest.repos.createOrUpdateFileContents({ owner, repo, path: FILE, branch: BRANCH, message, content, sha });
+                return;
+              }
+              // The first signature starts the branch: one commit holding only the file.
+              const blob = await github.rest.git.createBlob({ owner, repo, content, encoding: "base64" });
+              const tree = await github.rest.git.createTree({
+                owner, repo, tree: [{ path: FILE, mode: "100644", type: "blob", sha: blob.data.sha }],
+              });
+              const commit = await github.rest.git.createCommit({ owner, repo, message, tree: tree.data.sha, parents: [] });
+              await github.rest.git.createRef({ owner, repo, ref: `refs/heads/${BRANCH}`, sha: commit.data.sha });
+            };
+
+            if (context.eventName === "issue_comment") {
+              const comment = context.payload.comment;
+              if (comment.body.trim() !== SENTENCE) return;
+              // Two people signing at once: the second write fails on the stale sha and reads again.
+              for (let attempt = 1; ; attempt++) {
+                const { signed, sha } = await load();
+                if (signed.some((s) => s.id === comment.user.id)) break;
+                signed.push({
+                  login: comment.user.login,
+                  id: comment.user.id,
+                  pull_request: number,
+                  comment: comment.html_url,
+                  signed_at: comment.created_at,
+                });
+                try {
+                  await save(signed, sha, `${comment.user.login} signs the CLA (#${number})`);
+                  break;
+                } catch (e) {
+                  if (attempt >= 5 || ![409, 422].includes(e.status)) throw e;
+                }
+              }
+            }
+
+            const pr = (await github.rest.pulls.get({ owner, repo, pull_number: number })).data;
+            const commits = await github.paginate(github.rest.pulls.listCommits, { owner, repo, pull_number: number, per_page: 100 });
+            const people = new Map();
+            const unlinked = new Set();
+            for (const user of [pr.user, ...commits.map((c) => c.author)]) {
+              if (user && user.type !== "Bot" && !OWNERS.has(user.login)) people.set(user.id, user.login);
+            }
+            for (const c of commits) {
+              if (!c.author) unlinked.add(c.commit.author.name);
+            }
+            const ids = new Set((await load()).signed.map((s) => s.id));
+            const missing = [
+              ...[...people].filter(([id]) => !ids.has(id)).map(([, login]) => `@${login}`),
+              ...[...unlinked].map((name) => `${name} (a commit author whose email is not linked to a GitHub account)`),
+            ];
+
+            await github.rest.repos.createCommitStatus({
+              owner, repo, sha: pr.head.sha, context: "cla", target_url: document,
+              state: missing.length === 0 ? "success" : "failure",
+              description: missing.length === 0 ? "Every author has signed the CLA" : `Not signed yet: ${missing.length}`,
+            });
+
+            const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: number, per_page: 100 });
+            const ours = comments.find((c) => c.user.type === "Bot" && c.body.includes(MARK));
+            const body = missing.length === 0
+              ? `${MARK}\nEvery author of this pull request has signed the [Contributor License Agreement](${document}). Thank you.`
+              : `${MARK}\nThank you for your pull request. Before it can be merged, its authors need to sign the [Contributor License Agreement](${document}), once: comment on this pull request with exactly\n\n    ${SENTENCE}\n\nNot signed yet: ${missing.join(", ")}`;
+            if (ours) {
+              if (ours.body !== body) await github.rest.issues.updateComment({ owner, repo, comment_id: ours.id, body });
+            } else if (missing.length > 0) {
+              await github.rest.issues.createComment({ owner, repo, issue_number: number, body });
+            }
