@@ -1938,6 +1938,7 @@ dependencies = [
  "chrono",
  "getrandom 0.3.4",
  "havn-core",
+ "libsqlite3-sys",
  "serde",
  "serde_json",
  "sha2 0.10.9",

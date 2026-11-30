@@ -377,9 +377,7 @@ mod tests {
 
     #[tokio::test]
     async fn external_id_migration_keeps_existing_users() {
-        use sqlx::migrate::Migrator;
         use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
-        use std::borrow::Cow;
 
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
@@ -390,17 +388,10 @@ mod tests {
             )
             .await
             .expect("connect");
-        let before = Migrator {
-            migrations: Cow::Owned(
-                crate::MIGRATOR
-                    .iter()
-                    .filter(|m| m.version < 8)
-                    .cloned()
-                    .collect(),
-            ),
-            ..Migrator::DEFAULT
-        };
-        before.run(&pool).await.expect("migrate up to 0007");
+        crate::MIGRATOR
+            .run_to(7, &pool)
+            .await
+            .expect("migrate up to 0007");
         let id = UserId::new();
         sqlx::query("INSERT INTO users (id, display_name) VALUES (?1, 'old')")
             .bind(id.to_string())

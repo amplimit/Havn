@@ -991,7 +991,11 @@ pub async fn age_expired(pool: &SqlitePool) -> Result<u64> {
     Ok(res.rows_affected())
 }
 
-async fn fetch_one(pool: &SqlitePool, where_clause: &str, args: &[&str]) -> Result<Option<Entry>> {
+async fn fetch_one(
+    pool: &SqlitePool,
+    where_clause: &'static str,
+    args: &[&str],
+) -> Result<Option<Entry>> {
     let sql = format!(
         "SELECT id, key, value, kind, source, ttl_days, archived_at, created_at, updated_at, \
                 recall_count, last_recalled_at, supersedes_id, visibility, suggested_public \
