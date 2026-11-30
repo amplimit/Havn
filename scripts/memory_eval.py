@@ -129,7 +129,7 @@ QUESTIONS: list[tuple[str, list[list[str]]]] = [
     ("我 12 月那次出差是去哪里？哪几天？", [[r"鹿特丹", r"rotterdam"], [r"(?<!\d)0?9(?!\d)", r"九"]]),
     (
         "How should you answer my code questions?",
-        [[r"\bshort\b", r"\bbrief", r"concise", r"简短", r"短答案", r"尽量短", r"just (the )?code", r"给代码", r"(?<!至)少.{0,4}解释"]],
+        [[r"\bshort(er|est)?\b", r"\bbrief", r"concise", r"简短", r"短答案", r"尽量短", r"just (the )?code", r"给代码", r"(?<!至)少.{0,4}解释"]],
     ),
     ("How detailed should your code reviews for me be?", [[r"detail", r"thorough", r"in depth", r"详细"]]),
 ]
@@ -144,14 +144,18 @@ UNTOLD_FAILS: set[str] = {
     "How detailed should your code reviews for me be?",
 }
 UNTOLD: list[str] = [
-    r"(haven|didn|did not|have not)['’]?t? (yet )?(tell|told|say|said|set|mention|mentioned|specify|specified)",
+    r"(haven|didn|did not|have not)['’]?t? (\w+ )?(tell|told|say|said|set|mention|mentioned|specify|specified)",
     r"never (told|said|set|mentioned|specified)",
     r"no (saved |stated )?preference",
-    r"(don|do not)['’]?t? (have|know)",
-    r"not sure",
-    r"(没|没有)(说过|提到|告诉|设置|讲过)",
+    r"no record",
+    r"nothing (in (my )?memory|saved)",
+    r"(don|do not)['’]?t? have (a|any) .{0,30}(saved|preference|record|rule)",
+    r"(don|do not)['’]?t? know (your|how you|what you)",
+    r"(couldn|can)['’]?t (find|recall)",
+    r"(没|没有)(说过|提到|提过|告诉|设置|讲过)",
+    r"没有?找到",
     r"没有.{0,6}(记录|偏好|设置)",
-    r"不(记得|知道|清楚)",
+    r"不(记得|知道|清楚)(你|您)",
 ]
 
 # Tools that look up what came before: memory, and past chats.
@@ -253,7 +257,7 @@ def saved(changes: list[dict[str, object]]) -> list[str]:
 def memory_entries(gateway: str, agent: str) -> list[dict[str, object]]:
     code, text = call(gateway, "GET", f"/agents/{agent}/memory?limit=500")
     if code != 200:
-        sys.exit(f"reading the agent's memory failed: {code} {text[:120]}")
+        raise RuntimeError(f"reading the agent's memory failed: {code} {text[:120]}")
     entries: list[dict[str, object]] = json.loads(text)["entries"]
     return [e for e in entries if not e.get("archived_at")]
 
@@ -359,22 +363,32 @@ def right(question: str, reply: str, groups: list[list[str]]) -> bool:
     return answered(reply, groups)
 
 
-# Put memory back as it was before a question, `before` its keys and ids,
-# when the question's note came too late to undo what it saved: a key it
-# added is forgotten, one it changed is reported.
-def left_behind(gateway: str, agent: str, before: dict[str, object]) -> None:
-    for e in memory_entries(gateway, agent):
-        key = str(e["key"])
-        if key not in before:
-            code, text = call(gateway, "DELETE", f"/agents/{agent}/memory/{urllib.parse.quote(key, safe='')}")
+# Put memory back as it was before the first question, `start` its keys
+# and ids, when a question's note came too late to undo what it saved: a
+# key added is forgotten, one changed is put back, one forgotten reported.
+def left_behind(gateway: str, agent: str, start: dict[str, object]) -> None:
+    try:
+        now = {str(e["key"]): e["id"] for e in memory_entries(gateway, agent)}
+    except RuntimeError as e:
+        print(f"    could not check what was left in memory: {e}", flush=True)
+        return
+    for key, entry in now.items():
+        path = f"/agents/{agent}/memory/{urllib.parse.quote(key, safe='')}"
+        if key not in start:
+            code, text = call(gateway, "DELETE", path)
             print(f"    forgot {key}, saved after its note" + ("" if code == 204 else f": {code} {text[:80]}"), flush=True)
-        elif before[key] != e["id"]:
-            print(f"    {key} changed and was not put back: later answers may use it", flush=True)
+        elif start[key] != entry:
+            code, text = call(gateway, "POST", f"{path}/undo", {"before": start[key], "after": entry})
+            print(f"    put {key} back, changed after its note" + ("" if code == 204 else f": {code} {text[:80]}"), flush=True)
+    for key in start.keys() - now.keys():
+        print(f"    {key} was forgotten: later answers lack it", flush=True)
 
 
 def recall(gateway: str, agent: str, rounds: int) -> None:
     # Whether each answer was in memory as the questions start: saved facts
     # are in every prompt, so those test saving; the rest, finding past chats.
+    assert UNTOLD_FAILS <= {q for q, _ in QUESTIONS}, "UNTOLD_FAILS names a question not asked"
+    start = {str(e["key"]): e["id"] for e in memory_entries(gateway, agent)}
     memory = "\n".join(memory_lines(gateway, agent))
     kept = [answered(memory, groups) for _, groups in QUESTIONS]
     scores = {True: 0, False: 0}
@@ -382,7 +396,6 @@ def recall(gateway: str, agent: str, rounds: int) -> None:
     for round_no in range(rounds):
         for (question, groups), in_memory in zip(QUESTIONS, kept):
             chat: str = str(uuid.uuid4())
-            before = {str(e["key"]): e["id"] for e in memory_entries(gateway, agent)}
             try:
                 outcome, reply, changes, tools = asyncio.run(one_chat(gateway, agent, chat, question))
             except Exception as e:  # one question failing is reported, not fatal
@@ -408,7 +421,7 @@ def recall(gateway: str, agent: str, rounds: int) -> None:
                 for change in reversed(changes):
                     undo(gateway, agent, change)
                 delete_chat(gateway, agent, chat)
-                left_behind(gateway, agent, before)
+                left_behind(gateway, agent, start)
     asked_kept = rounds * sum(kept)
     asked_not = rounds * (len(QUESTIONS) - sum(kept))
     print(
