@@ -120,7 +120,7 @@ bytemuck = { version = "1.21", features = ["derive"] }
 # Credential encryption-at-rest (spec §13 Phase 3). Symmetric passphrase
 # mode (scrypt-based); operator owns the lifecycle of HAVN_AGE_KEY env.
 # rust-age library, NOT the rage CLI.
-age = "0.12"
+age = "0.11"
 secrecy = "0.10"
 
 # Model Context Protocol client (spec §13 Phase 3). The agent runtime
