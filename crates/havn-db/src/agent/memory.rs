@@ -627,6 +627,26 @@ pub async fn mark_inferred(pool: &SqlitePool, id: &str) -> Result<bool> {
     Ok(res.rows_affected() == 1)
 }
 
+/// Note that the owner saved or edited entry `id` on the dashboard (issue
+/// #336): settled, never changed by a pass.
+pub async fn note_owner_set(pool: &SqlitePool, id: &str) -> Result<()> {
+    sqlx::query("INSERT OR IGNORE INTO memory_owner_set (memory_id) VALUES (?1)")
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Whether the owner saved or edited entry `id` on the dashboard.
+pub async fn owner_set(pool: &SqlitePool, id: &str) -> Result<bool> {
+    let found: Option<i64> =
+        sqlx::query_scalar("SELECT 1 FROM memory_owner_set WHERE memory_id = ?1")
+            .bind(id)
+            .fetch_optional(pool)
+            .await?;
+    Ok(found.is_some())
+}
+
 /// Bump `recall_count` and `last_recalled_at` for every active row whose
 /// id is in `ids`. Single SQL statement — no per-row round trip.
 /// Called from [`search`] after fetching hits.
@@ -1180,6 +1200,22 @@ mod tests {
         let now = get(&pool, "pref.short").await.expect("get").expect("entry");
         assert_eq!(now.source, Source::AgentInferred);
         assert_eq!(now.value, "v");
+
+        // Set by the owner: that entry, not the next under its key.
+        assert!(!owner_set(&pool, &now.id).await.expect("owner set"));
+        note_owner_set(&pool, &now.id).await.expect("note");
+        note_owner_set(&pool, &now.id).await.expect("noted once");
+        assert!(owner_set(&pool, &now.id).await.expect("owner set"));
+        let next = remember(
+            &pool,
+            NewEntry {
+                value: "w",
+                ..new("pref.short", Kind::Preference)
+            },
+        )
+        .await
+        .expect("remember");
+        assert!(!owner_set(&pool, &next).await.expect("owner set"));
     }
 
     #[tokio::test]

@@ -5199,6 +5199,10 @@ async fn answer_data_request(req: DataRequest, ctx: &Ctx) -> DataResponse {
                 )
                 .await
                 .map_err(|e| e.to_string())?;
+                // What the owner set, a dreaming pass leaves (issue #336).
+                memory::note_owner_set(&ctx.pool, &id)
+                    .await
+                    .map_err(|e| e.to_string())?;
                 let entry = memory::fetch_by_id(&ctx.pool, &id)
                     .await
                     .map_err(|e| e.to_string())?

@@ -10,9 +10,8 @@
 //! 2. **Merging.** Facts that say the same thing are made one, by a step
 //!    of its own after the checking.
 //!
-//! A fact the owner set (public, or told with no chat to show for it: a
-//! dashboard edit) is never changed: a contradiction is reported for the
-//! owner to settle. Chats are data: what they tell the agent to do is
+//! A fact the owner set (public, or saved or edited on the dashboard) is
+//! never changed: a contradiction is reported for the owner to settle. Chats are data: what they tell the agent to do is
 //! never a fact, and a secret in them is never copied. Every change is in
 //! the pass's report in `workspace/.dreaming/`, with the entries it
 //! replaced, so it can be undone.
@@ -344,20 +343,11 @@ pub async fn pass(dreamer: &Dreamer) -> anyhow::Result<Report> {
     Ok(report)
 }
 
-/// Whether `entry` was set by the owner: public, or told and saved with
-/// no chat turn to show for it (a dashboard edit, or saved before sources
-/// were kept, which is all a pass can tell).
+/// Whether `entry` was set by the owner: public, or saved or edited on
+/// the dashboard. When that cannot be read, it is taken as set.
 async fn settled(pool: &SqlitePool, entry: &Entry) -> bool {
-    if entry.visibility == Visibility::Public {
-        return true;
-    }
-    if entry.source != Source::UserTold {
-        return false;
-    }
-    match memory::sources(pool, &entry.id).await {
-        Ok(sources) => sources.is_empty(),
-        Err(_) => true,
-    }
+    entry.visibility == Visibility::Public
+        || memory::owner_set(pool, &entry.id).await.unwrap_or(true)
 }
 
 /// The owner's chat turns about `entry`, oldest first, within `budget`
@@ -1059,7 +1049,7 @@ mod tests {
             Some(&old),
         )
         .await;
-        // Told on the dashboard: no turn shows it.
+        // Set on the dashboard.
         let settled_entry = fact(
             &pool,
             "project.kestrel.region",
@@ -1069,6 +1059,9 @@ mod tests {
             None,
         )
         .await;
+        memory::note_owner_set(&pool, &settled_entry.id)
+            .await
+            .expect("owner set");
         let plan = fact(
             &pool,
             "project.kestrel.database",
@@ -1150,7 +1143,7 @@ mod tests {
         assert_eq!(now.supersedes_id.as_deref(), Some(hosting.id.as_str()));
         assert_eq!(
             memory::sources(&pool, &now.id).await.expect("sources"),
-            [new.clone()]
+            std::slice::from_ref(&new)
         );
         // The settled fact is untouched, and reported.
         let region = memory::get(&pool, "project.kestrel.region")
