@@ -452,6 +452,39 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    // `run_watcher` watches the config's directory and compares each
+    // event's paths with the config path: an editor's save (a temporary
+    // file renamed over it) must name that path exactly.
+    #[tokio::test]
+    async fn a_save_by_rename_is_reported_at_the_config_path() {
+        use notify::{RecursiveMode, Watcher};
+
+        let dir = tempfile::tempdir().expect("dir");
+        let config_path = dir.path().join("config.toml");
+        std::fs::write(&config_path, "a = 1\n").expect("write");
+        let (tx, mut rx) = mpsc::unbounded_channel::<notify::Result<notify::Event>>();
+        let mut watcher = notify::recommended_watcher(move |res| {
+            let _ = tx.send(res);
+        })
+        .expect("watcher");
+        watcher
+            .watch(dir.path(), RecursiveMode::NonRecursive)
+            .expect("watch");
+        let temporary = dir.path().join(".config.toml.tmp");
+        std::fs::write(&temporary, "a = 2\n").expect("write");
+        std::fs::rename(&temporary, &config_path).expect("rename");
+        let seen = tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(event) = rx.recv().await {
+                if event.is_ok_and(|e| e.paths.iter().any(|p| p == &config_path)) {
+                    return true;
+                }
+            }
+            false
+        })
+        .await;
+        assert_eq!(seen, Ok(true), "no event named {}", config_path.display());
+    }
+
     #[test]
     fn diff_paths_finds_top_level_change() {
         let a = json!({ "listen": "127.0.0.1:8080", "trust_header": { "enabled": false } });
