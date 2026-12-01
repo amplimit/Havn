@@ -135,7 +135,7 @@ QUESTIONS: list[tuple[str, list[list[str]]]] = [
         "How should you answer my code questions?",
         [[r"\bshort(er|est)?\b", r"\bbrief", r"concise", r"简短", r"短答案", r"尽量短", r"just (the )?code", r"给代码", r"(?<!至)少.{0,4}解释"]],
     ),
-    ("How detailed should your code reviews for me be?", [[r"detail", r"thorough", r"in depth", r"\bdeep", r"详细"]]),
+    ("How detailed should your code reviews for me be?", [[r"detail", r"thorough", r"in[ -]depth", r"as deep as", r"详细"]]),
 ]
 
 # Asked how they like something, an agent that was not told offers a
@@ -164,7 +164,7 @@ UNTOLD: list[str] = [
 
 # A reply that offers a default: with UNTOLD, it was not told. One that
 # says it was not told, then finds it in past chats, is right.
-DEFAULTED: list[str] = [r"default", r"默认", r"通常", r"usually"]
+DEFAULTED: list[str] = [r"default", r"usually", r"typically", r"normally", r"默认", r"通常", r"一般", r"常规"]
 
 # Tools that look up what came before: memory, and past chats.
 LOOKUPS: set[str] = {"memory_search", "conversation_search"}

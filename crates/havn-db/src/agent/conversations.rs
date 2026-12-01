@@ -2785,6 +2785,14 @@ mod tests {
             .await
             .expect("search");
         assert!(little_only.is_empty(), "{little_only:?}");
+        // A number is a term: "12 月" finds the trip by its dates.
+        let dates = search_chats(&pool, "me", false, "12 月 展会", Terms::Any, 10)
+            .await
+            .expect("search");
+        assert_eq!(
+            dates.first().map(|t| t.content.as_str()),
+            Some("我 12 月 9 号到 12 号要去鹿特丹出差")
+        );
         let none = search_chats(&pool, "me", false, "zebracorn 斑马", Terms::Any, 10)
             .await
             .expect("search");
