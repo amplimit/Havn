@@ -804,67 +804,214 @@ pub async fn note_owner_scope(pool: &SqlitePool, scope: &str) -> Result<()> {
     Ok(())
 }
 
+/// Whether `word`, trimmed and lower-cased, says nothing of what a turn
+/// is about: a word a question is phrased with, in English or Chinese.
+fn little(word: &str) -> bool {
+    const LITTLE: &[&str] = &[
+        "a", "about", "all", "an", "and", "any", "are", "as", "at", "be", "been", "but", "by",
+        "can", "could", "did", "do", "does", "for", "from", "had", "has", "have", "how", "i", "in",
+        "is", "it", "its", "me", "my", "now", "of", "on", "or", "our", "should", "so", "that",
+        "the", "their", "there", "these", "this", "those", "to", "was", "we", "were", "what",
+        "when", "where", "which", "who", "why", "will", "with", "would", "you", "your", "的", "了",
+        "在", "是", "我", "你", "他", "她", "它", "我们", "你们", "吗", "呢", "吧", "啊", "哪",
+        "哪里", "哪儿", "什么", "怎么", "怎样", "这", "那", "和", "与", "或", "有", "没", "不",
+        "也", "都", "就", "要", "会", "能", "请", "一下",
+    ];
+    LITTLE.contains(&word)
+}
+
+/// `word` without the ending a contraction or possessive adds:
+/// "Saltmarsh's" and "Saltmarsh’s" are "Saltmarsh", "can't" is "can".
+fn stem(word: &str) -> String {
+    let word = word.replace('\u{2019}', "'");
+    let lower = word.to_lowercase();
+    match lower.as_str() {
+        "can't" => return "can".into(),
+        "won't" => return "will".into(),
+        _ => {}
+    }
+    ["'s", "'m", "'re", "'ll", "'d", "'ve", "n't"]
+        .iter()
+        .find_map(|end| word.strip_suffix(end))
+        .unwrap_or(&word)
+        .to_string()
+}
+
+/// A word with no punctuation at either end: `Saltmarsh?` is `Saltmarsh`.
+fn bare(word: &str) -> &str {
+    word.trim_matches(|c: char| !c.is_alphanumeric())
+}
+
+/// The terms a search looks for in `query`, and how: as given for every
+/// term. For any, the words without their punctuation, leaving out the
+/// little words a question is phrased with and Latin words under three
+/// letters ("IP" is inside "ship"); a query of nothing else is searched
+/// for every word it has, as a search box would.
+#[must_use]
+pub fn query_terms(query: &str, terms: Terms) -> (Vec<String>, Terms) {
+    let given: Vec<String> = query.split_whitespace().map(str::to_string).collect();
+    if terms == Terms::All {
+        return (given, Terms::All);
+    }
+    let words: Vec<String> = given
+        .iter()
+        .map(|w| stem(bare(w)))
+        .filter(|w| !w.is_empty())
+        .collect();
+    let telling: Vec<String> = words
+        .iter()
+        .filter(|w| !little(&w.to_lowercase()))
+        .filter(|w| !(w.is_ascii() && w.chars().count() < TRIGRAM_CHARS))
+        .cloned()
+        .collect();
+    if telling.is_empty() {
+        (words, Terms::All)
+    } else {
+        (telling, Terms::Any)
+    }
+}
+
+/// Which turns a search finds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Terms {
+    /// Those with every term of the query, as a search box does.
+    All,
+    /// Those with any, those that match best first (issue #338): an agent
+    /// asks in words a turn need not all have.
+    Any,
+}
+
+const SEARCH_SCOPE: &str = "(h.scope = ? OR (? AND h.scope IN (SELECT scope FROM owner_scopes))) \
+     AND c.role IN ('user', 'assistant') \
+     AND h.id NOT IN (SELECT chat_id FROM webhook_chats)";
+const SEARCH_SELECT: &str =
+    "SELECT c.id, c.channel_id AS chat, h.title, c.role, c.content, c.created_at ";
+
+/// The query for turns with any of `long` terms (matched in the trigram
+/// index) and `short` ones (as substrings), and how many of all `long +
+/// short` terms each has: binds the index's MATCH when there are long
+/// terms, the scope and owner, each short term, each term, the limit.
+fn any_sql(long: usize, short: usize) -> String {
+    let mut sql = String::new();
+    // Materialized: flattened into the join, the index would be matched
+    // again for every turn of the scope.
+    if long > 0 {
+        sql.push_str(
+            "WITH m AS MATERIALIZED (SELECT rowid, rank FROM conversations_fts \
+             WHERE conversations_fts MATCH ?) ",
+        );
+    }
+    sql.push_str(SEARCH_SELECT);
+    sql.push_str("FROM conversations c JOIN chats h ON h.id = c.channel_id ");
+    if long > 0 {
+        sql.push_str("LEFT JOIN m ON m.rowid = c.rowid ");
+    }
+    sql.push_str("WHERE ");
+    sql.push_str(SEARCH_SCOPE);
+    let mut any: Vec<&str> = Vec::new();
+    if long > 0 {
+        any.push("m.rowid IS NOT NULL");
+    }
+    any.extend((0..short).map(|_| "c.content LIKE ? ESCAPE '\\'"));
+    sql.push_str(" AND (");
+    sql.push_str(&any.join(" OR "));
+    sql.push_str(") ORDER BY (");
+    let hits: Vec<&str> = (0..long + short)
+        .map(|_| "(c.content LIKE ? ESCAPE '\\')")
+        .collect();
+    sql.push_str(&hits.join(" + "));
+    sql.push_str(") DESC, ");
+    if long > 0 {
+        sql.push_str("COALESCE(m.rank, 0), ");
+    }
+    sql.push_str("c.created_at DESC, c.rowid DESC LIMIT ?");
+    sql
+}
+
+fn like_of(term: &str) -> String {
+    let escaped = term
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_");
+    format!("%{escaped}%")
+}
+
+fn phrase_of(term: &str) -> String {
+    format!("\"{}\"", term.replace('"', "\"\""))
+}
+
 /// The user and assistant turns of `scope`'s chats (with `owner`, of
-/// every scope the owner writes from) that contain every
-/// whitespace-separated term of `query`, best matches first (newest
-/// first when no term is long enough to rank by), at most `limit`.
-/// Turns of every branch count. Other scopes' chats, scheduled runs and
-/// heartbeats are not searched.
+/// every scope the owner writes from) that have the terms of `query`
+/// ([`query_terms`]) as `terms` says, at most `limit`. With every term:
+/// best matches first, newest first when no term is long enough to rank
+/// by. With any: those with more of the terms first, then by how well the
+/// longer ones match (rarer words count more), then newest. Turns of every
+/// branch count. Other scopes' chats, scheduled runs and heartbeats are
+/// not searched.
 pub async fn search_chats(
     pool: &SqlitePool,
     scope: &str,
     owner: bool,
     query: &str,
+    terms: Terms,
     limit: u32,
 ) -> Result<Vec<ChatTurn>> {
-    let (long, short): (Vec<&str>, Vec<&str>) = query
-        .split_whitespace()
+    let (words, terms) = query_terms(query, terms);
+    let (long, short): (Vec<&str>, Vec<&str>) = words
+        .iter()
+        .map(String::as_str)
         .partition(|t| t.chars().count() >= TRIGRAM_CHARS);
     if long.is_empty() && short.is_empty() {
         return Ok(Vec::new());
     }
-    let mut sql = String::from(
-        "SELECT c.id, c.channel_id AS chat, h.title, c.role, c.content, c.created_at ",
-    );
-    if long.is_empty() {
-        sql.push_str(
-            "FROM conversations c JOIN chats h ON h.id = c.channel_id WHERE (h.scope = ? OR (? AND h.scope IN (SELECT scope FROM owner_scopes)))",
-        );
-    } else {
-        sql.push_str(
-            "FROM conversations_fts f JOIN conversations c ON c.rowid = f.rowid \
-             JOIN chats h ON h.id = c.channel_id \
-             WHERE conversations_fts MATCH ? AND (h.scope = ? OR (? AND h.scope IN (SELECT scope FROM owner_scopes)))",
-        );
-    }
-    sql.push_str(" AND c.role IN ('user', 'assistant')");
-    // What webhooks brought is no one's to search (issue #236).
-    sql.push_str(" AND h.id NOT IN (SELECT chat_id FROM webhook_chats)");
-    for _ in &short {
-        sql.push_str(" AND c.content LIKE ? ESCAPE '\\'");
-    }
-    sql.push_str(if long.is_empty() {
-        " ORDER BY c.created_at DESC, c.rowid DESC LIMIT ?"
-    } else {
-        " ORDER BY rank LIMIT ?"
-    });
-    let mut q = sqlx::query_as::<_, ChatTurnRow>(sqlx::AssertSqlSafe(sql));
-    if !long.is_empty() {
-        let phrases: Vec<String> = long
-            .iter()
-            .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
-            .collect();
-        q = q.bind(phrases.join(" AND "));
-    }
-    q = q.bind(scope).bind(owner);
-    for term in &short {
-        let escaped = term
-            .replace('\\', "\\\\")
-            .replace('%', "\\%")
-            .replace('_', "\\_");
-        q = q.bind(format!("%{escaped}%"));
-    }
-    let rows = q.bind(limit).fetch_all(pool).await?;
+    let phrases: Vec<String> = long.iter().map(|t| phrase_of(t)).collect();
+    let rows = match terms {
+        Terms::All => {
+            let mut sql = String::from(SEARCH_SELECT);
+            if long.is_empty() {
+                sql.push_str("FROM conversations c JOIN chats h ON h.id = c.channel_id WHERE ");
+            } else {
+                sql.push_str(
+                    "FROM conversations_fts f JOIN conversations c ON c.rowid = f.rowid \
+                     JOIN chats h ON h.id = c.channel_id WHERE conversations_fts MATCH ? AND ",
+                );
+            }
+            // What webhooks brought is no one's to search (issue #236).
+            sql.push_str(SEARCH_SCOPE);
+            for _ in &short {
+                sql.push_str(" AND c.content LIKE ? ESCAPE '\\'");
+            }
+            sql.push_str(if long.is_empty() {
+                " ORDER BY c.created_at DESC, c.rowid DESC LIMIT ?"
+            } else {
+                " ORDER BY rank LIMIT ?"
+            });
+            let mut q = sqlx::query_as::<_, ChatTurnRow>(sqlx::AssertSqlSafe(sql));
+            if !long.is_empty() {
+                q = q.bind(phrases.join(" AND "));
+            }
+            q = q.bind(scope).bind(owner);
+            for term in &short {
+                q = q.bind(like_of(term));
+            }
+            q.bind(limit).fetch_all(pool).await?
+        }
+        Terms::Any => {
+            let sql = any_sql(long.len(), short.len());
+            let mut q = sqlx::query_as::<_, ChatTurnRow>(sqlx::AssertSqlSafe(sql));
+            if !long.is_empty() {
+                q = q.bind(phrases.join(" OR "));
+            }
+            q = q.bind(scope).bind(owner);
+            for term in &short {
+                q = q.bind(like_of(term));
+            }
+            for term in long.iter().chain(short.iter()) {
+                q = q.bind(like_of(term));
+            }
+            q.bind(limit).fetch_all(pool).await?
+        }
+    };
     rows.into_iter().map(ChatTurn::try_from).collect()
 }
 
@@ -1709,7 +1856,7 @@ mod tests {
         record_in_chat(&pool, &talk, Role::User, "zebracorn party")
             .await
             .expect("turn");
-        let found = search_chats(&pool, "web", true, "zebracorn", 10)
+        let found = search_chats(&pool, "web", true, "zebracorn", Terms::All, 10)
             .await
             .expect("search");
         assert_eq!(found.len(), 1, "{found:?}");
@@ -2513,15 +2660,15 @@ mod tests {
         .await;
         say(&pool, "me", &chat(2), Role::User, "the quick brown fox").await;
 
-        let two = search_chats(&pool, "me", false, "颜色", 10)
+        let two = search_chats(&pool, "me", false, "颜色", Terms::All, 10)
             .await
             .expect("search");
         assert_eq!(contents(&two), vec!["我最喜欢的颜色是青绿色"]);
-        let three = search_chats(&pool, "me", false, "青绿色", 10)
+        let three = search_chats(&pool, "me", false, "青绿色", Terms::All, 10)
             .await
             .expect("search");
         assert_eq!(contents(&three), vec!["我最喜欢的颜色是青绿色"]);
-        let words = search_chats(&pool, "me", false, "Teal colour", 10)
+        let words = search_chats(&pool, "me", false, "Teal colour", Terms::All, 10)
             .await
             .expect("search");
         assert_eq!(
@@ -2530,14 +2677,194 @@ mod tests {
         );
         assert_eq!(words[0].chat, chat(1));
         assert_eq!(words[0].title, "我最喜欢的颜色是青绿色");
-        let mixed = search_chats(&pool, "me", false, "fox 色", 10)
+        let mixed = search_chats(&pool, "me", false, "fox 色", Terms::All, 10)
             .await
             .expect("search");
         assert!(mixed.is_empty(), "every term must match: {mixed:?}");
-        let wild = search_chats(&pool, "me", false, "%", 10)
+        let wild = search_chats(&pool, "me", false, "%", Terms::All, 10)
             .await
             .expect("search");
         assert!(wild.is_empty(), "LIKE wildcards are literal: {wild:?}");
+    }
+
+    #[tokio::test]
+    async fn an_agent_s_search_finds_turns_with_any_term_the_best_first() {
+        let pool = connect_in_memory().await.expect("connect");
+        say(
+            &pool,
+            "me",
+            &chat(1),
+            Role::User,
+            "Saltmarsh runs on a Raspberry Pi 5 in our office closet",
+        )
+        .await;
+        say(
+            &pool,
+            "me",
+            &chat(1),
+            Role::User,
+            "where is the printer? the one by the door",
+        )
+        .await;
+        say(
+            &pool,
+            "me",
+            &chat(1),
+            Role::User,
+            "ship it, the description is fine",
+        )
+        .await;
+        say(&pool, "me", &chat(1), Role::User, "the server room is cold").await;
+        say(
+            &pool,
+            "me",
+            &chat(1),
+            Role::User,
+            "restart the server tonight",
+        )
+        .await;
+        // "server" is a common word here, "Saltmarsh" a rare one.
+        say(&pool, "me", &chat(3), Role::User, "the server is down").await;
+        say(&pool, "me", &chat(3), Role::User, "server logs are full").await;
+        say(
+            &pool,
+            "me",
+            &chat(2),
+            Role::User,
+            "我 12 月 9 号到 12 号要去鹿特丹出差",
+        )
+        .await;
+        say(&pool, "me", &chat(2), Role::User, "周五要发周报").await;
+        say(&pool, "me", &chat(2), Role::User, "服务器在办公室的柜子里").await;
+        say(&pool, "me", &chat(2), Role::User, "我在家").await;
+
+        let query = "Where is the Saltmarsh server physically located?";
+        let all = search_chats(&pool, "me", false, query, Terms::All, 10)
+            .await
+            .expect("search");
+        assert!(all.is_empty(), "no turn has every word: {all:?}");
+        let any = search_chats(&pool, "me", false, query, Terms::Any, 10)
+            .await
+            .expect("search");
+        assert_eq!(
+            any.first().map(|t| t.content.as_str()),
+            Some("Saltmarsh runs on a Raspberry Pi 5 in our office closet"),
+            "the rarer word first: {:?}",
+            contents(&any)
+        );
+        assert_eq!(
+            any.len(),
+            5,
+            "no turn for the little words alone: {:?}",
+            contents(&any)
+        );
+        // A two-letter Latin word is no term: "IP" would be in "ship".
+        let ip = search_chats(&pool, "me", false, "Saltmarsh IP", Terms::Any, 10)
+            .await
+            .expect("search");
+        assert_eq!(
+            contents(&ip),
+            vec!["Saltmarsh runs on a Raspberry Pi 5 in our office closet"]
+        );
+        // More of the terms first, short (Chinese) ones counted with long.
+        let trip = search_chats(&pool, "me", false, "出差 周报 鹿特丹", Terms::Any, 10)
+            .await
+            .expect("search");
+        assert_eq!(
+            contents(&trip),
+            vec!["我 12 月 9 号到 12 号要去鹿特丹出差", "周五要发周报"]
+        );
+        let where_server = search_chats(&pool, "me", false, "服务器 在 哪里", Terms::Any, 10)
+            .await
+            .expect("search");
+        assert_eq!(contents(&where_server), vec!["服务器在办公室的柜子里"]);
+        // Little words alone: every one of them, as a search box would.
+        let little_only = search_chats(&pool, "me", false, "where is it", Terms::Any, 10)
+            .await
+            .expect("search");
+        assert!(little_only.is_empty(), "{little_only:?}");
+        let none = search_chats(&pool, "me", false, "zebracorn 斑马", Terms::Any, 10)
+            .await
+            .expect("search");
+        assert!(none.is_empty(), "{none:?}");
+        let wild = search_chats(&pool, "me", false, "a%b 50%_off", Terms::Any, 10)
+            .await
+            .expect("search");
+        assert!(wild.is_empty(), "LIKE wildcards are literal: {wild:?}");
+        let possessive = search_chats(&pool, "me", false, "Saltmarsh\u{2019}s IP?", Terms::Any, 10)
+            .await
+            .expect("search");
+        assert_eq!(
+            contents(&possessive),
+            vec!["Saltmarsh runs on a Raspberry Pi 5 in our office closet"]
+        );
+    }
+
+    #[test]
+    fn a_question_s_little_words_and_punctuation_are_left_out() {
+        assert_eq!(
+            query_terms("Where's the Saltmarsh server, physically?", Terms::Any),
+            (
+                vec![
+                    "Saltmarsh".to_string(),
+                    "server".into(),
+                    "physically".into()
+                ],
+                Terms::Any
+            )
+        );
+        assert_eq!(
+            query_terms("it’s IP 5 我在哪里", Terms::Any).1,
+            Terms::Any,
+            "我在哪里 is one word"
+        );
+        assert_eq!(
+            query_terms("can't I? won't it", Terms::Any).1,
+            Terms::All,
+            "can't and won't are little words"
+        );
+        assert_eq!(
+            query_terms("where is it?", Terms::Any),
+            (
+                vec!["where".to_string(), "is".into(), "it".into()],
+                Terms::All
+            )
+        );
+        assert_eq!(
+            query_terms("Saltmarsh? server", Terms::All).0,
+            vec!["Saltmarsh?".to_string(), "server".into()],
+            "a search box's words are as typed"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_any_search_matches_the_index_once() {
+        let pool = connect_in_memory().await.expect("connect");
+        let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "EXPLAIN QUERY PLAN {}",
+            any_sql(1, 1)
+        )))
+        .bind("\"server\"")
+        .bind("me")
+        .bind(false)
+        .bind("%x%")
+        .bind("%server%")
+        .bind("%x%")
+        .bind(10)
+        .fetch_all(&pool)
+        .await
+        .expect("plan");
+        let steps: Vec<&str> = plan.iter().map(|(_, _, _, s)| s.as_str()).collect();
+        assert!(
+            steps.iter().any(|s| s.starts_with("MATERIALIZE")),
+            "{steps:?}"
+        );
+        assert!(
+            !steps
+                .iter()
+                .any(|s| s.contains("conversations_fts") && s.contains("LEFT-JOIN")),
+            "the index is not matched per turn: {steps:?}"
+        );
     }
 
     #[tokio::test]
@@ -2625,7 +2952,7 @@ mod tests {
         record(&pool, "cron:job", Role::User, "salary report task")
             .await
             .expect("record");
-        let hits = search_chats(&pool, "bob", false, "salary", 10)
+        let hits = search_chats(&pool, "bob", false, "salary", Terms::All, 10)
             .await
             .expect("search");
         assert_eq!(contents(&hits), vec!["what is the salary band"]);
@@ -2642,7 +2969,7 @@ mod tests {
             "my salary on Telegram",
         )
         .await;
-        let found = search_chats(&pool, "bob", true, "salary", 10)
+        let found = search_chats(&pool, "bob", true, "salary", Terms::All, 10)
             .await
             .expect("search");
         let mut owners = contents(&found);
@@ -2651,7 +2978,7 @@ mod tests {
             owners,
             vec!["my salary on Telegram", "what is the salary band"]
         );
-        let theirs = search_chats(&pool, "bob", false, "salary", 10)
+        let theirs = search_chats(&pool, "bob", false, "salary", Terms::All, 10)
             .await
             .expect("search");
         assert_eq!(contents(&theirs), vec!["what is the salary band"]);
