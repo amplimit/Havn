@@ -5144,6 +5144,13 @@ async fn answer_data_request(req: DataRequest, ctx: &Ctx) -> DataResponse {
                 let undone = memory::undo(&ctx.pool, &key, after.as_deref(), before.as_deref())
                     .await
                     .map_err(|e| e.to_string())?;
+                // The entry the owner brought back is theirs: a dreaming
+                // pass does not change it again (issue #336).
+                if undone && let Some(before) = &before {
+                    memory::note_owner_set(&ctx.pool, before)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                }
                 Ok(serde_json::json!({ "undone": undone }))
             }
             DataQuery::SetMemoryVisibility {

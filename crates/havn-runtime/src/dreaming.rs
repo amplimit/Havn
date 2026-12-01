@@ -85,9 +85,10 @@ pub struct State {
     pub last_ran_at: Option<DateTime<Utc>>,
     /// The file of the last pass's report, in the reports' folder.
     pub last_report: Option<String>,
-    /// The facts the last pass checked: the next checks the others first.
+    /// When each fact was last checked: the next pass checks first those
+    /// never checked, then those checked longest ago.
     #[serde(default)]
-    pub checked: Vec<String>,
+    pub checked: BTreeMap<String, DateTime<Utc>>,
 }
 
 /// What a pass did to one entry.
@@ -233,20 +234,20 @@ pub async fn pass(dreamer: &Dreamer) -> anyhow::Result<Report> {
             open.push(entry);
         }
     }
-    // Those the last pass did not check first, then those it did; facts
+    // Those never checked first, then those checked longest ago; facts
     // the owner set last, read only for a contradiction to report.
-    let last: HashSet<&String> = before.checked.iter().collect();
-    open.sort_by_key(|e| last.contains(&e.id));
+    open.sort_by_key(|e| before.checked.get(&e.id).copied());
     let ordered: Vec<(Entry, bool)> = open
         .into_iter()
         .map(|e| (e, false))
         .chain(settled_entries.into_iter().map(|e| (e, true)))
         .collect();
+    let known: HashSet<String> = ordered.iter().map(|(e, _)| e.id.clone()).collect();
     info!(facts = ordered.len(), "dreaming pass starting");
     let state = State {
         last_ran_at: Some(report.ran_at),
         last_report: Some(file.clone()),
-        checked: Vec::new(),
+        checked: before.checked.clone(),
     };
     if let Err(e) = write_state(workspace, &state).await {
         warn!(error = %e, "writing the dreaming state failed");
@@ -319,10 +320,16 @@ pub async fn pass(dreamer: &Dreamer) -> anyhow::Result<Report> {
     }
 
     save_report(workspace, &file, &report).await;
-    let state = State {
-        checked: cases.iter().map(|c| c.entry.id.clone()).collect(),
-        ..state
-    };
+    // Facts gone since are dropped from the record.
+    let mut checked: BTreeMap<String, DateTime<Utc>> = before
+        .checked
+        .into_iter()
+        .filter(|(id, _)| known.contains(id))
+        .collect();
+    for case in &cases {
+        checked.insert(case.entry.id.clone(), report.ran_at);
+    }
+    let state = State { checked, ..state };
     if let Err(e) = write_state(workspace, &state).await {
         warn!(error = %e, "writing the dreaming state failed");
     }
@@ -498,7 +505,6 @@ fn turn_labels(cases: &[Case]) -> HashMap<String, (usize, String, bool)> {
 
 #[derive(Deserialize)]
 struct Checks {
-    #[serde(default)]
     checks: Vec<Check>,
 }
 
@@ -647,7 +653,6 @@ pub fn merge_prompt(entries: &[Entry]) -> String {
 
 #[derive(Deserialize)]
 struct Merges {
-    #[serde(default)]
     merges: Vec<Merge>,
 }
 
@@ -993,6 +998,10 @@ mod tests {
         assert_eq!(checks.len(), 1);
         assert_eq!(checks[0].value, None);
         assert!(parse_checks("no").is_err());
+        assert!(
+            parse_checks("[{\"fact\": \"F1\", \"verdict\": \"correct\"}]").is_err(),
+            "a bare list is not the shape asked for"
+        );
         let merges = parse_merges("{\"merges\": []}").expect("merges");
         assert!(merges.is_empty());
         assert_eq!(fact_index("F2", 2), Some(1));
