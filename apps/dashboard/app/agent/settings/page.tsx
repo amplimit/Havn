@@ -1710,8 +1710,8 @@ function DreamingEditor({ agentId }: { agentId: string }) {
           {!status.running && status.last_changes && status.last_changes.length > 0 && (
             <ul className="mt-2 grid gap-2" aria-label="what the last pass changed, newest first">
               {[...status.last_changes].reverse().map((c) => {
-                // The entry it wrote or forgot: one change each.
-                const id = c.after ?? c.before ?? `${c.what}:${c.key}`;
+                // The entry it replaced: one change each in a pass.
+                const id = c.before ?? `${c.what}:${c.key}`;
                 return (
                   <li key={id} className="break-words text-xs">
                     <span className="font-mono">{c.key}</span>{" "}
