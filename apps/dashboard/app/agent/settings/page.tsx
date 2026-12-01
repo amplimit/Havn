@@ -777,7 +777,7 @@ function ago(iso: string): string {
 }
 
 function changesNote(status: DreamingStatus): string {
-  const n = status.last_changes?.length ?? 0;
+  const n = (status.last_changes?.length ?? 0) + (status.last_page_changes?.length ?? 0);
   if (n === 0) return ", nothing changed";
   return `, ${n} ${n === 1 ? "change" : "changes"}`;
 }
