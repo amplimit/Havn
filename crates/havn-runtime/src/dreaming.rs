@@ -509,18 +509,23 @@ pub async fn evidence(
             true,
             &value_query.join(" "),
             conversations::Terms::Any,
-            SEARCH_LIMIT,
+            // More than kept: those with one common word alone are left.
+            SEARCH_LIMIT * 4,
         )
         .await?;
-        found.extend(hits.into_iter().filter(|turn| {
-            let text = turn.content.to_lowercase();
-            weighed
-                .iter()
-                .filter(|(w, _)| text.contains(w.as_str()))
-                .map(|(_, weight)| weight)
-                .sum::<usize>()
-                >= needed
-        }));
+        found.extend(
+            hits.into_iter()
+                .filter(|turn| {
+                    let text = turn.content.to_lowercase();
+                    weighed
+                        .iter()
+                        .filter(|(w, _)| text.contains(w.as_str()))
+                        .map(|(_, weight)| weight)
+                        .sum::<usize>()
+                        >= needed
+                })
+                .take(SEARCH_LIMIT as usize),
+        );
     }
     let mut seen = HashSet::new();
     let mut kept = Vec::new();
