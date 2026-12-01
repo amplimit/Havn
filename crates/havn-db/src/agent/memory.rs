@@ -381,6 +381,34 @@ async fn write(pool: &SqlitePool, new: NewEntry<'_>, ttl_choice: Ttl) -> Result<
     Ok(id)
 }
 
+/// Save `new` under a key that never held an entry (issue #336): `None`,
+/// and nothing written, when it holds one or did (replaced, forgotten,
+/// undone), as read in the write's own transaction.
+pub async fn add_new(pool: &SqlitePool, new: NewEntry<'_>) -> Result<Option<String>> {
+    let ttl = match new.ttl_days {
+        Some(days) => Some(days),
+        None => new.kind.default_ttl_days(new.source),
+    };
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let known: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM memory WHERE key = ?1 OR substr(key, 1, length(?1) + 1) = ?1 || '@' LIMIT 1",
+    )
+    .bind(new.key)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if known.is_some() {
+        return Ok(None);
+    }
+    insert_new(&mut tx, &new, ttl, inserted(new.visibility, None), None).await?;
+    let id: String =
+        sqlx::query_scalar("SELECT id FROM memory WHERE key = ?1 AND archived_at IS NULL")
+            .bind(new.key)
+            .fetch_one(&mut *tx)
+            .await?;
+    tx.commit().await?;
+    Ok(Some(id))
+}
+
 async fn insert_new(
     tx: &mut sqlx::SqliteConnection,
     new: &NewEntry<'_>,

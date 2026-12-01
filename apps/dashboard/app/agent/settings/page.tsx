@@ -1821,6 +1821,7 @@ const DREAMING_ACTION: Record<DreamingChange["what"], string> = {
   marked_inferred: "marked as only inferred",
   merged_into: "merged into",
   merged_away: "merged away",
+  added: "added from your chats",
 };
 
 /**
@@ -2067,17 +2068,17 @@ function DreamingEditor({ agentId }: { agentId: string }) {
           {!status.running && status.last_changes && status.last_changes.length > 0 && (
             <ul className="mt-2 grid gap-2" aria-label="what the last pass changed, newest first">
               {[...status.last_changes].reverse().map((c) => {
-                // The entry it replaced: one change each in a pass.
-                const id = c.before ?? `${c.what}:${c.key}`;
+                // The entry it replaced, or added: one change each in a pass.
+                const id = c.before ?? c.after ?? `${c.what}:${c.key}`;
                 return (
                   <li key={id} className="break-words text-xs">
                     <span className="font-mono">{c.key}</span>{" "}
                     <span style={{ color: "var(--color-body)" }}>
                       {DREAMING_ACTION[c.what]}:{" "}
-                      {c.what === "marked_inferred" ? c.was : `${c.was} → ${c.now}`}
+                      {c.what === "marked_inferred" ? c.was : c.what === "added" ? c.now : `${c.was} → ${c.now}`}
                       {c.why ? ` (${c.why})` : ""}
                     </span>{" "}
-                    {c.before ? (
+                    {c.before || c.what === "added" ? (
                       <button
                         type="button"
                         className="btn-ghost"
