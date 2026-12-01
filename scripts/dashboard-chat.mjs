@@ -158,6 +158,44 @@ try {
   );
   console.log(`chat reply received; mock provider served ${calls.length} call(s) for ${calls[0].model}`);
 
+  // Topic pages through the dashboard's own API: written, read back with
+  // the link between them, and a stale write refused.
+  const pages = await page.evaluate(async (agentId) => {
+    const put = (slug, body) =>
+      fetch(`/api/agents/${agentId}/pages/${slug}`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }).then(async (r) => ({ status: r.status, body: await r.json().catch(() => null) }));
+    const host = await put("kestrel-hosting", {
+      title: "Kestrel hosting",
+      summary: "The mini PC under the desk that runs the home services.",
+      domain: "machines",
+      body: "Ubuntu 24.04 on a mini PC. Backups go to [[backup-plan]] each night.",
+    });
+    const plan = await put("backup-plan", {
+      title: "Backup plan",
+      summary: "Nightly restic snapshots to the NAS, weekly to the cloud.",
+      domain: "decisions",
+      body: "Chosen over rsync for deduplication. Runs on [[kestrel-hosting]].",
+    });
+    const read = await fetch(`/api/agents/${agentId}/pages/backup-plan`).then((r) => r.json());
+    const stale = await put("backup-plan", {
+      title: "Backup plan",
+      summary: "Nightly restic snapshots.",
+      domain: "decisions",
+      body: "Out of date.",
+      version: "0.0",
+    });
+    return { host: host.status, plan: plan.status, read, stale: stale.status };
+  }, agent);
+  check(pages.host === 200 && pages.plan === 200, `PUT pages: ${JSON.stringify(pages)}`);
+  check(
+    pages.read.linked_from?.includes("kestrel-hosting") && pages.read.links?.includes("kestrel-hosting"),
+    `GET page links: ${JSON.stringify(pages.read)}`,
+  );
+  check(pages.stale === 409, `a stale page write was not refused: ${pages.stale}`);
+
   await screenshots(browser, [
     ["home", "/"],
     ["new-agent", "/agents/new"],
@@ -169,6 +207,8 @@ try {
     // A tile's sheet, as the address opens it.
     ["settings-memory", `/agent/settings?id=${agent}#memory`],
     ["settings-tools", `/agent/settings?id=${agent}#tools`],
+    ["memory", `/agent/memory?id=${agent}`],
+    ["memory-pages", `/agent/memory?id=${agent}#pages`],
   ]);
 } catch (e) {
   failure = e;

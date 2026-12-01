@@ -1,18 +1,23 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
-import { Layers, Search } from "lucide-react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { Eye, FileText, Layers, Moon, Search } from "lucide-react";
 import {
   ApiError,
   api,
+  type DreamingStatus,
   type EmbeddingStatus,
   type MemoryEntry,
   type MemoryExpiry,
   type MemoryKind,
   type MemoryVisibility,
+  type PageHead,
+  type PageView,
 } from "@/lib/api";
+import { Markdown } from "@/components/Markdown";
+import { Sheet, Tile } from "@/components/Widgets";
 
 const KIND_ORDER: MemoryKind[] = ["identity", "preference", "project", "event"];
 
@@ -60,6 +65,47 @@ export default function MemoryPage() {
 }
 
 function Memory({ id }: { id: string }) {
+  const router = useRouter();
+  // Facts or topic pages, as the address says (#pages).
+  const [view, setView] = useState<"facts" | "pages">("facts");
+  const [pages, setPages] = useState<PageHead[] | null>(null);
+  const [dreaming, setDreaming] = useState<DreamingStatus | null>(null);
+
+  useEffect(() => {
+    const look = () => setView(window.location.hash === "#pages" ? "pages" : "facts");
+    look();
+    window.addEventListener("hashchange", look);
+    return () => window.removeEventListener("hashchange", look);
+  }, []);
+  const show = (to: "facts" | "pages") => {
+    window.history.replaceState(window.history.state, "", to === "pages" ? "#pages" : window.location.pathname + window.location.search);
+    setView(to);
+  };
+
+  const loadPages = useCallback(() => {
+    api.memory.pages(id).then(
+      (r) => setPages(r.pages),
+      () => setPages(null),
+    );
+  }, [id]);
+  useEffect(() => {
+    let cancelled = false;
+    api.memory.pages(id).then(
+      (r) => {
+        if (!cancelled) setPages(r.pages);
+      },
+      () => {},
+    );
+    api.memory.dreaming(id).then(
+      (d) => {
+        if (!cancelled) setDreaming(d);
+      },
+      () => {},
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [id]);
 
   const [entries, setEntries] = useState<MemoryEntry[] | null>(null);
   const [embedding, setEmbedding] = useState<EmbeddingStatus | null>(null);
@@ -247,6 +293,76 @@ function Memory({ id }: { id: string }) {
           from then on; what others already read cannot be taken back.
         </p>
       </header>
+
+      <div className="tile-grid mb-8" style={{ gridAutoRows: 132 }}>
+        <Tile size="s" icon={Layers} label="facts" onOpen={() => show("facts")}>
+          <span className="datum">{entries?.length ?? "—"}</span>
+          <span className="caption">
+            {entries ? `${entries.filter((e) => e.source === "user_told").length} said by you` : ""}
+          </span>
+        </Tile>
+        <Tile size="s" icon={FileText} label="topic pages" onOpen={() => show("pages")}>
+          <span className="datum">{pages?.length ?? "—"}</span>
+          <span className="caption">
+            {pages ? `${new Set(pages.map((h) => h.domain)).size} ${new Set(pages.map((h) => h.domain)).size === 1 ? "domain" : "domains"}` : ""}
+          </span>
+        </Tile>
+        <Tile
+          size="s"
+          icon={Eye}
+          label="public"
+          pill={
+            (entries ?? []).some((e) => e.visibility === "private" && e.suggested_public) ? (
+              <span className="pill pill-attention">needs you</span>
+            ) : undefined
+          }
+          onOpen={() => {
+            show("facts");
+            setVisibilityFilter(
+              (entries ?? []).some((e) => e.visibility === "private" && e.suggested_public) ? "suggested" : "public",
+            );
+          }}
+        >
+          <span className="datum">{entries?.filter((e) => e.visibility === "public").length ?? "—"}</span>
+          <span className="caption">
+            {entries
+              ? `${entries.filter((e) => e.visibility === "private" && e.suggested_public).length} suggested to make public`
+              : ""}
+          </span>
+        </Tile>
+        <Tile size="s" icon={Moon} label="dreaming" onOpen={() => router.push(`/agent/settings?id=${id}#memory`)}>
+          <span className="datum datum-words">
+            {dreaming?.last_ran_at ? dreamingAgo(dreaming.last_ran_at) : dreaming ? "not yet" : "—"}
+          </span>
+          <span className="caption">
+            {dreaming?.last_changes ? `${dreaming.last_changes.length} changes in the last pass` : "checks memory against your chats"}
+          </span>
+        </Tile>
+      </div>
+
+      <div role="tablist" aria-label="what to show" className="mb-6 flex gap-1 border-b" style={{ borderColor: "var(--color-border-default)" }}>
+        {(["facts", "pages"] as const).map((v) => (
+          <button
+            key={v}
+            type="button"
+            role="tab"
+            aria-selected={view === v}
+            onClick={() => show(v)}
+            className="-mb-px border-b-2 px-3 py-2 text-sm font-medium"
+            style={{
+              borderColor: view === v ? "var(--color-stripe-purple)" : "transparent",
+              color: view === v ? "var(--color-heading)" : "var(--color-body)",
+            }}
+          >
+            {v === "facts" ? "facts" : "topic pages"}
+          </button>
+        ))}
+      </div>
+
+      {view === "pages" && <PagesView agentId={id} heads={pages} onChanged={loadPages} />}
+
+      {view === "facts" && (
+      <>
 
       {entries !== null && !uninitialised && (
         <div className="mb-6 flex flex-wrap items-center gap-2">
@@ -485,7 +601,419 @@ function Memory({ id }: { id: string }) {
           })}
         </div>
       )}
+      </>
+      )}
     </div>
+  );
+}
+
+/** How long ago `iso` was, for the dreaming tile. */
+function dreamingAgo(iso: string): string {
+  const minutes = Math.round((Date.now() - new Date(iso).getTime()) / 60000);
+  if (minutes < 60) return `${Math.max(minutes, 1)} min ago`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 48) return `${hours} h ago`;
+  return `${Math.round(hours / 24)} days ago`;
+}
+
+/**
+ * The topic pages (issue #337), by domain: each opens a sheet to read it,
+ * follow its links, see its earlier versions, edit or forget it.
+ */
+function PagesView({
+  agentId,
+  heads,
+  onChanged,
+}: {
+  agentId: string;
+  heads: PageHead[] | null;
+  onChanged: () => void;
+}) {
+  // The page open, or "" for a new one.
+  const [open, setOpen] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const needle = query.trim().toLowerCase();
+  const shown = (heads ?? []).filter(
+    (h) =>
+      !needle ||
+      h.slug.includes(needle) ||
+      h.title.toLowerCase().includes(needle) ||
+      h.summary.toLowerCase().includes(needle),
+  );
+  const domains = [...new Set(shown.map((h) => h.domain))].sort((a, b) =>
+    a === "" ? 1 : b === "" ? -1 : a.localeCompare(b),
+  );
+  return (
+    <section aria-label="topic pages">
+      <p className="mb-4 max-w-2xl text-sm" style={{ color: "var(--color-body)" }}>
+        What needs more room than a fact: a project&apos;s state, how a setup works, what was decided
+        and why. One page a topic, linked with [[name]]. The index of them is in the agent&apos;s
+        prompt in your own private chats; a page itself is read when needed. What you write here
+        counts as yours, and a dreaming pass leaves it as it is.
+      </p>
+      <div className="mb-6 flex flex-wrap items-center gap-2">
+        <input
+          type="search"
+          className="input min-w-0 flex-1"
+          placeholder="search pages"
+          aria-label="search pages"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+        <button type="button" className="btn-primary" onClick={() => setOpen("")}>
+          new page
+        </button>
+      </div>
+      {heads === null ? (
+        <p className="text-sm" style={{ color: "var(--color-body)" }}>
+          Start the agent to see its pages.
+        </p>
+      ) : heads.length === 0 ? (
+        <div className="card-elevated px-6 py-12 text-center sm:px-8">
+          <p className="display-h3 mb-2">no pages yet</p>
+          <p style={{ color: "var(--color-body)" }}>
+            The agent writes one when you tell it something worth keeping at length. You can write
+            one here too.
+          </p>
+        </div>
+      ) : shown.length === 0 ? (
+        <p className="text-sm" style={{ color: "var(--color-body)" }}>
+          Nothing matches.
+        </p>
+      ) : (
+        <div className="grid gap-6">
+          {domains.map((domain) => (
+            <div key={domain || "-"}>
+              <h2 className="mb-2.5 text-sm font-medium" style={{ color: "var(--color-label)" }}>
+                {domain || "other"}
+              </h2>
+              <div className="row-list">
+                {shown
+                  .filter((h) => h.domain === domain)
+                  .map((h) => (
+                    <button
+                      key={h.slug}
+                      type="button"
+                      className="row-link"
+                      aria-haspopup="dialog"
+                      onClick={() => setOpen(h.slug)}
+                    >
+                      <FileText aria-hidden="true" />
+                      <span className="min-w-0 flex-1">
+                        <span className="row-link-label block truncate">{h.title}</span>
+                        <span className="block truncate text-xs" style={{ color: "var(--color-body)" }}>
+                          {h.summary}
+                        </span>
+                      </span>
+                      <span className="row-link-value hidden text-xs sm:block">
+                        {new Date(h.updated_at).toLocaleDateString()}
+                      </span>
+                    </button>
+                  ))}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+      <PageSheet
+        agentId={agentId}
+        slug={open}
+        onOpen={setOpen}
+        onClose={() => {
+          setOpen(null);
+          onChanged();
+        }}
+        onChanged={onChanged}
+      />
+    </section>
+  );
+}
+
+/** One topic page: read it, follow its links, see its history, edit it. */
+function PageSheet({
+  agentId,
+  slug,
+  onOpen,
+  onClose,
+  onChanged,
+}: {
+  agentId: string;
+  /** The page open; "" for a new one; null when none is. */
+  slug: string | null;
+  onOpen: (slug: string) => void;
+  onClose: () => void;
+  onChanged: () => void;
+}) {
+  const [view, setView] = useState<PageView | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState({ slug: "", title: "", summary: "", domain: "", body: "" });
+  const [busy, setBusy] = useState(false);
+
+  const read = useCallback(
+    (which: string) =>
+      api.memory.page(agentId, which).then(
+        (v): [PageView | null, string | null] => [v, null],
+        (e: unknown): [PageView | null, string | null] => [
+          null,
+          e instanceof ApiError && e.status === 404
+            ? "There is no page of that name."
+            : e instanceof Error
+              ? e.message
+              : String(e),
+        ],
+      ),
+    [agentId],
+  );
+
+  useEffect(() => {
+    if (slug === null) return;
+    let cancelled = false;
+    if (slug === "") {
+      queueMicrotask(() => {
+        if (cancelled) return;
+        setView(null);
+        setError(null);
+        setEditing(true);
+        setDraft({ slug: "", title: "", summary: "", domain: "", body: "" });
+      });
+    } else {
+      queueMicrotask(() => {
+        if (!cancelled) {
+          setLoading(true);
+          setEditing(false);
+        }
+      });
+      void read(slug).then(([v, why]) => {
+        if (cancelled) return;
+        setView(v);
+        setError(why);
+        setLoading(false);
+      });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [slug, read]);
+
+  const page = view?.page ?? null;
+
+  function edit(from?: { title: string; summary: string; domain: string; body: string }) {
+    const source = from ?? page;
+    if (!source || !slug) return;
+    setDraft({ slug, title: source.title, summary: source.summary, domain: source.domain, body: source.body });
+    setError(null);
+    setEditing(true);
+  }
+
+  async function save() {
+    const name = (slug || draft.slug).trim();
+    setBusy(true);
+    setError(null);
+    try {
+      const saved = await api.memory.savePage(agentId, name, {
+        title: draft.title,
+        summary: draft.summary,
+        domain: draft.domain,
+        body: draft.body,
+        version: slug ? view?.version ?? null : null,
+      });
+      onChanged();
+      setEditing(false);
+      if (!slug) {
+        onOpen(name);
+      } else {
+        const [v] = await read(name);
+        setView(v ?? (saved.page ? { ...(view as PageView), page: saved.page, version: saved.version } : view));
+      }
+    } catch (e) {
+      setError(
+        e instanceof ApiError && e.status === 409
+          ? slug
+            ? "The page changed since you opened it (the agent wrote it meanwhile). Close it and open it again to see the new version."
+            : "A page has that name already, or the agent is stopped."
+          : e instanceof Error
+            ? e.message
+            : String(e),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function forget() {
+    if (!slug || !confirm(`Forget the page "${page?.title ?? slug}"? Its last version is kept in its history.`)) return;
+    setBusy(true);
+    try {
+      await api.memory.forgetPage(agentId, slug);
+      onChanged();
+      onClose();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const title = slug === "" ? "new page" : page?.title ?? slug ?? "";
+  return (
+    <Sheet
+      id="page"
+      title={title}
+      icon={FileText}
+      open={slug !== null}
+      onClose={onClose}
+      note={page ? `[[${page.slug}]] · last written ${new Date(page.updated_at).toLocaleString()}${page.set_by_owner ? " by you" : " by the agent"}` : undefined}
+    >
+      {error && (
+        <p className="text-sm" role="alert" style={{ color: "var(--color-ruby)" }}>
+          {error}
+        </p>
+      )}
+      {loading && !editing && (
+        <p className="text-sm" style={{ color: "var(--color-body)" }}>
+          loading…
+        </p>
+      )}
+      {editing ? (
+        <form
+          className="grid gap-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void save();
+          }}
+        >
+          {!slug && (
+            <label className="grid gap-1 text-sm">
+              name
+              <input
+                className="input font-mono"
+                value={draft.slug}
+                onChange={(e) => setDraft({ ...draft, slug: e.target.value })}
+                placeholder="kestrel-hosting"
+                pattern="[a-z0-9]([a-z0-9-]*[a-z0-9])?"
+                maxLength={64}
+                required
+              />
+              <span className="text-xs" style={{ color: "var(--color-body)" }}>
+                lower-case letters, digits and -; other pages link to it as [[name]]
+              </span>
+            </label>
+          )}
+          <label className="grid gap-1 text-sm">
+            title
+            <input className="input" value={draft.title} maxLength={120} required onChange={(e) => setDraft({ ...draft, title: e.target.value })} />
+          </label>
+          <label className="grid gap-1 text-sm">
+            summary
+            <input
+              className="input"
+              value={draft.summary}
+              maxLength={300}
+              required
+              onChange={(e) => setDraft({ ...draft, summary: e.target.value })}
+            />
+            <span className="text-xs" style={{ color: "var(--color-body)" }}>
+              one sentence: the index shows it
+            </span>
+          </label>
+          <label className="grid gap-1 text-sm">
+            domain
+            <input
+              className="input"
+              value={draft.domain}
+              maxLength={60}
+              placeholder="projects"
+              onChange={(e) => setDraft({ ...draft, domain: e.target.value })}
+            />
+          </label>
+          <label className="grid gap-1 text-sm">
+            page
+            <textarea
+              className="input font-mono"
+              rows={14}
+              value={draft.body}
+              required
+              onChange={(e) => setDraft({ ...draft, body: e.target.value })}
+            />
+          </label>
+          <div className="flex flex-wrap items-center gap-3">
+            <button type="submit" className="btn-primary" disabled={busy}>
+              {busy ? "saving…" : "save"}
+            </button>
+            {slug ? (
+              <button type="button" className="btn-quiet" onClick={() => setEditing(false)}>
+                cancel
+              </button>
+            ) : null}
+          </div>
+        </form>
+      ) : page ? (
+        <>
+          <div>
+            <p className="mb-3 text-sm" style={{ color: "var(--color-body)" }}>
+              {page.summary}
+              {page.domain ? (
+                <span className="pill ml-2" style={{ background: "rgba(100, 116, 141, 0.1)", color: "var(--color-label)" }}>
+                  {page.domain}
+                </span>
+              ) : null}
+            </p>
+            <Markdown onPage={onOpen} missing={view?.missing}>
+              {page.body}
+            </Markdown>
+          </div>
+          {(view?.linked_from.length ?? 0) > 0 && (
+            <div className="text-sm">
+              <span style={{ color: "var(--color-label)" }}>linked from </span>
+              {view?.linked_from.map((s, i) => (
+                <span key={s}>
+                  {i > 0 ? ", " : ""}
+                  <button type="button" className="underline" style={{ color: "var(--color-purple)" }} onClick={() => onOpen(s)}>
+                    {s}
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+          {(view?.versions.length ?? 0) > 0 && (
+            <details className="text-sm">
+              <summary style={{ color: "var(--color-label)" }}>
+                earlier versions ({view?.versions.length})
+              </summary>
+              <ul className="mt-3 grid gap-3">
+                {view?.versions.map((v) => (
+                  <li key={v.id} className="card px-3 py-2">
+                    <div className="flex flex-wrap items-center gap-2 text-xs" style={{ color: "var(--color-body)" }}>
+                      <span>
+                        written {new Date(v.written_at).toLocaleString()}
+                        {v.set_by_owner ? " by you" : " by the agent"}, {v.ended_by}{" "}
+                        {new Date(v.ended_at).toLocaleString()}
+                      </span>
+                      <button type="button" className="ml-auto underline" style={{ color: "var(--color-purple)" }} onClick={() => edit(v)}>
+                        edit from this version
+                      </button>
+                    </div>
+                    <p className="mt-1 text-xs" style={{ whiteSpace: "pre-wrap", maxHeight: 160, overflow: "auto" }}>
+                      {v.body}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+          <div className="flex flex-wrap items-center gap-3">
+            <button type="button" className="btn-primary" onClick={() => edit()} disabled={busy}>
+              edit
+            </button>
+            <button type="button" className="btn-danger" onClick={() => void forget()} disabled={busy}>
+              forget
+            </button>
+          </div>
+        </>
+      ) : null}
+    </Sheet>
   );
 }
 

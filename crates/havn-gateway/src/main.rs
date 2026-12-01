@@ -934,6 +934,13 @@ async fn serve() -> anyhow::Result<()> {
             "/agents/{id}/memory/{key}/visibility",
             axum::routing::put(api::memory::set_visibility),
         )
+        .route("/agents/{id}/pages", get(api::memory::pages_list))
+        .route(
+            "/agents/{id}/pages/{slug}",
+            get(api::memory::page_get)
+                .put(api::memory::page_put)
+                .delete(api::memory::page_delete),
+        )
         .route(
             "/agents/{id}/dreaming",
             get(api::memory::dreaming).post(api::memory::dream),

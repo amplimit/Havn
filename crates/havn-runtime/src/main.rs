@@ -5233,6 +5233,79 @@ async fn answer_data_request(req: DataRequest, ctx: &Ctx) -> DataResponse {
                     .map_err(|e| e.to_string())?;
                 Ok(serde_json::json!({ "found": found, "created": created }))
             }
+            DataQuery::Pages { limit } => {
+                let heads = havn_db::agent::pages::list(&ctx.pool, limit.min(MAX_DATA_ROWS))
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok(serde_json::json!({ "pages": heads }))
+            }
+            DataQuery::Page { slug, versions } => {
+                use havn_db::agent::pages;
+                let page = pages::get(&ctx.pool, &slug)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let links = page
+                    .as_ref()
+                    .map(|p| pages::links(&p.body))
+                    .unwrap_or_default();
+                let missing = pages::missing(&ctx.pool, &links)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let linked_from = pages::linked_from(&ctx.pool, &slug)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let versions = pages::versions(&ctx.pool, &slug, versions.min(pages::MAX_VERSIONS))
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let version = page.as_ref().map(pages::Page::version);
+                Ok(serde_json::json!({
+                    "page": page,
+                    "version": version,
+                    "links": links,
+                    "missing": missing,
+                    "linked_from": linked_from,
+                    "versions": versions,
+                }))
+            }
+            DataQuery::SavePage {
+                slug,
+                title,
+                summary,
+                domain,
+                body,
+                version,
+            } => {
+                use havn_db::agent::pages;
+                let page = pages::NewPage {
+                    slug: &slug,
+                    title: &title,
+                    summary: &summary,
+                    domain: &domain,
+                    body: &body,
+                };
+                pages::check(&page)?;
+                let written =
+                    pages::write(&ctx.pool, page, true, pages::Over::Read(version.as_deref()))
+                        .await
+                        .map_err(|e| e.to_string())?;
+                let what = match written {
+                    pages::Written::Created { .. } => "created",
+                    pages::Written::Replaced { .. } => "replaced",
+                    pages::Written::Unchanged { .. } => "unchanged",
+                    pages::Written::Stale { .. } => "stale",
+                };
+                let page = pages::get(&ctx.pool, &slug)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let version = page.as_ref().map(pages::Page::version);
+                Ok(serde_json::json!({ "written": what, "page": page, "version": version }))
+            }
+            DataQuery::ForgetPage { slug } => {
+                let forgotten = havn_db::agent::pages::forget(&ctx.pool, &slug)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok(serde_json::json!({ "forgotten": forgotten }))
+            }
             DataQuery::Dreaming { start, when_due } => {
                 let due = match when_due {
                     Some(when) => {

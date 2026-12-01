@@ -26,10 +26,10 @@ import {
   MessageSquare,
   Search,
   Shield,
-  X,
   Zap,
   type LucideIcon,
 } from "lucide-react";
+import { Sheet, Tile } from "@/components/Widgets";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
@@ -510,7 +510,7 @@ function Settings({ id }: { id: string }) {
         </button>
       </div>
 
-      <Sheet id="general" title="general" icon={Globe} open={sheet === "general"} onClose={close}>
+      <SettingsSheet id="general" title="general" icon={Globe} open={sheet === "general"} onClose={close}>
         <form onSubmit={(e) => { e.preventDefault(); void saveBasics("general"); }} className="grid gap-6">
           <Field label="Name" hint="Shown in the sidebar and conversation header.">
             <input
@@ -540,9 +540,9 @@ function Settings({ id }: { id: string }) {
         </form>
         <TimezoneEditor />
         <TitlesEditor agentId={id} />
-      </Sheet>
+      </SettingsSheet>
 
-      <Sheet id="model" title="model" icon={Cpu} open={sheet === "model"} onClose={close}>
+      <SettingsSheet id="model" title="model" icon={Cpu} open={sheet === "model"} onClose={close}>
         <form onSubmit={(e) => { e.preventDefault(); void saveBasics("model"); }} className="grid gap-6">
           <Field
             label="Model"
@@ -569,9 +569,9 @@ function Settings({ id }: { id: string }) {
           </Field>
           {basicsSave}
         </form>
-      </Sheet>
+      </SettingsSheet>
 
-      <Sheet id="heartbeat" title="heartbeat" icon={Activity} open={sheet === "heartbeat"} onClose={close}>
+      <SettingsSheet id="heartbeat" title="heartbeat" icon={Activity} open={sheet === "heartbeat"} onClose={close}>
         <form onSubmit={(e) => { e.preventDefault(); void saveBasics("heartbeat"); }} className="grid gap-6">
           <Field
             label="Interval (minutes)"
@@ -609,9 +609,9 @@ function Settings({ id }: { id: string }) {
           {basicsSave}
         </form>
         <BootstrapEditor agentId={id} only="heartbeat" />
-      </Sheet>
+      </SettingsSheet>
 
-      <Sheet id="memory" title="memory" icon={Layers} open={sheet === "memory"} onClose={close}>
+      <SettingsSheet id="memory" title="memory" icon={Layers} open={sheet === "memory"} onClose={close}>
         <div className="row-list">
           <Link href={`/agent/memory?id=${id}`} className="row-link">
             <Layers aria-hidden="true" />
@@ -621,41 +621,41 @@ function Settings({ id }: { id: string }) {
           </Link>
         </div>
         <DreamingEditor key={running ? "running" : "stopped"} agentId={id} />
-      </Sheet>
+      </SettingsSheet>
 
-      <Sheet id="soul" title="soul" icon={FileText} open={sheet === "soul"} onClose={close}>
+      <SettingsSheet id="soul" title="soul" icon={FileText} open={sheet === "soul"} onClose={close}>
         <BootstrapEditor agentId={id} only="system" />
-      </Sheet>
+      </SettingsSheet>
 
-      <Sheet id="schedule" title="scheduled tasks" icon={Clock} open={sheet === "schedule"} onClose={close}>
+      <SettingsSheet id="schedule" title="scheduled tasks" icon={Clock} open={sheet === "schedule"} onClose={close}>
         <ScheduledTasks agentId={id} />
-      </Sheet>
+      </SettingsSheet>
 
-      <Sheet id="chat-apps" title="chat apps" icon={MessageSquare} open={sheet === "chat-apps"} onClose={close}>
+      <SettingsSheet id="chat-apps" title="chat apps" icon={MessageSquare} open={sheet === "chat-apps"} onClose={close}>
         <ChannelPairing agentId={id} />
         <BotAccess agentId={id} />
-      </Sheet>
+      </SettingsSheet>
 
-      <Sheet id="tools" title="tools and permissions" icon={Shield} open={sheet === "tools"} onClose={close}>
+      <SettingsSheet id="tools" title="tools and permissions" icon={Shield} open={sheet === "tools"} onClose={close}>
         <ApprovalsEditor agentId={id} />
         <AccessEditor agentId={id} />
         <WebAccessEditor agentId={id} />
         <WorkspaceAccessEditor agentId={id} />
         <CapabilitiesEditor agentId={id} />
         <McpEditor key={running ? "running" : "stopped"} agentId={id} />
-      </Sheet>
+      </SettingsSheet>
 
-      <Sheet id="secrets" title="secrets" icon={Lock} open={sheet === "secrets"} onClose={close}>
+      <SettingsSheet id="secrets" title="secrets" icon={Lock} open={sheet === "secrets"} onClose={close}>
         <SecretsEditor agentId={id} />
-      </Sheet>
+      </SettingsSheet>
 
-      <Sheet id="webhooks" title="webhooks" icon={Zap} open={sheet === "webhooks"} onClose={close}>
+      <SettingsSheet id="webhooks" title="webhooks" icon={Zap} open={sheet === "webhooks"} onClose={close}>
         <Webhooks agentId={id} />
-      </Sheet>
+      </SettingsSheet>
 
-      <Sheet id="retrieval" title="memory search" icon={Search} open={sheet === "retrieval"} onClose={close}>
+      <SettingsSheet id="retrieval" title="memory search" icon={Search} open={sheet === "retrieval"} onClose={close}>
         {embedding && <RetrievalEditor embedding={embedding} onChange={(next) => setEmbedding(next)} />}
-      </Sheet>
+      </SettingsSheet>
     </div>
   );
 }
@@ -811,39 +811,6 @@ function secretsAsked(secrets: SecretsView | undefined): number {
   return secrets?.secrets.filter((s) => !s.set && s.requested).length ?? 0;
 }
 
-/** One question, answered at a glance, opening the sheet with its settings. */
-function Tile({
-  size,
-  icon: Icon,
-  label,
-  pill,
-  onOpen,
-  children,
-}: {
-  size: "s" | "m" | "l";
-  icon: LucideIcon;
-  label: string;
-  pill?: React.ReactNode;
-  onOpen: () => void;
-  children: React.ReactNode;
-}) {
-  return (
-    <button
-      type="button"
-      className={size === "s" ? "tile" : `tile tile-${size}`}
-      aria-haspopup="dialog"
-      onClick={onOpen}
-    >
-      <span className="tile-head">
-        <Icon aria-hidden="true" strokeWidth={1.6} />
-        <span className="tile-label">{label}</span>
-        {pill}
-      </span>
-      {children}
-    </button>
-  );
-}
-
 /** What the agent may do without asking, and what it asks about. */
 function ToolsTile({ summary, onOpen }: { summary: Summary; onOpen: () => void }) {
   // The role's tools ask first too.
@@ -934,19 +901,8 @@ function ScheduleTile({ jobs, onOpen }: { jobs: CronJobView[] | undefined; onOpe
   );
 }
 
-/**
- * A tile's settings: a modal dialog over the page, from the bottom on a
- * phone. Its contents load when it opens. Escape, the close button and a
- * click beside it close it, and focus goes back to the tile.
- */
-function Sheet({
-  id,
-  title,
-  icon: Icon,
-  open,
-  onClose,
-  children,
-}: {
+/** A settings sheet: its footer says how its parts save. */
+function SettingsSheet(props: {
   id: SheetId;
   title: string;
   icon: LucideIcon;
@@ -954,62 +910,7 @@ function Sheet({
   onClose: () => void;
   children: React.ReactNode;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const heading = useRef<HTMLHeadingElement>(null);
-  // Opened once, its parts stay: a draft survives closing it, as it did
-  // when every part was on the page.
-  const [seen, setSeen] = useState(open);
-  if (open && !seen) setSeen(true);
-  // A click beside it closes it: one that started there, not a drag out of
-  // a field or a textarea's resize handle.
-  const pressedOutside = useRef(false);
-  useEffect(() => {
-    const d = dialog.current;
-    if (!d) return;
-    if (open && !d.open) {
-      d.showModal();
-      heading.current?.focus();
-    } else if (!open && d.open) {
-      d.close();
-    }
-  }, [open]);
-  return (
-    <dialog
-      ref={dialog}
-      id={`sheet-${id}`}
-      className="sheet"
-      aria-labelledby={`sheet-${id}-title`}
-      // Closed by the page (another sheet opened, the address changed):
-      // nothing more to do; by Escape: as the close button.
-      onClose={() => {
-        if (open) onClose();
-      }}
-      onMouseDown={(e) => {
-        pressedOutside.current = e.target === dialog.current;
-      }}
-      onClick={(e) => {
-        if (e.target === dialog.current && pressedOutside.current) onClose();
-        pressedOutside.current = false;
-      }}
-    >
-      <div className="sheet-head">
-        <Icon aria-hidden="true" strokeWidth={1.6} />
-        <h2 id={`sheet-${id}-title`} ref={heading} tabIndex={-1} className="display-h3">
-          {title}
-        </h2>
-        <button type="button" className="sheet-close" aria-label="Close" onClick={onClose}>
-          <X aria-hidden="true" size={16} strokeWidth={1.8} />
-        </button>
-      </div>
-      <div className="sheet-body">{seen && children}</div>
-      <div className="sheet-foot">
-        <span className="sheet-foot-note">each part has its own save · applies on the agent&apos;s next start</span>
-        <button type="button" className="btn-primary" onClick={onClose}>
-          done
-        </button>
-      </div>
-    </dialog>
-  );
+  return <Sheet {...props} note="each part has its own save · applies on the agent's next start" />;
 }
 
 /**
