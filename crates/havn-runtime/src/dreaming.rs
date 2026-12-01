@@ -124,8 +124,14 @@ const FACT_CHARS: usize = 6_000;
 pub const PASS_CHARS: usize = 120_000;
 /// Facts the merge step is shown, at most.
 const MERGE_FACTS: usize = 120;
-/// Tokens the model may answer one request with.
-const ANSWER_TOKENS: u32 = 4_096;
+/// Tokens the model may answer one request with, and with when asked
+/// again after an answer that was cut off, empty or not what was asked
+/// (issue #399): a model may spend some on reasoning.
+const ANSWER_TOKENS: u32 = 8_192;
+const RETRY_TOKENS: u32 = 16_384;
+/// Characters of an answer that could not be read kept in the report,
+/// from its start and from its end.
+const ANSWER_SHOWN_CHARS: usize = 160;
 /// Characters of the model's words kept in the report, a line.
 const REPORT_TEXT_CHARS: usize = 300;
 /// Reports kept; older ones are removed.
@@ -561,11 +567,8 @@ pub async fn pass(dreamer: &Dreamer) -> anyhow::Result<Report> {
     report.checked = cases.len();
 
     for batch in cases.chunks(BATCH) {
-        match ask(dreamer, CHECK_SYSTEM, &check_prompt(batch)).await {
-            Ok(answer) => match parse_checks(&answer) {
-                Ok(checks) => apply_checks(pool, batch, &checks, &mut report).await,
-                Err(e) => report.errors.push(format!("reading the checks: {e}")),
-            },
+        match ask_for(dreamer, CHECK_SYSTEM, &check_prompt(batch), parse_checks).await {
+            Ok(checks) => apply_checks(pool, batch, &checks, &mut report).await,
             Err(e) => report.errors.push(format!("checking: {e}")),
         }
         save(workspace, &file, &report, &mut state).await;
@@ -583,11 +586,15 @@ pub async fn pass(dreamer: &Dreamer) -> anyhow::Result<Report> {
                 }
             }
             if has_kind_twice(&mergeable) {
-                match ask(dreamer, MERGE_SYSTEM, &merge_prompt(&mergeable)).await {
-                    Ok(answer) => match parse_merges(&answer) {
-                        Ok(merges) => apply_merges(pool, &mergeable, &merges, &mut report).await,
-                        Err(e) => report.errors.push(format!("reading the merges: {e}")),
-                    },
+                match ask_for(
+                    dreamer,
+                    MERGE_SYSTEM,
+                    &merge_prompt(&mergeable),
+                    parse_merges,
+                )
+                .await
+                {
+                    Ok(merges) => apply_merges(pool, &mergeable, &merges, &mut report).await,
                     Err(e) => report.errors.push(format!("merging: {e}")),
                 }
             }
@@ -1119,14 +1126,15 @@ async fn learn(
         }
     };
     report.chars_read += used;
-    let additions = match ask(dreamer, ADD_SYSTEM, &add_prompt(&known, &turns)).await {
-        Ok(answer) => match parse_additions(&answer) {
-            Ok(additions) => additions,
-            Err(e) => {
-                report.errors.push(format!("reading the facts to add: {e}"));
-                return Learned::Read(last);
-            }
-        },
+    let additions = match ask_for(
+        dreamer,
+        ADD_SYSTEM,
+        &add_prompt(&known, &turns),
+        parse_additions,
+    )
+    .await
+    {
+        Ok(additions) => additions,
         Err(e) if failures + 1 >= LEARN_TRIES => {
             report.errors.push(format!(
                 "learning failed {LEARN_TRIES} passes in a row on the same chats: passed over ({e})"
@@ -1395,14 +1403,15 @@ async fn propose(
         return;
     }
     let files = instruction_files(&dreamer.workspace_dir, turns).await;
-    let answers = match ask(dreamer, PROPOSE_SYSTEM, &propose_prompt(&files, turns)).await {
-        Ok(answer) => match parse_proposals(&answer) {
-            Ok(answers) => answers,
-            Err(e) => {
-                report.errors.push(format!("reading the proposals: {e}"));
-                return;
-            }
-        },
+    let answers = match ask_for(
+        dreamer,
+        PROPOSE_SYSTEM,
+        &propose_prompt(&files, turns),
+        parse_proposals,
+    )
+    .await
+    {
+        Ok(answers) => answers,
         Err(e) => {
             report.errors.push(format!("proposing: {e}"));
             return;
@@ -1707,16 +1716,8 @@ async fn check_pages(
         read += turn_chars + page.body.chars().count().min(PAGE_SHOWN_CHARS);
         report.chars_read += turn_chars;
         report.pages_checked += 1;
-        let check = match ask(dreamer, PAGE_SYSTEM, &prompt).await {
-            Ok(answer) => match parse_page_check(&answer) {
-                Ok(check) => check,
-                Err(e) => {
-                    report
-                        .errors
-                        .push(format!("reading the check of page {}: {e}", page.slug));
-                    continue;
-                }
-            },
+        let check = match ask_for(dreamer, PAGE_SYSTEM, &prompt, parse_page_check).await {
+            Ok(check) => check,
             Err(e) => {
                 report
                     .errors
@@ -2112,7 +2113,76 @@ pub async fn apply_merges(
     }
 }
 
-async fn ask(dreamer: &Dreamer, system: &str, prompt: &str) -> anyhow::Result<String> {
+/// The model's answer to `prompt`, read by `read`. Asked once more, with
+/// more room, when the answer was cut off, had no text, or was not what
+/// was asked: a model can slip once (issue #399). A call that failed is not
+/// repeated.
+async fn ask_for<T>(
+    dreamer: &Dreamer,
+    system: &str,
+    prompt: &str,
+    read: fn(&str) -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    let first = ask(dreamer, system, prompt, ANSWER_TOKENS).await?;
+    let first_error = match first.read(read) {
+        Ok(value) => return Ok(value),
+        Err(e) => e,
+    };
+    let again = ask(dreamer, system, prompt, RETRY_TOKENS).await?;
+    again
+        .read(read)
+        .map_err(|e| anyhow!("{e}; asked first: {first_error}"))
+}
+
+/// What the model answered: its text, and why it stopped.
+struct Answer {
+    text: Option<String>,
+    stop: String,
+}
+
+impl Answer {
+    /// The answer read by `read`, or why it could not be: with why it
+    /// stopped, and its start and end.
+    fn read<T>(&self, read: fn(&str) -> anyhow::Result<T>) -> anyhow::Result<T> {
+        let cut = self.stop == "max_tokens";
+        let Some(text) = self.text.as_deref() else {
+            return Err(if cut {
+                anyhow!("the model answered with no text: it reached the token limit first")
+            } else {
+                anyhow!(
+                    "the model answered with no text (it stopped: {})",
+                    self.stop
+                )
+            });
+        };
+        read(text).map_err(|e| {
+            let count = text.chars().count();
+            let start: String = text.chars().take(ANSWER_SHOWN_CHARS).collect();
+            let end: String = text
+                .chars()
+                .skip(count.saturating_sub(ANSWER_SHOWN_CHARS))
+                .collect();
+            let why = if cut {
+                "cut off at the token limit".to_string()
+            } else {
+                format!("it stopped: {}", self.stop)
+            };
+            let shown = if count > 2 * ANSWER_SHOWN_CHARS {
+                format!("{start:?} … {end:?}")
+            } else {
+                format!("{text:?}")
+            };
+            anyhow!("not the JSON asked for ({why}; {count} characters): {shown}; {e}")
+        })
+    }
+}
+
+async fn ask(
+    dreamer: &Dreamer,
+    system: &str,
+    prompt: &str,
+    max_tokens: u32,
+) -> anyhow::Result<Answer> {
     let model = dreamer
         .model
         .read()
@@ -2123,7 +2193,7 @@ async fn ask(dreamer: &Dreamer, system: &str, prompt: &str) -> anyhow::Result<St
         model,
         messages: serde_json::json!([{ "role": "user", "content": prompt }]),
         options: serde_json::json!({
-            "max_tokens": ANSWER_TOKENS,
+            "max_tokens": max_tokens,
             "system": system,
             "thinking": "off",
         }),
@@ -2132,8 +2202,15 @@ async fn ask(dreamer: &Dreamer, system: &str, prompt: &str) -> anyhow::Result<St
     };
     let response = crate::tool_loop::request_llm(&dreamer.writer_tx, &dreamer.pending, req).await?;
     match response.outcome {
-        LlmOutcome::Ok => crate::curator::extract_text(&response.provider_response)
-            .ok_or_else(|| anyhow!("the model answered with no text")),
+        LlmOutcome::Ok => Ok(Answer {
+            text: crate::curator::extract_text(&response.provider_response),
+            stop: response
+                .provider_response
+                .get("stop_reason")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("unknown")
+                .to_string(),
+        }),
         LlmOutcome::Error { message } => Err(anyhow!("the model failed: {message}")),
     }
 }
@@ -2147,10 +2224,7 @@ fn first_object<T: serde::de::DeserializeOwned>(text: &str) -> anyhow::Result<T>
             return Ok(value);
         }
     }
-    Err(anyhow!(
-        "not the JSON asked for: {:?}",
-        text.chars().take(200).collect::<String>()
-    ))
+    Err(anyhow!("no complete object of the shape asked for"))
 }
 
 /// The model's words as one line of a report: no line breaks or control
@@ -2342,6 +2416,87 @@ mod tests {
     use super::*;
     use havn_db::agent::connect_in_memory;
     use havn_db::agent::memory::{Kind, NewEntry, VisibilityRule};
+
+    /// A dreamer whose model gives `answers` in turn, each a stop reason
+    /// and a text (`None`: no text), and the token limits it was asked with.
+    async fn answering(
+        answers: Vec<(&'static str, Option<&'static str>)>,
+    ) -> (Dreamer, Arc<std::sync::Mutex<Vec<u64>>>) {
+        let pool = connect_in_memory().await.expect("db");
+        let (writer_tx, mut rx) = mpsc::channel(8);
+        let pending: Pending = Arc::default();
+        let limits = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (answered, seen) = (Arc::clone(&pending), Arc::clone(&limits));
+        tokio::spawn(async move {
+            let mut answers = answers.into_iter();
+            while let Some(frame) = rx.recv().await {
+                let AgentToGateway::LlmRequest(req) = frame else {
+                    continue;
+                };
+                seen.lock()
+                    .unwrap()
+                    .push(req.options["max_tokens"].as_u64().unwrap_or(0));
+                let (stop, text) = answers.next().expect("an answer");
+                let content: Vec<serde_json::Value> = text
+                    .map(|t| serde_json::json!({"type": "text", "text": t}))
+                    .into_iter()
+                    .collect();
+                if let Some(tx) = answered.lock().await.remove(&req.request_id) {
+                    let _ = tx.send(havn_proto::LlmResponse {
+                        request_id: req.request_id,
+                        outcome: LlmOutcome::Ok,
+                        provider_response: serde_json::json!({"content": content, "stop_reason": stop}),
+                        usage: None,
+                        trimmed: false,
+                        fallback: None,
+                    });
+                }
+            }
+        });
+        let dreamer = Dreamer {
+            pool,
+            workspace_dir: Arc::new(std::env::temp_dir()),
+            writer_tx,
+            pending,
+            model: Arc::default(),
+            embedder: None,
+            running: Arc::default(),
+            started_at: Arc::default(),
+        };
+        (dreamer, limits)
+    }
+
+    #[tokio::test]
+    async fn an_answer_cut_off_is_asked_again_with_more_room() {
+        let (dreamer, limits) = answering(vec![
+            (
+                "max_tokens",
+                Some(r#"{"facts": [{"key": "user.name", "kind": "ident"#),
+            ),
+            ("end_turn", Some(r#"{"facts": []}"#)),
+        ])
+        .await;
+        let facts = ask_for(&dreamer, ADD_SYSTEM, "chats", parse_additions)
+            .await
+            .expect("read the second time");
+        assert!(facts.is_empty());
+        assert_eq!(
+            *limits.lock().unwrap(),
+            [u64::from(ANSWER_TOKENS), u64::from(RETRY_TOKENS)]
+        );
+
+        let (dreamer, _) = answering(vec![
+            ("end_turn", None),
+            ("max_tokens", Some("{\"facts\": [")),
+        ])
+        .await;
+        let e = ask_for(&dreamer, ADD_SYSTEM, "chats", parse_additions)
+            .await
+            .expect_err("both failed")
+            .to_string();
+        assert!(e.contains("cut off at the token limit"), "{e}");
+        assert!(e.contains("no text"), "{e}");
+    }
 
     async fn said(pool: &SqlitePool, chat: &str, role: Role, text: &str) -> String {
         conversations::record_in_chat(pool, chat, role, text)
