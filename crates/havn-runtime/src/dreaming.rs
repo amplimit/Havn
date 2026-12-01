@@ -612,6 +612,9 @@ pub async fn pass(dreamer: &Dreamer) -> anyhow::Result<Report> {
         Learned::Failed => state.learn_failures = before.learn_failures + 1,
         Learned::Nothing => {}
     }
+    // Those that cannot be shown (their turn deleted, the state file
+    // written to) go: they would hold places among those waiting.
+    state.proposals = shown_proposals(pool, &state.proposals).await;
     if learned_from.iter().any(|t| t.role == Role::User) {
         propose(dreamer, &learned_from, &mut state.proposals, &mut report).await;
     }
@@ -1201,18 +1204,29 @@ async fn instruction_files(workspace: &Path, turns: &[ChatTurn]) -> Vec<(String,
     files
 }
 
+/// The text of `path`: empty when there is no such file, `None` when it
+/// cannot be read as text.
+async fn read_text(path: &Path) -> Option<String> {
+    match tokio::fs::read_to_string(path).await {
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(String::new()),
+        Err(_) => None,
+    }
+}
+
 /// Whether `SOUL.md` is the agent's persona: not empty, or no `SYSTEM.md`
 /// or `IDENTITY.md` (the older names, read when it is empty) says one.
 /// Written to while empty, it would take their place.
 async fn soul_is_persona(workspace: &Path) -> bool {
-    let read = |name: &'static str| async move {
-        tokio::fs::read_to_string(workspace.join(name))
+    // A file that cannot be read is taken as saying something.
+    let empty = |name: &'static str| async move {
+        read_text(&workspace.join(name))
             .await
-            .unwrap_or_default()
+            .is_some_and(|text| text.trim().is_empty())
     };
-    !read("SOUL.md").await.trim().is_empty()
-        || (read("SYSTEM.md").await.trim().is_empty()
-            && read("IDENTITY.md").await.trim().is_empty())
+    let soul = read_text(&workspace.join("SOUL.md")).await;
+    soul.is_some_and(|text| !text.trim().is_empty())
+        || (soul.is_some() && empty("SYSTEM.md").await && empty("IDENTITY.md").await)
 }
 
 /// Why `edited`, a skill's file as a proposal leaves it, cannot be saved
@@ -1417,7 +1431,9 @@ pub async fn decide(dreamer: &Dreamer, id: &str, approve: bool) -> Decided {
     };
     let edited = if approve {
         let path = workspace.join(&proposal.file);
-        let text = tokio::fs::read_to_string(&path).await.unwrap_or_default();
+        let Some(text) = read_text(&path).await else {
+            return Decided::Stale;
+        };
         let edited = edited_text(&text, &proposal.old, &proposal.new)
             .filter(|edited| skill_edit_refused(&proposal.file, &text, edited).is_none());
         let persona = proposal.file != "SOUL.md" || soul_is_persona(workspace).await;
@@ -1456,7 +1472,10 @@ pub async fn decide(dreamer: &Dreamer, id: &str, approve: bool) -> Decided {
 /// chats; at most [`MAX_PROPOSALS`].
 pub async fn shown_proposals(pool: &SqlitePool, waiting: &[Proposal]) -> Vec<Proposal> {
     let mut shown = Vec::new();
-    for p in waiting.iter().take(MAX_PROPOSALS) {
+    for p in waiting {
+        if shown.len() == MAX_PROPOSALS {
+            break;
+        }
         if !instruction_file_ok(&p.file)
             || p.new.trim().is_empty()
             || p.new.chars().count() > PROPOSAL_CHARS
