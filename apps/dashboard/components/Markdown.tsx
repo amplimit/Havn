@@ -58,6 +58,26 @@ function pageLinks() {
   return (tree: MdNode) => walk(tree);
 }
 
+type HastNode = { type: string; properties?: Record<string, unknown>; children?: HastNode[] };
+
+/** The footnotes' hidden heading, and what refers to it, under the
+ *  message's own id: the heading is `footnote-label` in every message. */
+function ownLabel(prefix: string) {
+  const own = `${prefix}footnote-label`;
+  const walk = (node: HastNode) => {
+    const props = node.properties;
+    if (props) {
+      if (props.id === "footnote-label") props.id = own;
+      const described = props.ariaDescribedBy;
+      if (Array.isArray(described)) {
+        props.ariaDescribedBy = described.map((d) => (d === "footnote-label" ? own : d));
+      }
+    }
+    node.children?.forEach(walk);
+  };
+  return (tree: HastNode) => walk(tree);
+}
+
 // Memoized: the chat renders on every piece of a reply being written,
 // and its earlier messages do not change.
 export const Markdown = memo(function Markdown({
@@ -78,7 +98,7 @@ export const Markdown = memo(function Markdown({
     <div className="markdown">
       <ReactMarkdown
         remarkPlugins={onPage ? [remarkGfm, remarkMath, pageLinks] : [remarkGfm, remarkMath]}
-        rehypePlugins={[rehypeKatex]}
+        rehypePlugins={[rehypeKatex, [ownLabel, prefix]]}
         remarkRehypeOptions={{ clobberPrefix: prefix }}
         components={{
           // A wide table scrolls on its own, not the message.
@@ -116,7 +136,8 @@ export const Markdown = memo(function Markdown({
                   {...props}
                   onClick={(e) => {
                     e.preventDefault();
-                    const target = document.getElementById(decodeURIComponent(href.slice(1)));
+                    // The id is written as the link is, escapes and all.
+                    const target = document.getElementById(href.slice(1));
                     if (!target) return;
                     const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
                     target.scrollIntoView({ block: "center", behavior: reduce ? "auto" : "smooth" });

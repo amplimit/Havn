@@ -1049,8 +1049,15 @@
   dialog.sheet.confirm {
     width: min(440px, calc(100vw - 32px));
   }
+  .confirm form {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
   .confirm-text {
     padding: 20px 20px 16px;
+    overflow-y: auto;
+    overflow-wrap: anywhere;
   }
   .confirm .sheet-foot {
     gap: 8px;

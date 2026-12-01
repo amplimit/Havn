@@ -338,6 +338,9 @@ function Chat({ id }: { id: string }) {
   // Replies still due: one per message sent, the running one first and
   // the rest queued behind it in the agent.
   const [waiting, setWaiting] = useState(0);
+  // The open chat's history has been read (or could not be): until then
+  // an empty chat is not known to be one.
+  const [loaded, setLoaded] = useState(false);
   // The tool call the reply being written in this chat is making.
   const [step, setStep] = useState<Step | null>(null);
   // The text of the reply being written, by model call, as it arrives.
@@ -489,6 +492,7 @@ function Chat({ id }: { id: string }) {
         const since = Date.now();
         const r = await api.conversation.list(id, HISTORY_LIMIT, chat ?? undefined, scope ?? undefined);
         if (cancelled) return;
+        setLoaded(true);
         if (!chatIdRef.current && r.conversation) selectChat(r.conversation);
         // A reply still running when the page was left shows again; the
         // agent's count is the count. A chat-app chat's replies are the
@@ -511,8 +515,10 @@ function Chat({ id }: { id: string }) {
       } catch (e) {
         // Not fatal — chat works fine without history (just won't show
         // past turns). Surface the error so we know if it's persistent.
-        if (!cancelled)
+        if (!cancelled) {
+          setLoaded(true);
           console.warn("[chat] history load failed", e);
+        }
       }
     })();
     return () => {
@@ -1124,6 +1130,8 @@ function Chat({ id }: { id: string }) {
     const target = next ?? newChatId();
     selectChat(target, nextScope);
     setBubbles([]);
+    // A new chat is empty; another one is once its history says so.
+    setLoaded(next === null);
     // Until its history says otherwise, a chat has the defaults.
     setChatModel(null);
     setChatThinking(null);
@@ -1228,7 +1236,7 @@ function Chat({ id }: { id: string }) {
   }
   if (!agent) return null;
   // A web chat with no message yet, nor one being answered.
-  const fresh = bubbles.length === 0 && waiting === 0 && !scope;
+  const fresh = loaded && bubbles.length === 0 && waiting === 0 && !scope;
 
   return (
     <div className="flex h-[calc(100dvh-(--spacing(15)))] md:h-dvh">
@@ -2836,6 +2844,9 @@ function ChatModelMenus({
 function LiveThinking({ text, active }: { text: string; active: boolean }) {
   const box = useRef<HTMLDivElement>(null);
   const [started] = useState(() => Date.now());
+  // Already under way when shown (the page was opened again): how long it
+  // took is not known.
+  const [resumed] = useState(() => text.trim() !== "");
   const [took, setTook] = useState<number | null>(null);
   useEffect(() => {
     if (active) return;
@@ -2854,7 +2865,7 @@ function LiveThinking({ text, active }: { text: string; active: boolean }) {
           <>
             <Brain size={14} className="shrink-0" aria-hidden="true" style={{ color: "var(--color-stripe-purple-mid)" }} />
             <span className={`min-w-0 truncate font-medium ${active ? "shimmer" : ""}`}>
-              {active || took === null ? "Thinking…" : `Thought for ${took} s`}
+              {active || took === null ? "Thinking…" : resumed ? "Thought" : `Thought for ${took} s`}
             </span>
           </>
         }
@@ -3078,7 +3089,7 @@ function ThinkingStep({ text }: { text: string }) {
 
 /** Kept thinking longer than this, in characters or lines, shows its
  *  first lines (`.thinking-clamp`) until "show all". */
-const THINKING_SHOWN_CHARS = 600;
+const THINKING_SHOWN_CHARS = 900;
 const THINKING_SHOWN_LINES = 8;
 
 /** A tool call: its name and what it was given, and opened, its input and result. */

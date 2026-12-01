@@ -73,8 +73,14 @@ function ConfirmDialog({ question, onAnswer }: { question: Question; onAnswer: (
   const ready = typeToConfirm === undefined || typed === typeToConfirm;
   useEffect(() => {
     const d = dialog.current;
+    // Focus goes back where it was once the question is answered.
+    const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     if (d && !d.open) d.showModal();
     (typeToConfirm !== undefined ? input : danger ? cancel : action).current?.focus();
+    return () => {
+      if (d?.open) d.close();
+      before?.focus();
+    };
   }, [danger, typeToConfirm]);
   return (
     <dialog
