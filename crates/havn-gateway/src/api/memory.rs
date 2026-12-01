@@ -684,6 +684,9 @@ pub async fn decide_proposal(
             "a dreaming pass is running: try again when it is done".into(),
         )),
         Some("missing") => Err(ApiError::NotFound),
+        Some("unwritten") => Err(ApiError::Internal(
+            "the agent could not write the file; see its log".into(),
+        )),
         _ => Err(ApiError::Internal("unexpected reply from agent".into())),
     }
 }

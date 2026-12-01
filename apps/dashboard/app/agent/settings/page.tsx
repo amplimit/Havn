@@ -2146,6 +2146,17 @@ function DreamingEditor({ agentId }: { agentId: string }) {
                   <p style={{ color: "var(--color-body)" }}>
                     you said: <q>{p.said}</q>
                   </p>
+                  {p.file === "SOUL.md" && (
+                    <p style={{ color: "var(--color-attention-text)" }}>
+                      SOUL.md is in every chat, other people&apos;s and groups&apos; too: nothing
+                      private belongs in it.
+                    </p>
+                  )}
+                  {p.file === "HEARTBEAT.md" && !p.old && (
+                    <p style={{ color: "var(--color-attention-text)" }}>
+                      Added to an empty HEARTBEAT.md, this starts the agent&apos;s periodic runs.
+                    </p>
+                  )}
                   <div className="grid gap-2 sm:grid-cols-2">
                     <div className="min-w-0">
                       <p className="mb-1" style={{ color: "var(--color-label)" }}>
