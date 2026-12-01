@@ -339,7 +339,7 @@ function Settings({ id }: { id: string }) {
       <div className="tile-grid">
         <ToolsTile summary={summary} onOpen={() => open("tools")} />
         <Tile size="s" icon={Cpu} label="Model" onOpen={() => open("model")}>
-          <span className="datum datum-words font-mono" style={{ fontSize: 16 }}>
+          <span className="datum datum-words">
             {model || models?.effective_default || "gateway default"}
           </span>
           <span className="caption">{model ? "chosen for this agent" : "the gateway's default"}</span>
