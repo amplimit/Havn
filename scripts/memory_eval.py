@@ -6,6 +6,9 @@
 #       Plays HISTORY to it: the conversations an owner had with it.
 #   python3 scripts/memory_eval.py forget <gateway url> <agent id>
 #       Forgets all it saved, leaving the chats: what it finds in them alone.
+#   python3 scripts/memory_eval.py dream  <gateway url> <agent id>
+#       Runs a dreaming pass (issue #336) and waits for it: its report, and
+#       memory after it.
 #   python3 scripts/memory_eval.py recall <gateway url> <agent id> [rounds]
 #       Asks QUESTIONS, each in a new chat, whose answers are only in that
 #       history, and scores the answers.
@@ -15,7 +18,8 @@
 # question cannot answer the next; `seed` keeps everything, as that is the
 # memory being measured. An approval request is denied. `recall` on an agent
 # that was never seeded is the score without memory; on one seeded and then
-# made to forget, the score of looking up past chats.
+# made to forget, the score of looking up past chats; on one seeded and then
+# dreamed, the score of memory as the pass left it.
 #
 # Seed a new agent for each condition and run `recall` right after: memory
 # ages with time, and events show in the prompt for a week only. Saved facts
@@ -164,6 +168,8 @@ LOOKUPS: set[str] = {"memory_search", "conversation_search"}
 # Seconds a turn may take, and how long its memory note may follow the reply.
 TURN_SECONDS: float = 240
 NOTE_SECONDS: float = 4
+# Seconds a dreaming pass may take.
+DREAM_SECONDS: float = 1800
 
 
 def call(gateway: str, method: str, path: str, body: object | None = None) -> tuple[int, str]:
@@ -265,6 +271,29 @@ def memory_entries(gateway: str, agent: str) -> list[dict[str, object]]:
 # The agent's memory now, one `key (kind): value` line a fact.
 def memory_lines(gateway: str, agent: str) -> list[str]:
     return [f"{e['key']} ({e['kind']}): {e['value']}" for e in memory_entries(gateway, agent)]
+
+
+def dream(gateway: str, agent: str) -> None:
+    code, text = call(gateway, "POST", f"/agents/{agent}/dreaming")
+    if code != 200:
+        sys.exit(f"could not start a dreaming pass: {code} {text[:120]}")
+    started = json.loads(text)
+    if not started.get("started"):
+        sys.exit("a dreaming pass is already running")
+    deadline = time.monotonic() + DREAM_SECONDS
+    status: dict[str, object] = started
+    while status.get("running") and time.monotonic() < deadline:
+        time.sleep(5)
+        code, text = call(gateway, "GET", f"/agents/{agent}/dreaming")
+        if code != 200:
+            raise RuntimeError(f"reading the dreaming pass failed: {code} {text[:120]}")
+        status = json.loads(text)
+    if status.get("running"):
+        sys.exit(f"the dreaming pass ran past {DREAM_SECONDS} seconds")
+    print(status.get("last_report") or "(no report)")
+    print("memory after the pass:")
+    for line in memory_lines(gateway, agent):
+        print(f"  {line}")
 
 
 def forget(gateway: str, agent: str) -> None:
@@ -432,11 +461,11 @@ def recall(gateway: str, agent: str, rounds: int) -> None:
 
 
 if __name__ == "__main__":
-    modes = {"saves", "seed", "forget", "recall"}
+    modes = {"saves", "seed", "forget", "dream", "recall"}
     if len(sys.argv) < 4 or sys.argv[1] not in modes:
-        sys.exit("usage: memory_eval.py saves|seed|forget|recall <gateway url> <agent id> [rounds]")
+        sys.exit("usage: memory_eval.py saves|seed|forget|dream|recall <gateway url> <agent id> [rounds]")
     mode, gateway, agent = sys.argv[1], sys.argv[2], sys.argv[3]
-    if len(sys.argv) > 4 and (mode in ("seed", "forget") or not sys.argv[4].isdigit() or int(sys.argv[4]) < 1):
+    if len(sys.argv) > 4 and (mode in ("seed", "forget", "dream") or not sys.argv[4].isdigit() or int(sys.argv[4]) < 1):
         sys.exit("rounds is a number from 1, for saves and recall")
     rounds = int(sys.argv[4]) if len(sys.argv) > 4 else 1
     try:
@@ -446,6 +475,8 @@ if __name__ == "__main__":
             seed(gateway, agent)
         elif mode == "forget":
             forget(gateway, agent)
+        elif mode == "dream":
+            dream(gateway, agent)
         else:
             recall(gateway, agent, rounds)
     except RuntimeError as e:
