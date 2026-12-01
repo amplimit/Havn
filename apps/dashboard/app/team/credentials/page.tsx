@@ -19,6 +19,7 @@ import { useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { Lock } from "lucide-react";
 import { ApiError, api, type CredentialView, type TeamView } from "@/lib/api";
+import { confirmed } from "@/components/Confirm";
 
 export default function TeamCredentialsPage() {
   const id = useSearchParams().get("id") ?? "";
@@ -119,7 +120,14 @@ function TeamCredentials({ id }: { id: string }) {
   }
 
   async function onDelete(c: CredentialView) {
-    if (!confirm(`Delete this ${c.provider} credential? Members lose this fallback immediately.`)) {
+    if (
+      !(await confirmed({
+        title: `Delete this ${c.provider} credential?`,
+        body: "Members lose this fallback at once.",
+        action: "delete",
+        danger: true,
+      }))
+    ) {
       return;
     }
     try {

@@ -17,6 +17,7 @@ import {
 } from "@/lib/api";
 import { Markdown } from "@/components/Markdown";
 import { Sheet, Tile } from "@/components/Widgets";
+import { confirmed } from "@/components/Confirm";
 
 const KIND_ORDER: MemoryKind[] = ["identity", "preference", "project", "event"];
 
@@ -159,9 +160,12 @@ function Memory({ id }: { id: string }) {
 
   async function onForget(key: string) {
     if (
-      !confirm(
-        `Forget the memory under "${key}"? The row is soft-archived (audit trail kept) but the agent stops seeing it.`,
-      )
+      !(await confirmed({
+        title: "Forget this memory?",
+        body: `The agent stops seeing "${key}". The entry is archived, so the audit trail keeps it.`,
+        action: "forget",
+        danger: true,
+      }))
     ) {
       return;
     }
@@ -198,7 +202,8 @@ function Memory({ id }: { id: string }) {
       next === "public"
         ? `Make "${e.key}" public? It is then in the agent's prompt in every chat, other people's and groups' too.`
         : `Make "${e.key}" private? From now on it is in your own private chats only. What others already read cannot be taken back.`;
-    if (!confirm(ask)) return;
+    const title = next === "public" ? "Make it public?" : "Make it private?";
+    if (!(await confirmed({ title, body: ask, action: next === "public" ? "make public" : "make private" }))) return;
     setPendingSwitch(e.key);
     setForgetError(null);
     try {
@@ -929,7 +934,16 @@ function PageSheet({
   }
 
   async function forget() {
-    if (!slug || !page || !confirm(`Forget the page "${page.title}"? Its last version is kept in its history.`)) return;
+    if (!slug || !page) return;
+    if (
+      !(await confirmed({
+        title: "Forget this page?",
+        body: `"${page.title}" goes from the agent's pages. Its last version is kept in its history.`,
+        action: "forget",
+        danger: true,
+      }))
+    )
+      return;
     setBusy(true);
     try {
       await api.memory.forgetPage(agentId, slug);

@@ -13,6 +13,7 @@ import {
   type SearchStatus,
 } from "@/lib/api";
 import { SkeletonList } from "@/components/SkeletonList";
+import { confirmed } from "@/components/Confirm";
 
 export default function CredentialsPage() {
   const [creds, setCreds] = useState<CredentialView[] | null>(null);
@@ -95,7 +96,15 @@ export default function CredentialsPage() {
   }
 
   async function onDelete(id: string) {
-    if (!confirm("Delete this credential? Calls relying on it will fall back to the next priority.")) return;
+    if (
+      !(await confirmed({
+        title: "Delete this credential?",
+        body: "Calls that use it fall back to the next one by priority.",
+        action: "delete",
+        danger: true,
+      }))
+    )
+      return;
     try {
       await api.credentials.delete(id);
       await reload();

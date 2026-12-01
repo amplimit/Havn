@@ -19,6 +19,7 @@
 import { useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { ApiError, api, type RoleView } from "@/lib/api";
+import { confirmed } from "@/components/Confirm";
 
 const POLICY_HINT = `Edit the JSON below. Required top-level keys (see havn-core::Policy):
   max_agents, allowed_models, resource_limits, budget, permissions,
@@ -111,7 +112,14 @@ function Roles({ id }: { id: string }) {
       setError(`the seeded ${role.name} role can be edited but not deleted`);
       return;
     }
-    if (!confirm(`Delete role "${role.name}"?`)) return;
+    if (
+      !(await confirmed({
+        title: `Delete the role ${role.name}?`,
+        action: "delete",
+        danger: true,
+      }))
+    )
+      return;
     try {
       await api.teams.roles.delete(id, role.id);
       await load();
