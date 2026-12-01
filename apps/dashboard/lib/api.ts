@@ -171,6 +171,15 @@ export type SentFile = {
 /** How long a memory the user saves is kept once unused. */
 export type MemoryExpiry = "kind_default" | "never" | { days: number };
 
+/** A dreaming pass's status (issue #336). */
+export interface DreamingStatus {
+  running: boolean;
+  last_ran_at: string | null;
+  /** The last pass's report, Markdown. */
+  last_report: string | null;
+  started?: boolean;
+}
+
 export type MemoryListResponse = {
   agent_id: string;
   entries: MemoryEntry[];
@@ -1248,6 +1257,11 @@ export const api = {
         `/agents/${agentId}/memory/${encodeURIComponent(key)}`,
         { method: "DELETE" },
       ),
+    /** The dreaming pass (issue #336): whether one runs, when the last ran, and its report. 409 while the agent is stopped. */
+    dreaming: (agentId: string) => request<DreamingStatus>(`/agents/${agentId}/dreaming`),
+    /** Start a dreaming pass now, unless one runs (`started` says). */
+    dream: (agentId: string) =>
+      request<DreamingStatus>(`/agents/${agentId}/dreaming`, { method: "POST" }),
     /** Undo a change a chat showed: take entry `after` out and bring
      * entry `before` back. 409 when the memory changed since. */
     undo: (agentId: string, key: string, before?: string, after?: string) =>

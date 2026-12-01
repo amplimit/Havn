@@ -485,6 +485,34 @@ When the agent starts, the runtime reads every `skills/*/SKILL.md` and indexes i
 - **Curator.** Every 7 days, when the agent has had no message for 2 hours, a curator pass archives skills unused for 90 days and used fewer than 5 times, moving them to `.archive/<name>/` in the workspace, then asks the model for a plan to merge overlapping skills, writes each merged skill and archives the ones it absorbed. Pinned skills are left out of both. Each pass writes a report to `.curator/` in the workspace.
 - The agent's **skills** page in the dashboard lists its active and archived skills with their uses and last use, pins and unpins them (`POST /agents/{id}/skills/{name}/pin` and `/unpin`, while the agent runs), and shows the curator's reports.
 
+## Dreaming
+
+A dreaming pass reads what the agent saved about its owner against the owner's own chats with it:
+
+- **Corrects a fact** that a message of the owner's shows is wrong or out of date. The old value is kept as history.
+- **Marks a fact as only inferred** when the owner's message shows it was a guess or a plan.
+- **Merges facts** of one kind that say the same thing.
+
+**What a pass may change**
+- It reads the turns around where each fact was saved and the turns that name its subject. Only the owner's own chats are read, never groups', webhooks' or other people's.
+- A change must cite a message the owner wrote. The assistant's own words are context, not evidence.
+- A fact the owner saved or edited on the memory page, and a public fact, is never changed. A contradiction of one is listed in the report for the owner to settle.
+- A fact with no evidence is left as it is.
+
+**When it runs**
+- The gateway asks every 15 minutes. A pass starts when none ran in the last `config.dreaming.every_hours` (default 24; 0 for never), the agent has had no message for `config.dreaming.idle_minutes` (default 60), and the owner wrote since the last pass.
+- The agent's settings page sets both, as does `PATCH /agents/{id}` with `{"config": {"dreaming": {"every_hours": 72}}}`.
+- **run now** on the settings page, or `POST /agents/{id}/dreaming`, starts one while the agent runs (audited as `memory.dreaming.started`). `GET` gives whether one runs, when the last ran and its report.
+
+**Cost and limits**
+- A pass runs on the agent's model.
+- It reads up to 60 facts and 120,000 characters of chats.
+- Facts not checked last time go first.
+
+**Reports**
+- Each pass writes a report to `.havn/dreaming/` in the workspace. The newest 30 are kept.
+- The report lists each change with the entries it replaced, which `POST /agents/{id}/memory/{key}/undo` takes. An entry brought back that way counts as the owner's and is left alone afterwards.
+
 ## Heartbeat
 
 The gateway sends each running agent a heartbeat every `config.heartbeat.interval_seconds` of the agent's config (default 1800, 30 minutes; at least 60), the first one an interval after the agent connects. The agent's settings page sets it in minutes, as does `PATCH /agents/{id}` with `{"config": {"heartbeat": {"interval_seconds": 3600}}}`; the gateway reads it on every check, so a change needs no restart.

@@ -387,7 +387,10 @@ pub async fn dreaming(
         &state,
         user.id,
         agent.id,
-        havn_proto::DataQuery::Dreaming { start: false },
+        havn_proto::DataQuery::Dreaming {
+            start: false,
+            when_due: None,
+        },
         false,
     )
     .await?;
@@ -406,7 +409,10 @@ pub async fn dream(
         &state,
         user.id,
         agent.id,
-        havn_proto::DataQuery::Dreaming { start: true },
+        havn_proto::DataQuery::Dreaming {
+            start: true,
+            when_due: None,
+        },
         false,
     )
     .await?;

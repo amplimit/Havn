@@ -5133,8 +5133,15 @@ async fn answer_data_request(req: DataRequest, ctx: &Ctx) -> DataResponse {
                     .map_err(|e| e.to_string())?;
                 Ok(serde_json::json!({ "found": found, "created": created }))
             }
-            DataQuery::Dreaming { start } => {
-                let started = start && dreaming::start(&ctx.dreamer);
+            DataQuery::Dreaming { start, when_due } => {
+                let due = match when_due {
+                    Some(when) => {
+                        let idle = *ctx.last_inbound.read().await;
+                        dreaming::due(&ctx.dreamer, when, idle, chrono::Utc::now()).await
+                    }
+                    None => true,
+                };
+                let started = start && due && dreaming::start(&ctx.dreamer);
                 let running = started || dreaming::running(&ctx.dreamer);
                 let mut status = dreaming::status(&ctx.dreamer, running).await;
                 status["started"] = serde_json::Value::Bool(started);

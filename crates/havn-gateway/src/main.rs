@@ -16,6 +16,7 @@ mod config;
 mod credential_resolver;
 mod cron;
 mod dashboard;
+mod dreaming;
 mod egress_proxy;
 mod heartbeat;
 mod keyring;
@@ -721,6 +722,9 @@ async fn serve() -> anyhow::Result<()> {
         heartbeat.run().await;
     });
 
+    // Background task: the dreaming schedule (issue #336).
+    let dreaming_task = tokio::spawn(dreaming::run(state.clone()));
+
     // Background task: refreshing remote MCP servers' OAuth tokens (issue #234).
     let oauth_task = tokio::spawn(mcp_oauth::refresh_loop(
         state.secrets.clone(),
@@ -1099,7 +1103,13 @@ async fn serve() -> anyhow::Result<()> {
         }
     }
     // No new ticks, and no liveness verdicts on agents that are leaving.
-    for task in [liveness_task, heartbeat_task, cron_task, oauth_task] {
+    for task in [
+        liveness_task,
+        heartbeat_task,
+        dreaming_task,
+        cron_task,
+        oauth_task,
+    ] {
         task.abort();
         let _ = task.await;
     }

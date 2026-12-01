@@ -150,6 +150,8 @@ pub async fn create(
     check_model(&state, req.config.as_ref().and_then(|c| c.get("model")))?;
     check_language(req.config.as_ref().and_then(|c| c.get("language")))?;
     check_heartbeat(req.config.as_ref().and_then(|c| c.get("heartbeat")))?;
+    crate::dreaming::check(req.config.as_ref().and_then(|c| c.get("dreaming")))
+        .map_err(ApiError::BadRequest)?;
     check_shell_env(req.config.as_ref().and_then(|c| c.get("shell_env")))?;
 
     // Spec §6.3 enforcement: max_agents is checked here, before INSERT.
@@ -258,6 +260,8 @@ pub async fn patch(
     check_model(&state, req.config.as_ref().and_then(|c| c.get("model")))?;
     check_language(req.config.as_ref().and_then(|c| c.get("language")))?;
     check_heartbeat(req.config.as_ref().and_then(|c| c.get("heartbeat")))?;
+    crate::dreaming::check(req.config.as_ref().and_then(|c| c.get("dreaming")))
+        .map_err(ApiError::BadRequest)?;
     check_shell_env(req.config.as_ref().and_then(|c| c.get("shell_env")))?;
 
     let name = req.name.as_deref().map(str::trim);

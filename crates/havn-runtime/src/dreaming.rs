@@ -19,8 +19,9 @@
 //! `workspace/.havn/dreaming/`, is written as changes are made, with the
 //! entries each replaced, so it can be undone.
 //!
-//! A pass runs when the owner starts one; running on a schedule comes with
-//! its settings.
+//! A pass runs when the owner starts one, or when the gateway's schedule
+//! finds it due ([`due`]): `config.dreaming` of the agent says how often
+//! and after how long without a message.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
@@ -210,6 +211,47 @@ pub async fn status(dreamer: &Dreamer, running: bool) -> serde_json::Value {
 /// Whether a pass runs now.
 pub fn running(dreamer: &Dreamer) -> bool {
     dreamer.running.try_lock().is_err()
+}
+
+/// Whether a scheduled pass is due at `now`, the agent's last message at
+/// `last_message`: none ran in the last `when.every_hours`, none for
+/// `when.idle_minutes`, and the owner wrote since the last pass.
+pub async fn due(
+    dreamer: &Dreamer,
+    when: havn_proto::DreamingDue,
+    last_message: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> bool {
+    let state = read_state(&dreamer.workspace_dir).await;
+    due_from(&dreamer.pool, &state, when, last_message, now).await
+}
+
+async fn due_from(
+    pool: &SqlitePool,
+    state: &State,
+    when: havn_proto::DreamingDue,
+    last_message: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> bool {
+    if when.every_hours == 0 {
+        return false;
+    }
+    if now - last_message < chrono::Duration::minutes(i64::from(when.idle_minutes)) {
+        return false;
+    }
+    if let Some(last) = state.last_ran_at
+        && now - last < chrono::Duration::hours(i64::from(when.every_hours))
+    {
+        return false;
+    }
+    match conversations::owner_wrote_at(pool).await {
+        Ok(Some(wrote)) => state.last_ran_at.is_none_or(|last| wrote > last),
+        Ok(None) => false,
+        Err(e) => {
+            warn!(error = %e, "dreaming: could not read when the owner last wrote");
+            false
+        }
+    }
 }
 
 /// One pass: check, merge, report as it goes.
@@ -1325,6 +1367,50 @@ mod tests {
         assert!(text.contains("merged into"), "{text}");
         assert!(text.contains(&one.id), "{text}");
         assert!(text.contains(&two.id), "{text}");
+    }
+
+    #[tokio::test]
+    async fn a_scheduled_pass_is_due_after_the_owner_wrote_and_went_quiet() {
+        let pool = connect_in_memory().await.expect("db");
+        let now = Utc::now();
+        let when = havn_proto::DreamingDue {
+            every_hours: 24,
+            idle_minutes: 60,
+        };
+        let quiet = now - chrono::Duration::hours(2);
+        assert!(
+            !due_from(&pool, &State::default(), when, quiet, now).await,
+            "nothing written"
+        );
+        let chat = owner_chat(&pool).await;
+        said(&pool, &chat, Role::User, "hi").await;
+        assert!(due_from(&pool, &State::default(), when, quiet, now).await);
+        assert!(
+            !due_from(&pool, &State::default(), when, now, now).await,
+            "not quiet yet"
+        );
+        let off = havn_proto::DreamingDue {
+            every_hours: 0,
+            idle_minutes: 0,
+        };
+        assert!(!due_from(&pool, &State::default(), off, quiet, now).await);
+        let recent = State {
+            last_ran_at: Some(now - chrono::Duration::hours(2)),
+            ..State::default()
+        };
+        assert!(
+            !due_from(&pool, &recent, when, quiet, now).await,
+            "ran today"
+        );
+        let ran_after = State {
+            last_ran_at: Some(now + chrono::Duration::hours(1)),
+            ..State::default()
+        };
+        let later = now + chrono::Duration::days(2);
+        assert!(
+            !due_from(&pool, &ran_after, when, quiet, later).await,
+            "nothing written since"
+        );
     }
 
     #[tokio::test]
