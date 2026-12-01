@@ -446,7 +446,7 @@ const KEY_PARAMETERS: [&str; 6] = [
 
 /// Headers other than `Authorization` a value is put in: those APIs carry
 /// keys in, which a host does not store or show back.
-pub const KEY_HEADERS: [&str; 10] = [
+pub const KEY_HEADERS: [&str; 15] = [
     "x-api-key",
     "api-key",
     "apikey",
@@ -457,6 +457,11 @@ pub const KEY_HEADERS: [&str; 10] = [
     "x-subscription-token",
     "ocp-apim-subscription-key",
     "x-figma-token",
+    "dd-api-key",
+    "x-shopify-access-token",
+    "x-rapidapi-key",
+    "x-auth-key",
+    "x-vault-token",
 ];
 
 /// `query` with the value put in each parameter named as a key whose value
@@ -507,10 +512,17 @@ fn misplaced(uri: &hyper::Uri, headers: &HeaderMap, bound: &[Bound]) -> Option<S
 
 /// `value` with what a URL cannot carry as it is percent-encoded.
 fn escape_for_url(value: &str) -> String {
+    escaped(value, false)
+}
+
+/// `value` percent-encoded, its hex digits in lowercase when `lower`.
+fn escaped(value: &str, lower: bool) -> String {
     let mut out = String::with_capacity(value.len());
     for byte in value.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
             out.push(char::from(byte));
+        } else if lower {
+            out.push_str(&format!("%{byte:02x}"));
         } else {
             out.push_str(&format!("%{byte:02X}"));
         }
@@ -604,12 +616,11 @@ fn hide_in_headers(headers: &mut HeaderMap, bound: &[Bound]) {
             use base64::engine::general_purpose::{
                 STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD,
             };
-            let escaped = escape_for_url(&b.value);
             // Padded forms first: an unpadded one is within it.
             let forms = [
                 b.value.clone(),
-                escaped.to_ascii_lowercase(),
-                escaped,
+                escaped(&b.value, true),
+                escaped(&b.value, false),
                 STANDARD.encode(&b.value),
                 URL_SAFE.encode(&b.value),
                 STANDARD_NO_PAD.encode(&b.value),
@@ -643,7 +654,7 @@ mod tests {
         vec![Bound {
             name: "github".into(),
             placeholder: PLACEHOLDER.into(),
-            value: "ghp_real/value+1".into(),
+            value: "ghp_Real/Value+1".into(),
         }]
     }
 
@@ -665,8 +676,8 @@ mod tests {
             ("content-type", PLACEHOLDER.to_string()),
             ("cookie", format!("t={PLACEHOLDER}")),
         ]);
-        assert_eq!(headers["authorization"], "Bearer ghp_real/value+1");
-        assert_eq!(headers["x-api-key"], "ghp_real/value+1");
+        assert_eq!(headers["authorization"], "Bearer ghp_Real/Value+1");
+        assert_eq!(headers["x-api-key"], "ghp_Real/Value+1");
         // Left as they are, so the request is refused.
         assert_eq!(
             headers["x-title"],
@@ -686,9 +697,9 @@ mod tests {
         };
         assert_eq!(
             basic(&format!("x-access-token:{PLACEHOLDER}")),
-            "x-access-token:ghp_real/value+1"
+            "x-access-token:ghp_Real/Value+1"
         );
-        assert_eq!(basic(&format!("{PLACEHOLDER}:")), "ghp_real/value+1:");
+        assert_eq!(basic(&format!("{PLACEHOLDER}:")), "ghp_Real/Value+1:");
         assert_eq!(
             basic(&format!("me:pre-{PLACEHOLDER}")),
             format!("me:pre-{PLACEHOLDER}")
@@ -696,7 +707,7 @@ mod tests {
 
         assert_eq!(
             put_in_query(&format!("api_key={PLACEHOLDER}&q=1"), &github()).as_deref(),
-            Some("api_key=ghp_real%2Fvalue%2B1&q=1")
+            Some("api_key=ghp_Real%2FValue%2B1&q=1")
         );
         // Not in a parameter that carries content, nor within other text.
         assert_eq!(
@@ -749,22 +760,22 @@ mod tests {
     #[test]
     fn values_are_hidden_in_response_headers_in_each_form() {
         let mut response = HeaderMap::new();
-        response.insert("x-echo", HeaderValue::from_static("token ghp_real/value+1"));
+        response.insert("x-echo", HeaderValue::from_static("token ghp_Real/Value+1"));
         response.insert(
             "location",
-            HeaderValue::from_static("https://x.example/?t=ghp_real%2Fvalue%2B1"),
+            HeaderValue::from_static("https://x.example/?t=ghp_Real%2FValue%2B1"),
         );
-        let encoded = base64::engine::general_purpose::STANDARD.encode("ghp_real/value+1");
+        let encoded = base64::engine::general_purpose::STANDARD.encode("ghp_Real/Value+1");
         response.insert("x-b64", HeaderValue::from_str(&encoded).unwrap());
-        let url_safe = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode("ghp_real/value+1");
+        let url_safe = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode("ghp_Real/Value+1");
         response.insert("x-b64url", HeaderValue::from_str(&url_safe).unwrap());
         response.insert(
             "x-lower",
-            HeaderValue::from_static("t=ghp_real%2fvalue%2b1"),
+            HeaderValue::from_static("t=ghp_Real%2fValue%2b1"),
         );
         response.insert(
             "x-bytes",
-            HeaderValue::from_bytes(b"\xffghp_real/value+1").unwrap(),
+            HeaderValue::from_bytes(b"\xffghp_Real/Value+1").unwrap(),
         );
         hide_in_headers(&mut response, &github());
         assert_eq!(response["x-echo"], format!("token {PLACEHOLDER}").as_str());
