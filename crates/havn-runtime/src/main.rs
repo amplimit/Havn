@@ -5336,6 +5336,10 @@ async fn answer_data_request(req: DataRequest, ctx: &Ctx) -> DataResponse {
                 status["started"] = serde_json::Value::Bool(started);
                 Ok(status)
             }
+            DataQuery::DecideProposal { id, approve } => {
+                let outcome = dreaming::decide(&ctx.dreamer, &id, approve).await;
+                Ok(serde_json::json!({ "outcome": outcome.as_str() }))
+            }
             DataQuery::UndoMemory { key, before, after } => {
                 let undone = memory::undo(&ctx.pool, &key, after.as_deref(), before.as_deref())
                     .await

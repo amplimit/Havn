@@ -409,7 +409,7 @@ async fn list(ctx: &ToolCtx) -> ToolResult {
 
 /// Reindex one freshly-written SKILL.md into the FTS5 index. Avoids
 /// re-loading the whole workspace on every edit.
-async fn reindex_one(
+pub(crate) async fn reindex_one(
     pool: &SqlitePool,
     content: &str,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {

@@ -638,6 +638,59 @@ pub async fn dream(
     Ok(Json(status))
 }
 
+#[derive(Debug, Deserialize)]
+pub struct DecideRequest {
+    pub approve: bool,
+}
+
+/// `POST /agents/:id/dreaming/proposals/:proposal`: apply or decline a
+/// dreaming pass's proposed edit of the agent's instructions (issue
+/// #336). 409 when the file changed since or a pass runs, 404 when there
+/// is no such proposal. Audited as `memory.dreaming.proposal`.
+pub async fn decide_proposal(
+    State(state): State<AppState>,
+    user: AuthedUser,
+    Path((id, proposal)): Path<(String, String)>,
+    Json(body): Json<DecideRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let agent = crate::api::agents::resolve_agent(&id, &user, &state).await?;
+    let reply: serde_json::Value = crate::api::agents::agent_data(
+        &state,
+        user.id,
+        agent.id,
+        havn_proto::DataQuery::DecideProposal {
+            id: proposal.clone(),
+            approve: body.approve,
+        },
+        false,
+    )
+    .await?;
+    match reply["outcome"].as_str() {
+        Some(outcome @ ("applied" | "declined")) => {
+            audit::record_agent_action(
+                &state.db,
+                user.id,
+                agent.id,
+                "memory.dreaming.proposal",
+                serde_json::json!({ "proposal": proposal, "outcome": outcome }),
+            )
+            .await;
+            Ok(Json(reply))
+        }
+        Some("stale") => Err(ApiError::Conflict(
+            "the file changed since it was proposed: decline it, or edit the file yourself".into(),
+        )),
+        Some("busy") => Err(ApiError::Conflict(
+            "a dreaming pass is running: try again when it is done".into(),
+        )),
+        Some("missing") => Err(ApiError::NotFound),
+        Some("unwritten") => Err(ApiError::Internal(
+            "the agent could not write the file; see its log".into(),
+        )),
+        _ => Err(ApiError::Internal("unexpected reply from agent".into())),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used, clippy::unwrap_used)]

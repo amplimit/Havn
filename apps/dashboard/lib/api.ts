@@ -228,6 +228,20 @@ export interface DreamingChange {
   why: string;
 }
 
+/** An edit of the agent's instructions a dreaming pass proposes (issue
+ * #336): `old`, once in `file` (empty: added at its end), becomes `new`
+ * when the owner approves it. */
+export interface DreamingProposal {
+  id: string;
+  file: string;
+  old: string;
+  new: string;
+  why: string;
+  /** The owner's words it rests on. */
+  said: string;
+  made_at: string;
+}
+
 /** A dreaming pass's status (issue #336). */
 export interface DreamingStatus {
   running: boolean;
@@ -238,6 +252,8 @@ export interface DreamingStatus {
   last_changes?: DreamingChange[];
   /** What it changed in topic pages (issue #337): undone from a page's earlier version. */
   last_page_changes?: { slug: string; was: string; now: string; why: string }[];
+  /** Edits of the agent's instructions waiting for the owner. */
+  proposals?: DreamingProposal[];
   started?: boolean;
 }
 
@@ -1371,6 +1387,13 @@ export const api = {
     /** Start a dreaming pass now, unless one runs (`started` says). */
     dream: (agentId: string) =>
       request<DreamingStatus>(`/agents/${agentId}/dreaming`, { method: "POST" }),
+    /** Apply or decline a proposal of a dreaming pass. 409 when the file
+     * changed since or a pass runs. */
+    decideProposal: (agentId: string, id: string, approve: boolean) =>
+      request<{ outcome: string }>(
+        `/agents/${agentId}/dreaming/proposals/${encodeURIComponent(id)}`,
+        { method: "POST", body: JSON.stringify({ approve }) },
+      ),
     /** Undo a change a chat showed: take entry `after` out and bring
      * entry `before` back. 409 when the memory changed since. */
     undo: (agentId: string, key: string, before?: string, after?: string) =>
