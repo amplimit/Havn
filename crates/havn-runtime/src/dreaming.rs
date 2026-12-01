@@ -62,6 +62,9 @@ const PAGE_TURN_CHARS: usize = 8_000;
 pub const PAGES_PASS_CHARS: usize = 80_000;
 /// Pages offered as the one a broken link meant, at most.
 const LINK_CHOICES: usize = 200;
+/// Characters an edit of a page replaces, and writes, at most: a
+/// correction, not a page written anew.
+const MAX_EDIT_CHARS: usize = 2_000;
 /// Facts a pass checks, at most.
 pub const MAX_FACTS: usize = 60;
 /// Facts in one request to the model.
@@ -496,7 +499,14 @@ pub async fn pass(dreamer: &Dreamer) -> anyhow::Result<Report> {
         checked.insert(case.entry.id.clone(), report.ran_at);
     }
     let mut state = State { checked, ..state };
-    let looked = check_pages(dreamer, &before.pages_checked, &mut report).await;
+    save(workspace, &file, &report, &mut state).await;
+    let looked = check_pages(
+        dreamer,
+        &before.pages_checked,
+        &mut report,
+        (workspace, &file, &mut state),
+    )
+    .await;
     save(workspace, &file, &report, &mut state).await;
     let slugs: HashSet<String> = match pages::list(pool, pages::MAX_PAGES).await {
         Ok(heads) => heads.into_iter().map(|h| h.slug).collect(),
@@ -891,13 +901,16 @@ fn fact_index(label: &str, len: usize) -> Option<usize> {
 }
 
 /// Check the pages checked longest ago (never first) against the chats,
-/// within [`PAGES_PER_PASS`] and [`PAGES_PASS_CHARS`]: the slugs looked
-/// at.
+/// within [`PAGES_PER_PASS`] and [`PAGES_PASS_CHARS`], the report saved
+/// to `saved` after each: the slugs looked at, but for one written while
+/// it was checked.
 async fn check_pages(
     dreamer: &Dreamer,
     checked: &BTreeMap<String, DateTime<Utc>>,
     report: &mut Report,
+    saved: (&Path, &str, &mut State),
 ) -> Vec<String> {
+    let (workspace, file, state) = saved;
     let pool = &dreamer.pool;
     let heads = match pages::list(pool, pages::MAX_PAGES).await {
         Ok(heads) => heads,
@@ -982,7 +995,10 @@ async fn check_pages(
             }
         };
         let edited = page_edited(&page, &turns, &check, &missing, &slugs);
-        apply_page(pool, &page, edited, report).await;
+        if !apply_page(pool, &page, edited, report).await {
+            looked.pop();
+        }
+        save(workspace, file, report, state).await;
     }
     looked
 }
@@ -1088,6 +1104,11 @@ pub fn page_edited(
         changes: Vec::new(),
         cited: Vec::new(),
     };
+    // Each edit is of the page as read: its `old` once there and apart
+    // from the others', so none edits what another wrote. The summary's
+    // size in characters, the body's in bytes, as the store counts them.
+    let mut taken: [Vec<(usize, usize, &str)>; 2] = [Vec::new(), Vec::new()];
+    let mut sizes = [page.summary.chars().count(), page.body.len()];
     for edit in &check.edits {
         let cited = edit
             .evidence
@@ -1100,28 +1121,59 @@ pub fn page_edited(
         let Some(turn) = cited else {
             continue;
         };
-        let target = if edit.part.as_deref() == Some("summary") {
-            &mut edited.summary
-        } else {
-            &mut edited.body
+        let (at, original) = match edit.part.as_deref() {
+            None | Some("body") => (1, &page.body),
+            Some("summary") => (0, &page.summary),
+            Some(_) => continue,
         };
-        if edit.old.is_empty()
-            || edit.new == edit.old
-            || target.matches(edit.old.as_str()).count() != 1
-            || crate::secrets::redact(&edit.new) != edit.new
+        let (old, new) = (edit.old.as_str(), edit.new.as_str());
+        if old.is_empty()
+            || new == old
+            || old.chars().count() > MAX_EDIT_CHARS
+            || new.chars().count() > MAX_EDIT_CHARS
+            || original.matches(old).count() != 1
+            || crate::secrets::redact(new) != new
         {
             continue;
         }
-        *target = target.replacen(edit.old.as_str(), &edit.new, 1);
+        let Some(start) = original.find(old) else {
+            continue;
+        };
+        let end = start + old.len();
+        if taken[at].iter().any(|(s, e, _)| start < *e && *s < end) {
+            continue;
+        }
+        let size = if at == 0 {
+            sizes[0] - old.chars().count() + new.chars().count()
+        } else {
+            sizes[1] - old.len() + new.len()
+        };
+        let limit = if at == 0 {
+            pages::MAX_SUMMARY_CHARS
+        } else {
+            pages::MAX_BODY_BYTES
+        };
+        if size == 0 || size > limit {
+            continue;
+        }
+        sizes[at] = size;
+        taken[at].push((start, end, new));
         if !edited.cited.contains(&turn.id) {
             edited.cited.push(turn.id.clone());
         }
         edited.changes.push(PageChange {
             slug: page.slug.clone(),
-            was: report_text(&edit.old),
-            now: report_text(&edit.new),
+            was: report_text(old),
+            now: report_text(new),
             why: report_text(edit.why.as_deref().unwrap_or_default()),
         });
+    }
+    for (at, text) in [(0, &mut edited.summary), (1, &mut edited.body)] {
+        let mut ranges = std::mem::take(&mut taken[at]);
+        ranges.sort_by_key(|a| std::cmp::Reverse(a.0));
+        for (start, end, new) in ranges {
+            text.replace_range(start..end, new);
+        }
     }
     let mut fixed = HashSet::new();
     for fix in &check.links {
@@ -1137,7 +1189,11 @@ pub fn page_edited(
         if !edited.body.contains(&was) {
             continue;
         }
-        edited.body = edited.body.replace(&was, &now);
+        let body = edited.body.replace(&was, &now);
+        if body.len() > pages::MAX_BODY_BYTES {
+            continue;
+        }
+        edited.body = body;
         edited.changes.push(PageChange {
             slug: page.slug.clone(),
             was,
@@ -1150,10 +1206,16 @@ pub fn page_edited(
 
 /// Write `edited` over `page` as it was read, citing the owner's turns;
 /// a page the owner wrote is not changed, what the chats say against it
-/// reported. One changed since it was read is passed over.
-pub async fn apply_page(pool: &SqlitePool, page: &Page, edited: Edited, report: &mut Report) {
+/// reported. One changed since it was read is passed over: false, to be
+/// checked again.
+pub async fn apply_page(
+    pool: &SqlitePool,
+    page: &Page,
+    edited: Edited,
+    report: &mut Report,
+) -> bool {
     if edited.changes.is_empty() {
-        return;
+        return true;
     }
     if page.set_by_owner {
         for change in edited.changes {
@@ -1164,7 +1226,7 @@ pub async fn apply_page(pool: &SqlitePool, page: &Page, edited: Edited, report: 
                 why: change.why,
             });
         }
-        return;
+        return true;
     }
     let version = page.version();
     let written = pages::write(
@@ -1188,15 +1250,26 @@ pub async fn apply_page(pool: &SqlitePool, page: &Page, edited: Edited, report: 
                 }
             }
             report.page_changes.extend(edited.changes);
+            true
         }
-        Ok(_) => {}
-        Err(e) => report
-            .errors
-            .push(format!("correcting page {}: {e}", page.slug)),
+        Ok(pages::Written::Stale { .. }) => {
+            report.errors.push(format!(
+                "page {} was written while it was checked: left for the next pass",
+                page.slug
+            ));
+            false
+        }
+        Ok(_) => true,
+        Err(e) => {
+            report
+                .errors
+                .push(format!("correcting page {}: {e}", page.slug));
+            true
+        }
     }
 }
 
-const MERGE_SYSTEM: &str = "\\
+const MERGE_SYSTEM: &str = "\
 You tidy what an assistant saved in memory about its owner. Merge only \
 facts that say the same thing, or one of which holds the other; facts \
 about different things stay apart, however alike, and facts that \
@@ -2146,6 +2219,13 @@ mod tests {
                 edit(Some("summary"), "on Postgres 15", "on Postgres 16", "T1"),
                 // No such turn.
                 edit(None, "pinned", "unpinned", "T9"),
+                // What an earlier edit wrote, and over an earlier edit.
+                edit(None, "was 15 until", "was 14 until", "T1"),
+                edit(None, "15. Backups", "16. Backups", "T1"),
+                // A part there is none of.
+                edit(Some("title"), "Backups to", "Copies to", "T1"),
+                // A page written anew, not corrected.
+                edit(None, "pinned", &"x".repeat(MAX_EDIT_CHARS + 1), "T1"),
             ],
             links: vec![
                 LinkFix {
@@ -2270,13 +2350,15 @@ mod tests {
 
         let page = write_page(&pool, "Runs Postgres 15.", false).await;
         let mut report = Report::default();
-        apply_page(
-            &pool,
-            &page,
-            page_edited(&page, &turns, &check, &[], &none),
-            &mut report,
-        )
-        .await;
+        assert!(
+            apply_page(
+                &pool,
+                &page,
+                page_edited(&page, &turns, &check, &[], &none),
+                &mut report,
+            )
+            .await
+        );
         let now = pages::get(&pool, "kestrel-hosting")
             .await
             .expect("get")
@@ -2300,13 +2382,16 @@ mod tests {
         let stale = write_page(&pool, "Runs Postgres 15.", false).await;
         write_page(&pool, "Runs Postgres 15 on Kestrel.", false).await;
         let mut report = Report::default();
-        apply_page(
-            &pool,
-            &stale,
-            page_edited(&stale, &turns, &check, &[], &none),
-            &mut report,
-        )
-        .await;
+        assert!(
+            !apply_page(
+                &pool,
+                &stale,
+                page_edited(&stale, &turns, &check, &[], &none),
+                &mut report,
+            )
+            .await
+        );
+        assert_eq!(report.errors.len(), 1);
         let now = pages::get(&pool, "kestrel-hosting")
             .await
             .expect("get")
@@ -2317,13 +2402,15 @@ mod tests {
         // The owner's page: reported, not changed.
         let owned = write_page(&pool, "Runs Postgres 15.", true).await;
         let mut report = Report::default();
-        apply_page(
-            &pool,
-            &owned,
-            page_edited(&owned, &turns, &check, &[], &none),
-            &mut report,
-        )
-        .await;
+        assert!(
+            apply_page(
+                &pool,
+                &owned,
+                page_edited(&owned, &turns, &check, &[], &none),
+                &mut report,
+            )
+            .await
+        );
         let now = pages::get(&pool, "kestrel-hosting")
             .await
             .expect("get")
