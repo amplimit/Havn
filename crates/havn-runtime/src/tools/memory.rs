@@ -15,6 +15,7 @@ use std::fmt::Write as _;
 use async_trait::async_trait;
 use havn_db::agent::conversations::{self, ChatTurn};
 use havn_db::agent::memory::{self, Kind, NewEntry, Source, Visibility, VisibilityRule};
+use havn_db::agent::pages;
 use serde_json::{Value, json};
 
 use super::{Tool, ToolCtx, ToolResult};
@@ -458,13 +459,30 @@ impl Tool for MemorySearchTool {
             Ok(hits) => hits,
             Err(e) => return ToolResult::Error(format!("memory search failed: {e}")),
         };
-        if memory_hits.is_empty() {
+        // Topic pages too (issue #337), unless only some kinds of facts
+        // are asked for.
+        let page_hits = if kinds.is_empty() {
+            match pages::search(&ctx.agent_db, raw_query, PAGE_SEARCH_LIMIT).await {
+                Ok(hits) => hits,
+                Err(e) => return ToolResult::Error(format!("memory search failed: {e}")),
+            }
+        } else {
+            Vec::new()
+        };
+        if memory_hits.is_empty() && page_hits.is_empty() {
             return ToolResult::Ok("(no matches)".into());
         }
 
         // In someone else's conversation, the owner sees this before the
         // model does (issue #255).
         let mut out = String::new();
+        if !page_hits.is_empty() {
+            out.push_str("# Topic pages (read one with page_read)\n\n");
+            for page in &page_hits {
+                writeln!(out, "- [[{}]] {}: {}", page.slug, page.title, page.summary).ok();
+            }
+            out.push('\n');
+        }
         if !memory_hits.is_empty() {
             out.push_str("# Memory entries\n\n");
             for entry in memory_hits {
@@ -480,6 +498,218 @@ impl Tool for MemorySearchTool {
             out.push('\n');
         }
         ToolResult::Ok(out)
+    }
+}
+
+/// Topic pages `memory_search` gives, at most.
+const PAGE_SEARCH_LIMIT: u32 = 5;
+
+const PAGE_DESCRIPTION: &str = "Topic pages hold what needs more room than a fact: \
+     a project's state, how a setup works, what was decided and why. One page a topic, \
+     named by a slug (lower-case letters, digits and -), with a title, a one-line summary \
+     (the index shows it) and an optional domain that groups pages in the index.";
+
+pub struct PageWriteTool;
+
+#[async_trait]
+impl Tool for PageWriteTool {
+    fn name(&self) -> &'static str {
+        "page_write"
+    }
+
+    fn description(&self) -> &'static str {
+        "Write a topic page: create it, or replace the whole page under the slug, the \
+         version it replaces kept. Read it first with page_read when it exists, and keep \
+         what still holds. Link other pages with [[slug]]. Quote what matters as your owner \
+         said it (commands, values, names, what was decided), with its date; when a value \
+         changes, keep the old one as history (\"was X until 2026-11-20\"). Pages are \
+         private, for your owner's own chats. Never write passwords, keys or other secrets."
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "slug": { "type": "string", "description": "The page's name, such as kestrel-hosting." },
+                "title": { "type": "string", "description": "One line." },
+                "summary": { "type": "string", "description": "One sentence on what the page covers, for the index." },
+                "domain": { "type": "string", "description": "Optional: a group for the index, such as projects or infrastructure." },
+                "body": { "type": "string", "description": "The whole page, Markdown." }
+            },
+            "required": ["slug", "title", "summary", "body"]
+        })
+    }
+
+    async fn execute(&self, ctx: &ToolCtx, input: Value) -> ToolResult {
+        if !may_change_memory() {
+            return ToolResult::Error(crate::lang().of(NOT_THE_OWNER).into());
+        }
+        let text = |name: &str| input.get(name).and_then(Value::as_str).unwrap_or_default();
+        let page = pages::NewPage {
+            slug: text("slug").trim(),
+            title: text("title").trim(),
+            summary: text("summary").trim(),
+            domain: text("domain").trim(),
+            body: text("body"),
+        };
+        if let Err(why) = pages::check(&page) {
+            return ToolResult::Error(format!("{why}. {PAGE_DESCRIPTION}"));
+        }
+        let id = match pages::write(&ctx.agent_db, page, false).await {
+            Ok(id) => id,
+            Err(e) => return ToolResult::Error(format!("page_write failed: {e}")),
+        };
+        if let Ok(turn) = SOURCE_TURN.try_with(Clone::clone)
+            && let Err(e) = pages::note_source(&ctx.agent_db, &id, &turn).await
+        {
+            tracing::warn!(slug = page.slug, error = %e, "could not note where a page was written");
+        }
+        let links = pages::links(page.body);
+        let missing = pages::missing(&ctx.agent_db, &links)
+            .await
+            .unwrap_or_default();
+        let mut out = format!(
+            "Saved [[{}]] ({} characters).",
+            page.slug,
+            page.body.chars().count()
+        );
+        if !missing.is_empty() {
+            let names: Vec<String> = missing.iter().map(|s| format!("[[{s}]]")).collect();
+            write!(
+                out,
+                " It links to pages there are none of yet: {}.",
+                names.join(", ")
+            )
+            .ok();
+        }
+        ToolResult::Ok(out)
+    }
+}
+
+pub struct PageReadTool;
+
+#[async_trait]
+impl Tool for PageReadTool {
+    fn name(&self) -> &'static str {
+        "page_read"
+    }
+
+    fn description(&self) -> &'static str {
+        "Read a topic page by its slug: its text, the pages it links to and those that \
+         link to it. The index of pages is in your prompt in your owner's chats; \
+         memory_search finds pages too."
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "slug": { "type": "string", "description": "The page's slug, as in [[slug]]." }
+            },
+            "required": ["slug"]
+        })
+    }
+
+    async fn execute(&self, ctx: &ToolCtx, input: Value) -> ToolResult {
+        let slug = input
+            .get("slug")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim()
+            .trim_start_matches("[[")
+            .trim_end_matches("]]");
+        let page = match pages::get(&ctx.agent_db, slug).await {
+            Ok(Some(page)) => page,
+            Ok(None) => {
+                return ToolResult::Error(format!(
+                    "there is no page [[{slug}]]; memory_search finds pages by their words"
+                ));
+            }
+            Err(e) => return ToolResult::Error(format!("page_read failed: {e}")),
+        };
+        let links = pages::links(&page.body);
+        let missing = pages::missing(&ctx.agent_db, &links)
+            .await
+            .unwrap_or_default();
+        let from = pages::linked_from(&ctx.agent_db, &page.slug)
+            .await
+            .unwrap_or_default();
+        let mut out = format!(
+            "# {} [[{}]]\n\n{}\n\nDomain: {}. Last written {}{}.\n\n{}\n",
+            page.title,
+            page.slug,
+            page.summary,
+            if page.domain.is_empty() {
+                "none"
+            } else {
+                &page.domain
+            },
+            page.updated_at.format("%Y-%m-%d"),
+            if page.set_by_owner {
+                ", by your owner on the dashboard"
+            } else {
+                ""
+            },
+            page.body,
+        );
+        if !links.is_empty() {
+            let shown: Vec<String> = links
+                .iter()
+                .map(|s| {
+                    if missing.contains(s) {
+                        format!("[[{s}]] (no page yet)")
+                    } else {
+                        format!("[[{s}]]")
+                    }
+                })
+                .collect();
+            write!(out, "\nLinks to: {}.", shown.join(", ")).ok();
+        }
+        if !from.is_empty() {
+            let shown: Vec<String> = from.iter().map(|s| format!("[[{s}]]")).collect();
+            write!(out, "\nLinked from: {}.", shown.join(", ")).ok();
+        }
+        ToolResult::Ok(out)
+    }
+}
+
+pub struct PageForgetTool;
+
+#[async_trait]
+impl Tool for PageForgetTool {
+    fn name(&self) -> &'static str {
+        "page_forget"
+    }
+
+    fn description(&self) -> &'static str {
+        "Forget a topic page that is wrong or no longer of use, by its slug; its last \
+         version is kept in its history. To change a page, write it with page_write instead."
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "slug": { "type": "string", "description": "The page's slug." }
+            },
+            "required": ["slug"]
+        })
+    }
+
+    async fn execute(&self, ctx: &ToolCtx, input: Value) -> ToolResult {
+        if !may_change_memory() {
+            return ToolResult::Error(crate::lang().of(NOT_THE_OWNER).into());
+        }
+        let slug = input
+            .get("slug")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim();
+        match pages::forget(&ctx.agent_db, slug).await {
+            Ok(true) => ToolResult::Ok(format!("Forgot [[{slug}]].")),
+            Ok(false) => ToolResult::Error(format!("there is no page [[{slug}]]")),
+            Err(e) => ToolResult::Error(format!("page_forget failed: {e}")),
+        }
     }
 }
 
@@ -823,6 +1053,99 @@ mod tests {
         assert!(body.contains("[identity]"), "kind tag missing: {body}");
                 })
             .await;
+    }
+
+    #[tokio::test]
+    async fn topic_pages_are_written_read_found_and_forgotten() {
+        let ctx = ctx().await;
+        let kestrel = json!({
+            "slug": "kestrel",
+            "title": "Kestrel",
+            "summary": "Tidewater's shipment API.",
+            "domain": "projects",
+            "body": "A Go API. Hosting: [[kestrel-hosting]]. Database: [[neon]]."
+        });
+        // Someone else's conversation: no write.
+        let refused = super::super::gateway::FROM_OWNER
+            .scope(false, PageWriteTool.execute(&ctx, kestrel.clone()))
+            .await;
+        assert!(refused.is_error(), "{}", refused.text());
+        let owner = |tool: &'static dyn Tool, input: Value| {
+            let ctx = ctx.clone();
+            async move {
+                super::super::gateway::FROM_OWNER
+                    .scope(true, async move { tool.execute(&ctx, input).await })
+                    .await
+            }
+        };
+        let saved = owner(&PageWriteTool, kestrel).await;
+        assert!(!saved.is_error(), "{}", saved.text());
+        assert!(
+            saved.text().contains("[[kestrel-hosting]], [[neon]]"),
+            "{}",
+            saved.text()
+        );
+        let bad = owner(
+            &PageWriteTool,
+            json!({"slug": "Kestrel Hosting", "title": "t", "summary": "s", "body": "b"}),
+        )
+        .await;
+        assert!(
+            bad.is_error() && bad.text().contains("slug"),
+            "{}",
+            bad.text()
+        );
+        let hosting = owner(
+            &PageWriteTool,
+            json!({
+                "slug": "kestrel-hosting",
+                "title": "Kestrel hosting",
+                "summary": "Where Kestrel runs.",
+                "body": "Fly.io, Amsterdam. Was Hetzner until 2026-11-20. Part of [[kestrel]]."
+            }),
+        )
+        .await;
+        assert!(!hosting.is_error(), "{}", hosting.text());
+
+        let read = PageReadTool
+            .execute(&ctx, json!({"slug": "[[kestrel]]"}))
+            .await;
+        let text = read.text();
+        assert!(text.contains("A Go API"), "{text}");
+        assert!(text.contains("[[neon]] (no page yet)"), "{text}");
+        assert!(text.contains("Linked from: [[kestrel-hosting]]"), "{text}");
+        assert!(
+            PageReadTool
+                .execute(&ctx, json!({"slug": "nowhere"}))
+                .await
+                .is_error()
+        );
+
+        let found = MemorySearchTool
+            .execute(&ctx, json!({"query": "where does Kestrel run, Hetzner?"}))
+            .await;
+        assert!(
+            found.text().contains("[[kestrel-hosting]]"),
+            "{}",
+            found.text()
+        );
+        let facts_only = MemorySearchTool
+            .execute(&ctx, json!({"query": "Hetzner", "kinds": ["project"]}))
+            .await;
+        assert!(
+            !facts_only.text().contains("[[kestrel-hosting]]"),
+            "{}",
+            facts_only.text()
+        );
+
+        let forgot = owner(&PageForgetTool, json!({"slug": "kestrel-hosting"})).await;
+        assert!(!forgot.is_error(), "{}", forgot.text());
+        assert!(
+            PageReadTool
+                .execute(&ctx, json!({"slug": "kestrel-hosting"}))
+                .await
+                .is_error()
+        );
     }
 
     #[tokio::test]

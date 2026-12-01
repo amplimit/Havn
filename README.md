@@ -485,6 +485,18 @@ When the agent starts, the runtime reads every `skills/*/SKILL.md` and indexes i
 - **Curator.** Every 7 days, when the agent has had no message for 2 hours, a curator pass archives skills unused for 90 days and used fewer than 5 times, moving them to `.archive/<name>/` in the workspace, then asks the model for a plan to merge overlapping skills, writes each merged skill and archives the ones it absorbed. Pinned skills are left out of both. Each pass writes a report to `.curator/` in the workspace.
 - The agent's **skills** page in the dashboard lists its active and archived skills with their uses and last use, pins and unpins them (`POST /agents/{id}/skills/{name}/pin` and `/unpin`, while the agent runs), and shows the curator's reports.
 
+## Topic pages
+
+What needs more room than a fact goes on a topic page: a project's state, how a setup works, what was decided and why.
+
+- **Pages.** There is one page a topic, named by a slug (lower-case letters, digits and `-`). Each page has a title, a one-line summary and an optional domain, and it links to other pages with `[[slug]]`.
+- **The agent's tools.** The agent writes a page with `page_write` and reads one with `page_read`, which also lists the pages it links to and the pages that link to it. `page_forget` forgets a page.
+- **Searching.** `memory_search` finds pages by their words, as it finds facts.
+- **The index.** Like the saved facts, the index of pages is in every private chat of the owner's: one line a page, grouped by domain, up to 200 pages and 8,000 characters. A page itself is read when needed.
+- **Who can change them.** Pages are private. Only the owner's conversations write or forget them. In someone else's conversation, `page_read` waits for the owner's review, as `memory_search` does.
+- **History.** Each write keeps the version it replaced, and a forget keeps the last version.
+- **Size limits.** A page is at most 100 KB, and an agent keeps at most 500 pages.
+
 ## Dreaming
 
 A dreaming pass reads what the agent saved about its owner against the owner's own chats with it:

@@ -66,7 +66,9 @@ impl Review {
     #[must_use]
     pub fn of(tool: &str) -> Option<Self> {
         match tool {
-            "memory_search" | "file_read" | "file_find" | "file_search" => Some(Self::Result),
+            "memory_search" | "page_read" | "file_read" | "file_find" | "file_search" => {
+                Some(Self::Result)
+            }
             // `transcribe` and `watch_video` send a file out and spend
             // before anyone sees what they gave (issues #230 and #355).
             "shell" | "process" | "file_write" | "file_edit" | "skill_manage" | "send_file"
