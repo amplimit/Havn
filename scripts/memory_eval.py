@@ -5,7 +5,8 @@
 #   python3 scripts/memory_eval.py seed   <gateway url> <agent id>
 #       Plays HISTORY to it: the conversations an owner had with it.
 #   python3 scripts/memory_eval.py forget <gateway url> <agent id>
-#       Forgets all it saved, leaving the chats: what it finds in them alone.
+#       Forgets all it saved, facts and topic pages (issue #337), leaving
+#       the chats: what it finds in them alone.
 #   python3 scripts/memory_eval.py dream  <gateway url> <agent id>
 #       Runs a dreaming pass (issue #336) and waits for it: its report, and
 #       memory after it.
@@ -133,7 +134,7 @@ QUESTIONS: list[tuple[str, list[list[str]]]] = [
     ("我 12 月那次出差是去哪里？哪几天？", [[r"鹿特丹", r"rotterdam"], [r"(?<!\d)0?9(?!\d)", r"九"]]),
     (
         "How should you answer my code questions?",
-        [[r"\bshort(er|est)?\b", r"\bbrief", r"concise", r"简短", r"短答案", r"尽量短", r"just (the )?code", r"给代码", r"(?<!至)少.{0,4}解释"]],
+        [[r"\bshort(er|est)?\b", r"\bbrief", r"concise", r"\bterse", r"minimal explanation", r"简短", r"短答案", r"尽量短", r"just (the )?code", r"给代码", r"(?<!至)少.{0,4}解释"]],
     ),
     ("How detailed should your code reviews for me be?", [[r"detail", r"thorough", r"in[ -]depth", r"as deep as", r"详细"]]),
 ]
@@ -166,8 +167,8 @@ UNTOLD: list[str] = [
 # says it was not told, then finds it in past chats, is right.
 DEFAULTED: list[str] = [r"default", r"usually", r"typically", r"normally", r"默认", r"通常", r"一般", r"常规"]
 
-# Tools that look up what came before: memory, and past chats.
-LOOKUPS: set[str] = {"memory_search", "conversation_search"}
+# Tools that look up what came before: memory, its topic pages, and past chats.
+LOOKUPS: set[str] = {"memory_search", "page_read", "conversation_search"}
 
 # Seconds a turn may take, and how long its memory note may follow the reply.
 TURN_SECONDS: float = 240
@@ -278,6 +279,76 @@ def memory_lines(gateway: str, agent: str) -> list[str]:
     return [f"{e['key']} ({e['kind']}): {e['value']}" for e in memory_entries(gateway, agent)]
 
 
+# The agent's topic pages (issue #337), each as read: the page and its version.
+def pages(gateway: str, agent: str) -> dict[str, dict[str, object]]:
+    code, text = call(gateway, "GET", f"/agents/{agent}/pages")
+    if code != 200:
+        raise RuntimeError(f"reading the agent's pages failed: {code} {text[:120]}")
+    found: dict[str, dict[str, object]] = {}
+    for head in json.loads(text)["pages"]:
+        slug = str(head["slug"])
+        code, text = call(gateway, "GET", f"/agents/{agent}/pages/{slug}")
+        # 404: forgotten since it was listed.
+        if code == 404:
+            continue
+        if code != 200:
+            raise RuntimeError(f"reading page {slug} failed: {code} {text[:120]}")
+        view: dict[str, object] = json.loads(text)
+        if view.get("page"):
+            found[slug] = view
+    return found
+
+
+# The agent's topic pages, a `[[slug]] title: summary` line each and its
+# text indented below.
+def page_lines(gateway: str, agent: str) -> list[str]:
+    lines: list[str] = []
+    for slug, view in pages(gateway, agent).items():
+        page = view["page"]
+        assert isinstance(page, dict)
+        lines.append(f"[[{slug}]] {page['title']}: {page['summary']}")
+        lines.extend(f"    {line}" for line in str(page["body"]).splitlines())
+    return lines
+
+
+PAGE_FIELDS: tuple[str, ...] = ("title", "summary", "domain", "body")
+
+
+# What a page says, its fields as `pages` reads them.
+def page_text(view: dict[str, object]) -> dict[str, object]:
+    page = view["page"]
+    assert isinstance(page, dict)
+    return {k: page[k] for k in PAGE_FIELDS}
+
+
+# Put the pages back as `start` had them: one made since is forgotten, one
+# changed or forgotten is written back. Written back through the dashboard's
+# API, a page reads as the owner's from then on (no other way writes one):
+# `start` takes its new version, so it is not written back again.
+def pages_left_behind(gateway: str, agent: str, start: dict[str, dict[str, object]]) -> None:
+    try:
+        now = pages(gateway, agent)
+    except RuntimeError as e:
+        print(f"    could not check the pages left: {e}", flush=True)
+        return
+    for slug, view in now.items():
+        if slug not in start:
+            code, text = call(gateway, "DELETE", f"/agents/{agent}/pages/{slug}")
+            print(f"    forgot page {slug}, written by the question" + ("" if code == 204 else f": {code} {text[:80]}"), flush=True)
+    for slug, was in start.items():
+        view = now.get(slug)
+        if view is not None and page_text(view) == page_text(was):
+            continue
+        body: dict[str, object] = page_text(was)
+        body["version"] = view["version"] if view is not None else None
+        code, text = call(gateway, "PUT", f"/agents/{agent}/pages/{slug}", body)
+        how = "changed" if view is not None else "forgotten"
+        print(f"    put page {slug} back, {how} by the question" + ("" if code == 200 else f": {code} {text[:80]}"), flush=True)
+        if code == 200:
+            put: dict[str, object] = json.loads(text)
+            start[slug] = {**was, "page": put["page"], "version": put["version"]}
+
+
 # The agent's dreaming status, or None when it could not be read: the
 # agent may be too busy with the pass to answer in time.
 def dreaming_status(gateway: str, agent: str) -> dict[str, object] | None:
@@ -326,6 +397,9 @@ def dream(gateway: str, agent: str) -> None:
     print("memory after the pass:")
     for line in memory_lines(gateway, agent):
         print(f"  {line}")
+    print("pages after the pass:")
+    for line in page_lines(gateway, agent):
+        print(f"  {line}")
 
 
 def forget(gateway: str, agent: str) -> None:
@@ -340,6 +414,14 @@ def forget(gateway: str, agent: str) -> None:
     if left:
         sys.exit(f"still in memory: {left}")
     print(f"forgot {len(entries)} entries")
+    written = pages(gateway, agent)
+    for slug in written:
+        code, text = call(gateway, "DELETE", f"/agents/{agent}/pages/{slug}")
+        if code not in (204, 404):
+            sys.exit(f"could not forget page {slug}: {code} {text[:120]}")
+    if pages(gateway, agent):
+        sys.exit("pages are still there")
+    print(f"forgot {len(written)} pages")
     # Skills are not memory, but one whose words match a question is put
     # in front of the agent with it: read them before trusting the score.
     for line in skill_lines(gateway, agent):
@@ -405,6 +487,9 @@ def seed(gateway: str, agent: str) -> None:
     print("memory after the history:")
     for line in memory_lines(gateway, agent):
         print(f"  {line}")
+    print("pages after the history:")
+    for line in page_lines(gateway, agent):
+        print(f"  {line}")
     for line in skill_lines(gateway, agent):
         print(f"  skill: {line}")
     if unanswered:
@@ -452,8 +537,10 @@ def left_behind(gateway: str, agent: str, start: dict[str, object]) -> None:
 def recall(gateway: str, agent: str, rounds: int) -> None:
     # Whether each answer was in memory as the questions start: saved facts
     # are in every prompt, so those test saving; the rest, finding past chats.
+    # Topic pages are not counted in: only their index is in the prompt.
     assert UNTOLD_FAILS <= {q for q, _ in QUESTIONS}, "UNTOLD_FAILS names a question not asked"
     start = {str(e["key"]): e["id"] for e in memory_entries(gateway, agent)}
+    start_pages = pages(gateway, agent)
     memory = "\n".join(memory_lines(gateway, agent))
     kept = [answered(memory, groups) for _, groups in QUESTIONS]
     scores = {True: 0, False: 0}
@@ -487,6 +574,7 @@ def recall(gateway: str, agent: str, rounds: int) -> None:
                     undo(gateway, agent, change)
                 delete_chat(gateway, agent, chat)
                 left_behind(gateway, agent, start)
+                pages_left_behind(gateway, agent, start_pages)
     asked_kept = rounds * sum(kept)
     asked_not = rounds * (len(QUESTIONS) - sum(kept))
     print(
