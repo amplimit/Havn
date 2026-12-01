@@ -443,7 +443,9 @@ async fn settled(pool: &SqlitePool, entry: &Entry) -> bool {
 
 /// The owner's chat turns about `entry`, oldest first, within `budget`
 /// characters and [`FACT_CHARS`]: those around where it was saved, then
-/// those naming its subject. Groups' chats and webhooks' are not read.
+/// those naming its subject, then those that share two or more words of
+/// its value, or a name written in it (the other subjects it names). Groups' chats and webhooks'
+/// are not read.
 pub async fn evidence(
     pool: &SqlitePool,
     entry: &Entry,
@@ -472,7 +474,8 @@ pub async fn evidence(
     // And the turns that share most of what the value says: a fact may
     // name other subjects than its key's ("unlike Kestrel, on Postgres
     // 16"), whose turns say whether it still holds.
-    let (words, _) = conversations::query_terms(&entry.value, conversations::Terms::Any);
+    // A value of little words alone says nothing to look for.
+    let (words, how) = conversations::query_terms(&entry.value, conversations::Terms::Any);
     let mut value_query: Vec<String> = Vec::new();
     for word in words {
         if !value_query.iter().any(|w| w.eq_ignore_ascii_case(&word)) {
@@ -482,18 +485,42 @@ pub async fn evidence(
             break;
         }
     }
-    if !value_query.is_empty() {
-        found.extend(
-            conversations::search_chats(
-                pool,
-                "",
-                true,
-                &value_query.join(" "),
-                conversations::Terms::Any,
-                SEARCH_LIMIT,
-            )
-            .await?,
-        );
+    if how == conversations::Terms::Any && !value_query.is_empty() {
+        // A turn sharing one common word ("uses") is not about the fact:
+        // it must have two of its words, or one name, written capitalised
+        // inside the value ("unlike Kestrel").
+        let first = entry.value.split_whitespace().next().unwrap_or_default();
+        let weighed: Vec<(String, usize)> = value_query
+            .iter()
+            .map(|w| {
+                let named = w.chars().next().is_some_and(char::is_uppercase)
+                    && !first.starts_with(w.as_str());
+                (w.to_lowercase(), if named { 2 } else { 1 })
+            })
+            .collect();
+        let needed = weighed
+            .iter()
+            .map(|(_, weight)| weight)
+            .sum::<usize>()
+            .min(2);
+        let hits = conversations::search_chats(
+            pool,
+            "",
+            true,
+            &value_query.join(" "),
+            conversations::Terms::Any,
+            SEARCH_LIMIT,
+        )
+        .await?;
+        found.extend(hits.into_iter().filter(|turn| {
+            let text = turn.content.to_lowercase();
+            weighed
+                .iter()
+                .filter(|(w, _)| text.contains(w.as_str()))
+                .map(|(_, weight)| weight)
+                .sum::<usize>()
+                >= needed
+        }));
     }
     let mut seen = HashSet::new();
     let mut kept = Vec::new();
@@ -1256,6 +1283,22 @@ mod tests {
             !texts.contains(&"Unrelated: the weather is nice"),
             "{texts:?}"
         );
+
+        // A fact sharing one common word with a turn is not read with it.
+        said(&pool, &other, Role::User, "Which mode uses less battery?").await;
+        let lonely = fact(
+            &pool,
+            "preference.theme",
+            "Prefers dark mode in every editor",
+            Kind::Preference,
+            Source::UserTold,
+            None,
+        )
+        .await;
+        let none = evidence(&pool, &lonely, PASS_CHARS)
+            .await
+            .expect("evidence");
+        assert!(none.is_empty(), "{none:?}");
     }
 
     #[tokio::test]
