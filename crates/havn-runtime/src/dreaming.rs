@@ -1229,7 +1229,7 @@ pub async fn apply_page(
         return true;
     }
     let version = page.version();
-    let written = pages::write(
+    let written = pages::correct(
         pool,
         pages::NewPage {
             slug: &page.slug,
@@ -1238,7 +1238,6 @@ pub async fn apply_page(
             domain: &page.domain,
             body: &edited.body,
         },
-        false,
         pages::Over::Read(Some(&version)),
     )
     .await;
