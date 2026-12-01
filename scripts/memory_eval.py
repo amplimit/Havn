@@ -168,8 +168,9 @@ LOOKUPS: set[str] = {"memory_search", "conversation_search"}
 # Seconds a turn may take, and how long its memory note may follow the reply.
 TURN_SECONDS: float = 240
 NOTE_SECONDS: float = 4
-# Seconds a dreaming pass may take.
+# Seconds a dreaming pass may take, and reads of it that may fail in a row.
 DREAM_SECONDS: float = 1800
+DREAM_READ_FAILURES: int = 6
 
 
 def call(gateway: str, method: str, path: str, body: object | None = None) -> tuple[int, str]:
@@ -273,7 +274,25 @@ def memory_lines(gateway: str, agent: str) -> list[str]:
     return [f"{e['key']} ({e['kind']}): {e['value']}" for e in memory_entries(gateway, agent)]
 
 
+# The agent's dreaming status, or None when it could not be read: the
+# agent may be too busy with the pass to answer in time.
+def dreaming_status(gateway: str, agent: str) -> dict[str, object] | None:
+    try:
+        code, text = call(gateway, "GET", f"/agents/{agent}/dreaming")
+    except (urllib.error.URLError, TimeoutError) as e:
+        print(f"    reading the pass failed: {e}", flush=True)
+        return None
+    if code != 200:
+        print(f"    reading the pass failed: {code} {text[:120]}", flush=True)
+        return None
+    status: dict[str, object] = json.loads(text)
+    return status
+
+
 def dream(gateway: str, agent: str) -> None:
+    before = dreaming_status(gateway, agent)
+    if before is None:
+        sys.exit("could not read the agent's dreaming status")
     code, text = call(gateway, "POST", f"/agents/{agent}/dreaming")
     if code != 200:
         sys.exit(f"could not start a dreaming pass: {code} {text[:120]}")
@@ -282,15 +301,24 @@ def dream(gateway: str, agent: str) -> None:
         sys.exit("a dreaming pass is already running")
     deadline = time.monotonic() + DREAM_SECONDS
     status: dict[str, object] = started
+    failures = 0
     while status.get("running") and time.monotonic() < deadline:
         time.sleep(5)
-        code, text = call(gateway, "GET", f"/agents/{agent}/dreaming")
-        if code != 200:
-            raise RuntimeError(f"reading the dreaming pass failed: {code} {text[:120]}")
-        status = json.loads(text)
+        read = dreaming_status(gateway, agent)
+        if read is None:
+            failures += 1
+            if failures == DREAM_READ_FAILURES:
+                sys.exit(f"could not read the pass {failures} times running; it may still run")
+            continue
+        failures = 0
+        status = read
     if status.get("running"):
-        sys.exit(f"the dreaming pass ran past {DREAM_SECONDS} seconds")
-    print(status.get("last_report") or "(no report)")
+        sys.exit(f"the pass ran past {DREAM_SECONDS} seconds and still runs: wait for it before using this agent")
+    # A pass that failed before writing its report leaves memory as it was:
+    # scoring that as memory after dreaming would mislead.
+    if status.get("last_ran_at") == before.get("last_ran_at") or not status.get("last_report"):
+        sys.exit("the pass wrote no report: it failed, see the agent's log")
+    print(status["last_report"])
     print("memory after the pass:")
     for line in memory_lines(gateway, agent):
         print(f"  {line}")
