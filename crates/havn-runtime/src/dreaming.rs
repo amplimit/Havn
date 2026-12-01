@@ -340,7 +340,7 @@ pub async fn pass(dreamer: &Dreamer) -> anyhow::Result<Report> {
 
 fn has_kind_twice(entries: &[Entry]) -> bool {
     let mut seen = HashSet::new();
-    entries.iter().any(|e| !seen.insert(e.kind))
+    entries.iter().any(|e| !seen.insert(e.kind.as_str()))
 }
 
 /// Whether `entry` was set by the owner: public, or saved or edited on
