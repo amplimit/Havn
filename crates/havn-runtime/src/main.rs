@@ -3741,41 +3741,56 @@ async fn pages_index(pool: &sqlx::SqlitePool) -> Result<String, havn_db::DbError
         out.push_str(lang().pick("\n(no pages yet)\n", "\n（还没有主题页）\n"));
         return Ok(out);
     }
-    // By domain, then slug; pages with none last.
-    heads.sort_by(|a, b| {
-        (a.domain.is_empty(), &a.domain, &a.slug).cmp(&(b.domain.is_empty(), &b.domain, &b.slug))
-    });
+    // The pages written last that fit, each domain's heading counted when
+    // its first page is taken; then shown by domain (none last), by slug.
     let more_line = lang().pick(
         "- (more pages: memory_search finds them)\n",
         "- （还有更多页：用 memory_search 查找）\n",
     );
     let budget = PAGES_INDEX_CHARS.saturating_sub(more_line.chars().count());
-    let mut used = out.chars().count();
-    let mut domain: Option<&str> = None;
-    for head in &heads {
-        let mut lines = String::new();
-        if domain != Some(head.domain.as_str()) {
-            let name = if head.domain.is_empty() {
-                lang().pick("other", "其他").to_string()
-            } else {
-                one_line(&head.domain)
-            };
-            lines.push_str(&format!("\n### {name}\n"));
-        }
-        lines.push_str(&format!(
+    let other = lang().pick("other", "其他");
+    let heading = |domain: &str| {
+        let name = if domain.is_empty() {
+            other.to_string()
+        } else {
+            one_line(domain)
+        };
+        format!("\n### {name}\n")
+    };
+    let line = |head: &pages::PageHead| {
+        format!(
             "- [[{}]] {}: {}\n",
             head.slug,
             one_line(&head.title),
             one_line(&head.summary)
-        ));
-        let chars = lines.chars().count();
-        if used + chars > budget {
+        )
+    };
+    let mut used = out.chars().count();
+    let mut domains: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    let mut chosen: Vec<&pages::PageHead> = Vec::new();
+    for head in &heads {
+        let mut cost = line(head).chars().count();
+        if !domains.contains(head.domain.as_str()) {
+            cost += heading(&head.domain).chars().count();
+        }
+        if used + cost > budget {
             more = true;
             break;
         }
-        used += chars;
-        out.push_str(&lines);
-        domain = Some(&head.domain);
+        used += cost;
+        domains.insert(&head.domain);
+        chosen.push(head);
+    }
+    chosen.sort_by(|a, b| {
+        (a.domain.is_empty(), &a.domain, &a.slug).cmp(&(b.domain.is_empty(), &b.domain, &b.slug))
+    });
+    let mut domain: Option<&str> = None;
+    for head in chosen {
+        if domain != Some(head.domain.as_str()) {
+            out.push_str(&heading(&head.domain));
+            domain = Some(&head.domain);
+        }
+        out.push_str(&line(head));
     }
     if more {
         out.push_str(more_line);

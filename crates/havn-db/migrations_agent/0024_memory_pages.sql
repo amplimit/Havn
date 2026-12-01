@@ -2,7 +2,8 @@
 -- topic (a project, a machine, a decision), linked to others with
 -- [[slug]]. The index of their titles and summaries goes into the owner's
 -- prompt; a page is read when needed. set_by_owner: last written on the
--- dashboard, which a dreaming pass leaves as it is.
+-- dashboard, which a dreaming pass leaves as it is. revision: one more
+-- each write, which a writer gives back to replace what it read.
 CREATE TABLE memory_pages (
     id           TEXT NOT NULL PRIMARY KEY,
     slug         TEXT NOT NULL UNIQUE,
@@ -11,6 +12,7 @@ CREATE TABLE memory_pages (
     domain       TEXT NOT NULL DEFAULT '',
     body         TEXT NOT NULL,
     set_by_owner INTEGER NOT NULL DEFAULT 0 CHECK (set_by_owner IN (0, 1)),
+    revision     INTEGER NOT NULL DEFAULT 1,
     created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     updated_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 ) STRICT;

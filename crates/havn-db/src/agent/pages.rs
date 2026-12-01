@@ -34,16 +34,18 @@ pub struct Page {
     pub domain: String,
     pub body: String,
     pub set_by_owner: bool,
+    pub revision: i64,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
 
 impl Page {
     /// What a writer gives back to say which version it read: a write
-    /// over another one is refused.
+    /// over another one is refused. A page forgotten and written again
+    /// has another id, so a version of the first is not one of it.
     #[must_use]
     pub fn version(&self) -> String {
-        stamp(self.updated_at)
+        format!("{}.{}", self.id, self.revision)
     }
 }
 
@@ -239,8 +241,8 @@ pub async fn write(
             keep_version(&mut tx, &old, "replaced").await?;
             sqlx::query(
                 "UPDATE memory_pages SET title = ?1, summary = ?2, domain = ?3, body = ?4, \
-                 set_by_owner = ?5, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') \
-                 WHERE id = ?6",
+                 set_by_owner = ?5, revision = revision + 1, \
+                 updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?6",
             )
             .bind(page.title)
             .bind(page.summary)
@@ -343,7 +345,7 @@ pub async fn list(pool: &SqlitePool, limit: u32) -> Result<Vec<PageHead>> {
 /// `limit`.
 pub async fn list_recent(pool: &SqlitePool, limit: u32) -> Result<Vec<PageHead>> {
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "{HEAD}ORDER BY updated_at DESC, slug LIMIT ?1"
+        "{HEAD}ORDER BY updated_at DESC, rowid DESC LIMIT ?1"
     )))
     .bind(limit)
     .fetch_all(pool)
