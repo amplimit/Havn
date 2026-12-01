@@ -421,6 +421,24 @@
   color: inherit;
   font-size: 16px;
   line-height: 1.65;
+  /* A long URL or run of characters breaks rather than leaving the
+     column; code blocks and tables scroll on their own instead. */
+  overflow-wrap: anywhere;
+}
+.markdown pre,
+.markdown .md-table {
+  overflow-wrap: normal;
+}
+.markdown .md-table {
+  overflow-x: auto;
+  margin: 0.6em 0;
+}
+.markdown .md-table > table {
+  margin: 0;
+}
+.markdown td,
+.markdown th {
+  overflow-wrap: break-word;
 }
 /* Footnotes (GFM): set apart below the message, smaller; the heading is
    for screen readers. A reference or a note scrolled to is marked a
@@ -500,9 +518,24 @@
 .markdown li > ul,
 .markdown li > ol { margin: 0.25em 0; }
 .markdown li::marker { color: var(--color-body); }
+/* A task's box takes the place of the bullet, not a place beside it. */
+.markdown li.task-list-item {
+  list-style: none;
+}
+.markdown li.task-list-item > input[type="checkbox"] {
+  margin: 0 0.45em 0 -1.35em;
+  vertical-align: middle;
+}
 .markdown li > input[type="checkbox"] {
   margin-right: 0.4em;
   vertical-align: middle;
+}
+/* Kept thinking, folded to its first lines until "show all". */
+.thinking-clamp {
+  max-height: calc(8 * 1.5em);
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(to bottom, #000 70%, transparent);
+  mask-image: linear-gradient(to bottom, #000 70%, transparent);
 }
 .markdown a {
   color: var(--color-stripe-purple);

@@ -2863,7 +2863,8 @@ function LiveThinking({ text, active }: { text: string; active: boolean }) {
           ref={box}
           className="mb-1 ml-5 mt-1 overflow-y-auto border-l-2 pl-3"
           style={{
-            maxHeight: 240,
+            maxHeight: "12em",
+            lineHeight: 1.5,
             whiteSpace: "pre-wrap",
             borderColor: "var(--color-border-default)",
             color: "var(--color-label)",
@@ -3044,7 +3045,7 @@ function TraceList({ items, leftOut }: { items: TraceItem[]; leftOut: number }) 
 /** The model's reasoning: its first words, and opened, all of it. */
 function ThinkingStep({ text }: { text: string }) {
   const [all, setAll] = useState(false);
-  const long = text.length > THINKING_SHOWN_CHARS;
+  const long = text.length > THINKING_SHOWN_CHARS || text.split("\n").length > THINKING_SHOWN_LINES;
   return (
     <Fold
       head={
@@ -3058,9 +3059,11 @@ function ThinkingStep({ text }: { text: string }) {
     >
       <div
         className="mb-2 ml-5 mt-1 border-l-2 pl-3"
-        style={{ whiteSpace: "pre-wrap", borderColor: "var(--color-border-default)", color: "var(--color-label)" }}
+        style={{ borderColor: "var(--color-border-default)", color: "var(--color-label)", lineHeight: 1.5 }}
       >
-        {long && !all ? `${text.slice(0, THINKING_SHOWN_CHARS).trimEnd()}…` : text}
+        <div className={long && !all ? "thinking-clamp" : undefined} style={{ whiteSpace: "pre-wrap" }}>
+          {text}
+        </div>
         {long && (
           <div className="mt-1">
             <button type="button" className="btn-quiet text-xs" onClick={() => setAll(!all)}>
@@ -3073,8 +3076,10 @@ function ThinkingStep({ text }: { text: string }) {
   );
 }
 
-/** Characters of kept thinking shown before "show all". */
-const THINKING_SHOWN_CHARS = 1200;
+/** Kept thinking longer than this, in characters or lines, shows its
+ *  first lines (`.thinking-clamp`) until "show all". */
+const THINKING_SHOWN_CHARS = 600;
+const THINKING_SHOWN_LINES = 8;
 
 /** A tool call: its name and what it was given, and opened, its input and result. */
 function ToolStep({ step }: { step: Extract<TraceItem, { kind: "step" }> }) {

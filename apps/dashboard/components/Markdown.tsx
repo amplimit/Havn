@@ -81,6 +81,12 @@ export const Markdown = memo(function Markdown({
         rehypePlugins={[rehypeKatex]}
         remarkRehypeOptions={{ clobberPrefix: prefix }}
         components={{
+          // A wide table scrolls on its own, not the message.
+          table: ({ className, children }) => (
+            <div className="md-table">
+              <table className={className}>{children}</table>
+            </div>
+          ),
           a: ({ href, children, ...props }) => {
             if (onPage && href?.startsWith(PAGE_LINK)) {
               const slug = href.slice(PAGE_LINK.length);
