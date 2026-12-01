@@ -527,6 +527,12 @@ pub async fn page_put(
     )
     .await?;
     match saved["written"].as_str() {
+        Some("refused") => Err(ApiError::BadRequest(
+            saved["why"]
+                .as_str()
+                .unwrap_or("the page was refused")
+                .to_string(),
+        )),
         Some("stale") => Err(ApiError::Conflict(
             "the page changed since it was read, or a page has that name already: read it again"
                 .into(),

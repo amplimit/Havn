@@ -5258,14 +5258,20 @@ async fn answer_data_request(req: DataRequest, ctx: &Ctx) -> DataResponse {
                     .await
                     .map_err(|e| e.to_string())?;
                 let version = page.as_ref().map(pages::Page::version);
-                Ok(serde_json::json!({
+                let mut reply = serde_json::json!({
                     "page": page,
                     "version": version,
                     "links": links,
                     "missing": missing,
                     "linked_from": linked_from,
-                    "versions": versions,
-                }))
+                });
+                let used = serde_json::to_vec(&reply).map_err(|e| e.to_string())?.len();
+                reply["versions"] = serde_json::Value::Array(rows_within_budget(
+                    versions,
+                    MAX_DATA_REPLY_BYTES.saturating_sub(used),
+                    false,
+                )?);
+                Ok(reply)
             }
             DataQuery::SavePage {
                 slug,
@@ -5284,10 +5290,20 @@ async fn answer_data_request(req: DataRequest, ctx: &Ctx) -> DataResponse {
                     body: &body,
                 };
                 pages::check(&page)?;
-                let written =
-                    pages::write(&ctx.pool, page, true, pages::Over::Read(version.as_deref()))
-                        .await
-                        .map_err(|e| e.to_string())?;
+                let written = match pages::write(
+                    &ctx.pool,
+                    page,
+                    true,
+                    pages::Over::Read(version.as_deref()),
+                )
+                .await
+                {
+                    Ok(written) => written,
+                    Err(havn_db::DbError::InvalidValue { message, .. }) => {
+                        return Ok(serde_json::json!({ "written": "refused", "why": message }));
+                    }
+                    Err(e) => return Err(e.to_string()),
+                };
                 let what = match written {
                     pages::Written::Created { .. } => "created",
                     pages::Written::Replaced { .. } => "replaced",

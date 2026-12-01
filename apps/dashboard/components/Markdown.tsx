@@ -27,6 +27,35 @@ import "katex/dist/katex.min.css";
 
 /** Where a `[[slug]]` of a topic page links (issue #337). */
 const PAGE_LINK = "#page=";
+/** `[[slug]]`, by the store's slug rule (`check_slug` in havn-db). */
+const SLUG_LINK = /\[\[([a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?)\]\]/g;
+
+type MdNode = { type: string; value?: string; url?: string; children?: MdNode[] };
+
+/** `[[slug]]` in text as a link to the page; code is left as it is. */
+function pageLinks() {
+  const walk = (node: MdNode) => {
+    if (!node.children) return;
+    node.children = node.children.flatMap((child): MdNode[] => {
+      if (child.type !== "text" || !child.value) {
+        walk(child);
+        return [child];
+      }
+      const parts: MdNode[] = [];
+      let last = 0;
+      for (const m of child.value.matchAll(SLUG_LINK)) {
+        const at = m.index ?? 0;
+        if (at > last) parts.push({ type: "text", value: child.value.slice(last, at) });
+        parts.push({ type: "link", url: `${PAGE_LINK}${m[1]}`, children: [{ type: "text", value: m[1] }] });
+        last = at + m[0].length;
+      }
+      if (parts.length === 0) return [child];
+      if (last < child.value.length) parts.push({ type: "text", value: child.value.slice(last) });
+      return parts;
+    });
+  };
+  return (tree: MdNode) => walk(tree);
+}
 
 // Memoized: the chat renders on every piece of a reply being written,
 // and its earlier messages do not change.
@@ -41,11 +70,10 @@ export const Markdown = memo(function Markdown({
   /** Pages linked to that there are none of. */
   missing?: string[];
 }) {
-  const text = onPage ? children.replace(/\[\[([a-z0-9-]+)\]\]/g, `[$1](${PAGE_LINK}$1)`) : children;
   return (
     <div className="markdown">
       <ReactMarkdown
-        remarkPlugins={[remarkGfm, remarkMath]}
+        remarkPlugins={onPage ? [remarkGfm, remarkMath, pageLinks] : [remarkGfm, remarkMath]}
         rehypePlugins={[rehypeKatex]}
         components={{
           a: ({ href, children, ...props }) => {
@@ -75,7 +103,7 @@ export const Markdown = memo(function Markdown({
           },
         }}
       >
-        {text}
+        {children}
       </ReactMarkdown>
     </div>
   );

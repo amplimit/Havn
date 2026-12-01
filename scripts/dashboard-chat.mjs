@@ -209,6 +209,7 @@ try {
     ["settings-tools", `/agent/settings?id=${agent}#tools`],
     ["memory", `/agent/memory?id=${agent}`],
     ["memory-pages", `/agent/memory?id=${agent}#pages`],
+    ["memory-page", `/agent/memory?id=${agent}#page=backup-plan`],
   ]);
 } catch (e) {
   failure = e;
