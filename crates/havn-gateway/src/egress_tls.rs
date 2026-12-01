@@ -1,0 +1,607 @@
+//! The egress proxy opens an agent's HTTPS to a host its protected secrets
+//! are bound to (issue #233, phase 2), to put their values in.
+//!
+//! A protected agent holds placeholders, never values, and its tools trust
+//! a CA of the gateway's own, kept beside the database. For a tunnel to
+//! such a host, the proxy answers the agent's TLS with a certificate for
+//! the host made by that CA, offers HTTP/1.1 only, and sends each request
+//! on over TLS verified against the system's roots. In each request it
+//! replaces the placeholders with the values in the request target and the
+//! header values (Basic credentials decoded and encoded again), never in a
+//! body: a value put into a body could be posted where the agent reads it
+//! back (a gist, an issue). A request whose `Host` names another host is
+//! refused, as a shared front could route it there. In the response
+//! headers, a value goes back to its placeholder; a host that echoes the
+//! request in a response body would show the value, which is the owner's
+//! to weigh in binding a secret to it. Every other tunnel stays closed to
+//! the proxy, as before.
+
+use std::collections::HashMap;
+use std::convert::Infallible;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use anyhow::Context as _;
+use base64::Engine as _;
+use http_body_util::{Either, Full};
+use hyper::body::{Bytes, Incoming};
+use hyper::client::conn::http1::SendRequest;
+use hyper::header::{self, HeaderMap, HeaderValue};
+use hyper::{Request, Response, StatusCode};
+use hyper_util::rt::{TokioIo, TokioTimer};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
+use tokio::net::TcpStream;
+use tracing::{debug, info, warn};
+
+/// The CA's certificate and key, beside the database.
+const CA_CERT_FILE: &str = "egress-ca.pem";
+const CA_KEY_FILE: &str = "egress-ca.key";
+const CA_NAME: &str = "Havn egress proxy";
+const CA_YEARS: i64 = 10;
+/// Days a host's certificate is valid, and how long one is used: well
+/// before it ends.
+const LEAF_DAYS: i64 = 7;
+const LEAF_REUSE: Duration = Duration::from_secs(24 * 60 * 60);
+/// Hosts' certificates kept.
+const MAX_LEAVES: usize = 256;
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long an opened connection waits for a request's head.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+/// Values shorter than this are not put back to their placeholders in
+/// response headers, as they would match too much.
+const MIN_HIDDEN_CHARS: usize = havn_core::secret_ref::MIN_REDACTED_CHARS;
+
+/// A secret of the agent's that goes to the host: what the agent holds,
+/// and the value put in its place.
+#[derive(Clone)]
+pub struct Bound {
+    pub name: String,
+    pub placeholder: String,
+    pub value: String,
+}
+
+impl std::fmt::Debug for Bound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Bound")
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
+}
+
+type Body = Either<Incoming, Full<Bytes>>;
+
+/// The CA, the hosts' certificates made so far, and the TLS the proxy
+/// speaks to the hosts.
+pub struct Opener {
+    ca_pem: String,
+    issuer: rcgen::Issuer<'static, rcgen::KeyPair>,
+    provider: Arc<rustls::crypto::CryptoProvider>,
+    leaves: std::sync::Mutex<HashMap<String, (Arc<rustls::ServerConfig>, Instant)>>,
+    upstream: tokio_rustls::TlsConnector,
+}
+
+impl std::fmt::Debug for Opener {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Opener").finish_non_exhaustive()
+    }
+}
+
+/// The CA's name and what it may do; the same each time, so a key read
+/// back signs as the certificate made with it says.
+fn ca_params() -> rcgen::CertificateParams {
+    let mut params = rcgen::CertificateParams::default();
+    let mut name = rcgen::DistinguishedName::new();
+    name.push(rcgen::DnType::CommonName, CA_NAME);
+    name.push(rcgen::DnType::OrganizationName, "Havn");
+    params.distinguished_name = name;
+    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Constrained(0));
+    params.key_usages = vec![
+        rcgen::KeyUsagePurpose::KeyCertSign,
+        rcgen::KeyUsagePurpose::CrlSign,
+        rcgen::KeyUsagePurpose::DigitalSignature,
+    ];
+    params
+}
+
+/// Make `params` valid from yesterday to `days` from today.
+fn valid_for(params: &mut rcgen::CertificateParams, days: i64) {
+    use chrono::Datelike as _;
+    let day = |offset: i64| {
+        let when = chrono::Utc::now().date_naive() + chrono::Duration::days(offset);
+        let month = u8::try_from(when.month()).unwrap_or(1);
+        let date = u8::try_from(when.day()).unwrap_or(1);
+        rcgen::date_time_ymd(when.year(), month, date)
+    };
+    params.not_before = day(-1);
+    params.not_after = day(days);
+}
+
+/// Write `contents` to `path`, readable by the gateway's user only.
+fn write_private(path: &Path, contents: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    file.write_all(contents.as_bytes())?;
+    file.sync_all()
+}
+
+impl Opener {
+    /// Read the CA from `dir`, or make one there when there is none.
+    pub fn load_or_create(dir: &Path) -> anyhow::Result<Self> {
+        let cert_path = dir.join(CA_CERT_FILE);
+        let key_path = dir.join(CA_KEY_FILE);
+        let (ca_pem, key) = if key_path.exists() {
+            let key_pem = std::fs::read_to_string(&key_path)
+                .with_context(|| format!("reading {}", key_path.display()))?;
+            let key = rcgen::KeyPair::from_pem(&key_pem)
+                .with_context(|| format!("reading the key in {}", key_path.display()))?;
+            let ca_pem = std::fs::read_to_string(&cert_path)
+                .with_context(|| format!("reading {}", cert_path.display()))?;
+            (ca_pem, key)
+        } else {
+            let key = rcgen::KeyPair::generate().context("making the egress proxy's CA key")?;
+            let mut params = ca_params();
+            valid_for(&mut params, CA_YEARS * 365);
+            let cert = params
+                .self_signed(&key)
+                .context("making the egress proxy's CA certificate")?;
+            let ca_pem = cert.pem();
+            // The certificate first: a key without one is made again.
+            let _ = std::fs::remove_file(&cert_path);
+            write_private(&cert_path, &ca_pem)
+                .with_context(|| format!("writing {}", cert_path.display()))?;
+            write_private(&key_path, &key.serialize_pem())
+                .with_context(|| format!("writing {}", key_path.display()))?;
+            info!(path = %cert_path.display(), "made the egress proxy's CA");
+            (ca_pem, key)
+        };
+        let issuer = rcgen::Issuer::new(ca_params(), key);
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let mut roots = rustls::RootCertStore::empty();
+        let native = rustls_native_certs::load_native_certs();
+        for error in &native.errors {
+            warn!(error = %error, "a system root certificate could not be read");
+        }
+        let (added, _) = roots.add_parsable_certificates(native.certs);
+        if added == 0 {
+            warn!("no system root certificates: the proxy cannot verify the hosts it opens");
+        }
+        let mut client = rustls::ClientConfig::builder_with_provider(Arc::clone(&provider))
+            .with_safe_default_protocol_versions()
+            .context("TLS versions of the egress proxy")?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        client.alpn_protocols = vec![b"http/1.1".to_vec()];
+        Ok(Self {
+            ca_pem,
+            issuer,
+            provider,
+            leaves: std::sync::Mutex::default(),
+            upstream: tokio_rustls::TlsConnector::from(Arc::new(client)),
+        })
+    }
+
+    /// The CA certificate, PEM, which protected agents' tools trust.
+    pub fn ca_pem(&self) -> &str {
+        &self.ca_pem
+    }
+
+    /// The TLS the proxy answers the agent with for `host`.
+    fn server_config(&self, host: &str) -> Result<Arc<rustls::ServerConfig>, String> {
+        let mut leaves = self
+            .leaves
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((config, made)) = leaves.get(host)
+            && made.elapsed() < LEAF_REUSE
+        {
+            return Ok(Arc::clone(config));
+        }
+        let key = rcgen::KeyPair::generate().map_err(|e| e.to_string())?;
+        let mut params =
+            rcgen::CertificateParams::new(vec![host.to_string()]).map_err(|e| e.to_string())?;
+        params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, host);
+        valid_for(&mut params, LEAF_DAYS);
+        params.use_authority_key_identifier_extension = true;
+        params.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature];
+        params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
+        let cert = params
+            .signed_by(&key, &self.issuer)
+            .map_err(|e| e.to_string())?;
+        let chain: Vec<CertificateDer<'static>> = vec![cert.der().clone()];
+        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der()));
+        let mut config = rustls::ServerConfig::builder_with_provider(Arc::clone(&self.provider))
+            .with_safe_default_protocol_versions()
+            .map_err(|e| e.to_string())?
+            .with_no_client_auth()
+            .with_single_cert(chain, key)
+            .map_err(|e| e.to_string())?;
+        config.alpn_protocols = vec![b"http/1.1".to_vec()];
+        let config = Arc::new(config);
+        if leaves.len() >= MAX_LEAVES {
+            leaves.retain(|_, (_, made)| made.elapsed() < LEAF_REUSE);
+            if leaves.len() >= MAX_LEAVES {
+                leaves.clear();
+            }
+        }
+        leaves.insert(host.to_string(), (Arc::clone(&config), Instant::now()));
+        Ok(config)
+    }
+
+    /// Serve the agent's tunnel to `host`, which the proxy has answered
+    /// with 200: its TLS, then its requests, with `bound` put in.
+    pub async fn open(
+        self: Arc<Self>,
+        client: TcpStream,
+        host: String,
+        bound: Vec<Bound>,
+    ) -> Result<(), String> {
+        let acceptor = tokio_rustls::TlsAcceptor::from(self.server_config(&host)?);
+        let tls = tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(client))
+            .await
+            .map_err(|_| "the agent's TLS handshake timed out".to_string())?
+            .map_err(|e| format!("the agent's TLS handshake failed: {e}"))?;
+        let tunnel = Arc::new(Tunnel {
+            opener: Arc::clone(&self),
+            host,
+            bound,
+            upstream: tokio::sync::Mutex::new(None),
+        });
+        let service = hyper::service::service_fn(move |request| {
+            let tunnel = Arc::clone(&tunnel);
+            async move { Ok::<_, Infallible>(tunnel.forward(request).await) }
+        });
+        hyper::server::conn::http1::Builder::new()
+            .timer(TokioTimer::new())
+            .header_read_timeout(IDLE_TIMEOUT)
+            .serve_connection(TokioIo::new(tls), service)
+            .with_upgrades()
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    /// A connection to `host` for requests.
+    async fn connect(&self, host: &str) -> Result<SendRequest<Incoming>, String> {
+        let tcp = crate::egress_proxy::connect_public(host, 443).await?;
+        let name = ServerName::try_from(host.to_string()).map_err(|e| e.to_string())?;
+        let tls = tokio::time::timeout(HANDSHAKE_TIMEOUT, self.upstream.connect(name, tcp))
+            .await
+            .map_err(|_| format!("the TLS handshake with {host} timed out"))?
+            .map_err(|e| format!("the TLS handshake with {host} failed: {e}"))?;
+        let (sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(tls))
+            .await
+            .map_err(|e| e.to_string())?;
+        let host = host.to_string();
+        tokio::spawn(async move {
+            if let Err(e) = connection.with_upgrades().await {
+                debug!(host, error = %e, "an opened connection's upstream ended");
+            }
+        });
+        Ok(sender)
+    }
+}
+
+/// One opened tunnel: its host, the secrets put in, and its connection to
+/// the host, made at the first request and again when the host closes it.
+struct Tunnel {
+    opener: Arc<Opener>,
+    host: String,
+    bound: Vec<Bound>,
+    upstream: tokio::sync::Mutex<Option<SendRequest<Incoming>>>,
+}
+
+impl Tunnel {
+    async fn forward(&self, request: Request<Incoming>) -> Response<Body> {
+        match self.send(request).await {
+            Ok(response) => response,
+            Err((status, why)) => {
+                debug!(host = %self.host, error = %why, "an opened request was not sent");
+                let mut response = Response::new(Either::Right(Full::new(Bytes::from(why))));
+                *response.status_mut() = status;
+                response.headers_mut().insert(
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static("text/plain; charset=utf-8"),
+                );
+                response
+            }
+        }
+    }
+
+    async fn send(
+        &self,
+        mut request: Request<Incoming>,
+    ) -> Result<Response<Body>, (StatusCode, String)> {
+        let refused = |why: String| (StatusCode::BAD_REQUEST, why);
+        if let Some(authority) = request.uri().authority()
+            && !names_host(authority.as_str(), &self.host)
+        {
+            return Err(refused(format!("this tunnel goes to {} only", self.host)));
+        }
+        match request.headers().get(header::HOST).map(HeaderValue::to_str) {
+            Some(Ok(named)) if names_host(named, &self.host) => {}
+            None if request.uri().authority().is_some() => {}
+            _ => return Err(refused(format!("this tunnel goes to {} only", self.host))),
+        }
+        let target = request
+            .uri()
+            .path_and_query()
+            .map_or("/", hyper::http::uri::PathAndQuery::as_str);
+        if let Some(target) = put_values(target, &self.bound, true) {
+            *request.uri_mut() = target
+                .parse()
+                .map_err(|_| refused("a secret's value does not fit in the URL".into()))?;
+        }
+        put_in_headers(request.headers_mut(), &self.bound).map_err(refused)?;
+        let upgrading = request.headers().contains_key(header::UPGRADE);
+        let client_side = upgrading.then(|| hyper::upgrade::on(&mut request));
+        let mut slot = self.upstream.lock().await;
+        let open = match slot.take() {
+            Some(mut sender) => sender.ready().await.is_ok().then_some(sender),
+            None => None,
+        };
+        let mut sender = match open {
+            Some(sender) => sender,
+            None => self
+                .opener
+                .connect(&self.host)
+                .await
+                .map_err(|e| (StatusCode::BAD_GATEWAY, e))?,
+        };
+        let mut response = sender
+            .send_request(request)
+            .await
+            .map_err(|e| (StatusCode::BAD_GATEWAY, format!("{}: {e}", self.host)))?;
+        if !upgrading {
+            *slot = Some(sender);
+        }
+        drop(slot);
+        hide_in_headers(response.headers_mut(), &self.bound);
+        if response.status() == StatusCode::SWITCHING_PROTOCOLS
+            && let Some(client_side) = client_side
+        {
+            let host_side = hyper::upgrade::on(&mut response);
+            let host = self.host.clone();
+            tokio::spawn(async move {
+                match (client_side.await, host_side.await) {
+                    (Ok(client), Ok(upstream)) => {
+                        let (mut client, mut upstream) =
+                            (TokioIo::new(client), TokioIo::new(upstream));
+                        if let Err(e) =
+                            tokio::io::copy_bidirectional(&mut client, &mut upstream).await
+                        {
+                            debug!(host, error = %e, "an opened upgrade ended");
+                        }
+                    }
+                    (Err(e), _) | (_, Err(e)) => {
+                        debug!(host, error = %e, "an opened upgrade failed")
+                    }
+                }
+            });
+        }
+        Ok(response.map(Either::Left))
+    }
+}
+
+/// Whether `authority` (a `Host` value or a URL's) names `host`, on the
+/// HTTPS port.
+fn names_host(authority: &str, host: &str) -> bool {
+    let authority = authority.trim().to_ascii_lowercase();
+    let name = authority.strip_suffix(":443").unwrap_or(&authority);
+    name.trim_end_matches('.') == host
+}
+
+/// `text` with each placeholder of `bound` in it replaced by its value,
+/// escaped for a URL when `in_url`; `None` when none is in it.
+fn put_values(text: &str, bound: &[Bound], in_url: bool) -> Option<String> {
+    let mut out = text.to_string();
+    let mut changed = false;
+    for b in bound {
+        if out.contains(&b.placeholder) {
+            let value = if in_url {
+                escape_for_url(&b.value)
+            } else {
+                b.value.clone()
+            };
+            out = out.replace(&b.placeholder, &value);
+            changed = true;
+        }
+    }
+    changed.then_some(out)
+}
+
+/// `value` with what a URL cannot carry as it is percent-encoded.
+fn escape_for_url(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// Put the values of `bound` in for their placeholders in the header
+/// values, Basic credentials decoded first.
+fn put_in_headers(headers: &mut HeaderMap, bound: &[Bound]) -> Result<(), String> {
+    for (name, value) in headers.iter_mut() {
+        let Ok(text) = value.to_str() else {
+            continue;
+        };
+        let basic = (*name == header::AUTHORIZATION)
+            .then(|| {
+                text.get(..6)
+                    .filter(|s| s.eq_ignore_ascii_case("basic "))
+                    .map(|_| &text[6..])
+            })
+            .flatten();
+        let changed = match basic {
+            Some(encoded) => base64::engine::general_purpose::STANDARD
+                .decode(encoded.trim())
+                .ok()
+                .and_then(|raw| String::from_utf8(raw).ok())
+                .and_then(|pair| put_values(&pair, bound, false))
+                .map(|pair| {
+                    format!(
+                        "Basic {}",
+                        base64::engine::general_purpose::STANDARD.encode(pair)
+                    )
+                }),
+            None => put_values(text, bound, false),
+        };
+        if let Some(changed) = changed {
+            *value = HeaderValue::from_str(&changed)
+                .map_err(|_| format!("a secret's value does not fit in the {name} header"))?;
+        }
+    }
+    Ok(())
+}
+
+/// Put the placeholders of `bound` back for their values in the header
+/// values of a response.
+fn hide_in_headers(headers: &mut HeaderMap, bound: &[Bound]) {
+    for value in headers.values_mut() {
+        let Ok(text) = value.to_str() else {
+            continue;
+        };
+        let mut out = text.to_string();
+        for b in bound {
+            if b.value.chars().count() >= MIN_HIDDEN_CHARS && out.contains(&b.value) {
+                out = out.replace(&b.value, &b.placeholder);
+            }
+        }
+        if out != text
+            && let Ok(hidden) = HeaderValue::from_str(&out)
+        {
+            *value = hidden;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used, clippy::unwrap_used)]
+
+    use super::*;
+
+    fn github() -> Vec<Bound> {
+        vec![Bound {
+            name: "github".into(),
+            placeholder: "havn-secret-github-0a1b2c3d4e5f".into(),
+            value: "ghp_real/value+1".into(),
+        }]
+    }
+
+    #[test]
+    fn values_go_into_headers_and_the_url_and_back_out_of_responses() {
+        let bound = github();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer havn-secret-github-0a1b2c3d4e5f"),
+        );
+        headers.insert("x-other", HeaderValue::from_static("plain"));
+        put_in_headers(&mut headers, &bound).unwrap();
+        assert_eq!(headers[header::AUTHORIZATION], "Bearer ghp_real/value+1");
+        assert_eq!(headers["x-other"], "plain");
+
+        let basic = base64::engine::general_purpose::STANDARD
+            .encode("x-access-token:havn-secret-github-0a1b2c3d4e5f");
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_str(&format!("Basic {basic}")).unwrap(),
+        );
+        put_in_headers(&mut headers, &bound).unwrap();
+        let sent = headers[header::AUTHORIZATION].to_str().unwrap();
+        let pair = base64::engine::general_purpose::STANDARD
+            .decode(sent.strip_prefix("Basic ").unwrap())
+            .unwrap();
+        assert_eq!(pair, b"x-access-token:ghp_real/value+1");
+
+        assert_eq!(
+            put_values("/v1?key=havn-secret-github-0a1b2c3d4e5f", &bound, true).as_deref(),
+            Some("/v1?key=ghp_real%2Fvalue%2B1")
+        );
+        assert_eq!(put_values("/v1?key=other", &bound, true), None);
+
+        let mut response = HeaderMap::new();
+        response.insert("x-echo", HeaderValue::from_static("token ghp_real/value+1"));
+        hide_in_headers(&mut response, &bound);
+        assert_eq!(response["x-echo"], "token havn-secret-github-0a1b2c3d4e5f");
+    }
+
+    #[test]
+    fn a_value_that_cannot_be_a_header_is_refused() {
+        let bound = vec![Bound {
+            name: "pem".into(),
+            placeholder: "havn-secret-pem-000000000000".into(),
+            value: "line one\nline two".into(),
+        }];
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-key",
+            HeaderValue::from_static("havn-secret-pem-000000000000"),
+        );
+        assert!(put_in_headers(&mut headers, &bound).is_err());
+    }
+
+    #[test]
+    fn a_tunnel_names_its_own_host_only() {
+        assert!(names_host("api.github.com", "api.github.com"));
+        assert!(names_host("API.GitHub.com:443", "api.github.com"));
+        assert!(!names_host("api.github.com:8443", "api.github.com"));
+        assert!(!names_host("evil.example.com", "api.github.com"));
+    }
+
+    #[tokio::test]
+    async fn the_ca_is_made_once_and_signs_hosts() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = Opener::load_or_create(dir.path()).unwrap();
+        let again = Opener::load_or_create(dir.path()).unwrap();
+        assert_eq!(first.ca_pem(), again.ca_pem());
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(dir.path().join(CA_KEY_FILE))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+
+        // A client trusting the CA read back accepts the host's
+        // certificate the opener makes.
+        use rustls::pki_types::pem::PemObject as _;
+        let mut roots = rustls::RootCertStore::empty();
+        roots
+            .add(CertificateDer::from_pem_slice(again.ca_pem().as_bytes()).unwrap())
+            .unwrap();
+        let client = rustls::ClientConfig::builder_with_provider(Arc::clone(&again.provider))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let server = again.server_config("api.github.com").unwrap();
+        let (a, b) = tokio::io::duplex(64 * 1024);
+        let accept = tokio::spawn(async move {
+            tokio_rustls::TlsAcceptor::from(server)
+                .accept(b)
+                .await
+                .map(|_| ())
+        });
+        let connector = tokio_rustls::TlsConnector::from(Arc::new(client));
+        let name = ServerName::try_from("api.github.com").unwrap();
+        let opened = connector
+            .connect(name, a)
+            .await
+            .expect("the client trusts the host's certificate");
+        accept.await.unwrap().unwrap();
+        drop(opened);
+    }
+}

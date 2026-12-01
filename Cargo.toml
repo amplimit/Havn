@@ -73,6 +73,19 @@ libsqlite3-sys = { version = ">=0.39, <0.41", default-features = false }
 
 # HTTP client (rustls — no OpenSSL dep).
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "stream", "http2", "multipart"] }
+# The egress proxy opens an agent's HTTPS to the hosts its protected
+# secrets are bound to (issue #233): a CA of its own and a certificate per
+# host (rcgen), TLS on both sides (rustls, as reqwest), HTTP/1.1 within
+# (hyper, as axum), the system's roots for the real hosts, and Basic
+# credentials, which carry a token base64-encoded.
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12", "logging"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12", "logging"] }
+rustls-native-certs = "0.8"
+hyper = { version = "1", features = ["http1", "server", "client"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+base64 = "0.22"
 
 # `web_fetch` page conversion (gateway, in a child process): HTML to
 # Markdown, PDF to text, legacy charsets to UTF-8. All pure Rust.

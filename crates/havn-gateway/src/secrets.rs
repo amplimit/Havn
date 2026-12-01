@@ -12,9 +12,18 @@
 //! decrypted once per agent and kept in memory (each age decryption runs
 //! scrypt for about a second); a change goes to the database and to the
 //! kept copy under the same lock.
+//!
+//! Protected (phase 2: `[secrets] protect` for every agent, or the agent's
+//! `protect_secrets`), the runtime gets a [`placeholder`] for each value
+//! and never the value; its network goes through the egress proxy, which
+//! puts the value in place of the placeholder only in HTTPS requests to
+//! the hosts the secret is bound to ([`SecretStore::bound`]). It applies
+//! from the agent's next start, as its network and its tools' trust of the
+//! proxy's CA are set then.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use havn_core::AgentId;
 use havn_core::secret_ref::{self, SecretRef};
@@ -66,6 +75,13 @@ pub struct SecretStore {
     oauth: crate::mcp_oauth::OAuthGrants,
     /// Policies are clamped to their owners' (`trust_header`).
     multi_user: bool,
+    /// Per agent, whether its runtime was given placeholders when it
+    /// started: what it is sent, and what the proxy puts values in for,
+    /// until it starts again.
+    started: Arc<std::sync::Mutex<HashMap<AgentId, bool>>>,
+    /// The egress proxy's CA, which protected agents' tools trust; `None`
+    /// when the proxy cannot open connections.
+    egress_ca: Option<String>,
 }
 
 impl std::fmt::Debug for SecretStore {
@@ -84,6 +100,103 @@ impl SecretStore {
             keyring,
             slots: Arc::default(),
             multi_user: false,
+            started: Arc::default(),
+            egress_ca: None,
+        }
+    }
+
+    /// Protected agents' tools trust `ca`, the egress proxy's.
+    #[must_use]
+    pub fn with_egress_ca(mut self, ca: Option<String>) -> Self {
+        self.egress_ca = ca;
+        self
+    }
+
+    /// Whether protection works here: the egress proxy runs and can open
+    /// connections.
+    pub fn can_protect(&self) -> bool {
+        self.egress_ca.is_some()
+    }
+
+    fn started(&self) -> std::sync::MutexGuard<'_, HashMap<AgentId, bool>> {
+        self.started
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Whether the agent's runtime was given placeholders when it last
+    /// started; `None` when it has not started since the gateway did.
+    pub fn protected_now(&self, agent_id: AgentId) -> Option<bool> {
+        self.started().get(&agent_id).copied()
+    }
+
+    /// The agent's secrets the egress proxy puts in requests to `host`:
+    /// none unless its runtime holds placeholders.
+    pub async fn bound(&self, agent_id: AgentId, host: &str) -> Vec<crate::egress_tls::Bound> {
+        if self.protected_now(agent_id) != Some(true) {
+            return Vec::new();
+        }
+        let rows = match agent_secrets::list(&self.db, agent_id).await {
+            Ok(rows) => rows,
+            Err(e) => {
+                warn!(%agent_id, error = %e, "could not read the agent's secrets for the egress proxy");
+                return Vec::new();
+            }
+        };
+        let names: Vec<String> = rows
+            .into_iter()
+            .filter(|row| row.hosts.iter().any(|pattern| host_matches(pattern, host)))
+            .map(|row| row.name)
+            .collect();
+        if names.is_empty() {
+            return Vec::new();
+        }
+        let values = match self.values(agent_id).await {
+            Ok(values) => values,
+            Err(e) => {
+                warn!(%agent_id, error = %e, "could not read the agent's secrets for the egress proxy");
+                return Vec::new();
+            }
+        };
+        names
+            .into_iter()
+            .filter_map(|name| {
+                let value = values.get(&name)?.clone();
+                Some(crate::egress_tls::Bound {
+                    placeholder: placeholder(agent_id, &name),
+                    name,
+                    value,
+                })
+            })
+            .collect()
+    }
+
+    /// What the runtime gets of `values`: themselves, or placeholders and
+    /// the CA its tools then trust.
+    fn runtime_secrets(
+        &self,
+        agent: &Agent,
+        values: Values,
+        protect: bool,
+        mcp_tokens: BTreeMap<String, havn_proto::McpToken>,
+    ) -> Secrets {
+        let (values, egress_ca) = if protect {
+            let held = values
+                .into_keys()
+                .map(|name| {
+                    let held = placeholder(agent.id, &name);
+                    (name, held)
+                })
+                .collect();
+            (held, self.egress_ca.clone())
+        } else {
+            (values, None)
+        };
+        Secrets {
+            values,
+            shell_env: shell_env(&agent.config),
+            mcp_tokens,
+            egress_ca,
         }
     }
 
@@ -221,6 +334,7 @@ impl SecretStore {
     /// Forget what was read of a deleted agent.
     pub async fn forget(&self, agent_id: AgentId) {
         self.slots.lock().await.remove(&agent_id);
+        self.started().remove(&agent_id);
         self.oauth.forget(agent_id).await;
     }
 
@@ -287,7 +401,8 @@ impl SecretStore {
         true
     }
 
-    /// What the runtime of `agent` gets, under `policy`: its values, shell
+    /// What the runtime of `agent`, starting, gets under `policy`: its
+    /// values (placeholders when its secrets are protected), shell
     /// environment, and the OAuth tokens of its own MCP servers. Values that
     /// cannot be read are left out, logged.
     pub async fn for_runtime(&self, agent: &Agent, policy: &havn_core::Policy) -> Secrets {
@@ -298,12 +413,11 @@ impl SecretStore {
                 Values::new()
             }
         };
+        let protect = protected(&agent.config);
+        self.started().insert(agent.id, protect);
         let own = own_mcp_servers(&agent.config, policy);
-        Secrets {
-            values,
-            shell_env: shell_env(&agent.config),
-            mcp_tokens: self.oauth.tokens(agent.id, policy, &own).await,
-        }
+        let tokens = self.oauth.tokens(agent.id, policy, &own).await;
+        self.runtime_secrets(agent, values, protect, tokens)
     }
 
     /// Send the running runtime of `agent_id` its secrets again, after a
@@ -335,17 +449,101 @@ impl SecretStore {
         };
         let policy = crate::policy_resolver::for_session(&self.db, &agent, self.multi_user).await;
         let own = own_mcp_servers(&agent.config, &policy);
-        let secrets = Secrets {
-            values,
-            shell_env: shell_env(&agent.config),
-            mcp_tokens: self.oauth.tokens(agent_id, &policy, &own).await,
-        };
+        let tokens = self.oauth.tokens(agent_id, &policy, &own).await;
+        let protect = self
+            .protected_now(agent_id)
+            .unwrap_or_else(|| protected(&agent.config));
+        let secrets = self.runtime_secrets(&agent, values, protect, tokens);
         if let Err(e) = registry
             .send(agent_id, GatewayToAgent::Secrets(secrets))
             .await
         {
             warn!(%agent_id, error = ?e, "could not send the agent its secrets");
         }
+    }
+}
+
+/// `[secrets] protect`: every agent's secrets are protected.
+static PROTECT_ALL: AtomicBool = AtomicBool::new(false);
+
+/// Protect every agent's secrets from their next start, or not.
+pub fn set_protect_all(on: bool) {
+    PROTECT_ALL.store(on, Ordering::Relaxed);
+}
+
+/// Whether every agent's secrets are protected.
+pub fn protect_all() -> bool {
+    PROTECT_ALL.load(Ordering::Relaxed)
+}
+
+/// Whether an agent with `config` has its secrets protected: every agent's
+/// are, or its owner protected its own (`protect_secrets`).
+pub fn protected(config: &serde_json::Value) -> bool {
+    protect_all()
+        || config
+            .get("protect_secrets")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+}
+
+/// What the agent holds in place of its secret `name` while its secrets
+/// are protected: no placeholder is the start of another, as each ends
+/// with a digest of the agent and the name.
+pub fn placeholder(agent_id: AgentId, name: &str) -> String {
+    use sha2::Digest as _;
+    let digest = sha2::Sha256::digest(format!("havn-secret:{agent_id}:{name}").as_bytes());
+    let tail: String = digest[..6].iter().map(|b| format!("{b:02x}")).collect();
+    format!("havn-secret-{name}-{tail}")
+}
+
+/// Hosts a secret may be bound to, at most.
+pub const MAX_HOSTS: usize = 20;
+
+/// The hosts a secret is bound to, as `raw` names them: host names,
+/// lowercase, each exact or `*.` and a domain of two labels or more, none
+/// twice.
+pub fn check_hosts(raw: &[String]) -> Result<Vec<String>, String> {
+    let mut hosts: Vec<String> = Vec::new();
+    for entry in raw {
+        let host = entry.trim().trim_end_matches('.').to_ascii_lowercase();
+        if host.is_empty() {
+            continue;
+        }
+        let name = host.strip_prefix("*.").unwrap_or(&host);
+        let labels_ok = name.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        });
+        let numeric = name
+            .rsplit('.')
+            .next()
+            .is_some_and(|tld| tld.chars().all(|c| c.is_ascii_digit()));
+        if !labels_ok || !name.contains('.') || numeric || name.len() > 253 {
+            return Err(format!(
+                "{entry:?} is not a host name, such as api.github.com or *.example.com"
+            ));
+        }
+        if !hosts.contains(&host) {
+            hosts.push(host);
+        }
+    }
+    if hosts.len() > MAX_HOSTS {
+        return Err(format!("a secret is sent to at most {MAX_HOSTS} hosts"));
+    }
+    Ok(hosts)
+}
+
+/// Whether `host` is one `pattern` names: itself, or with `*.`, any host
+/// under the domain (not the domain itself).
+pub fn host_matches(pattern: &str, host: &str) -> bool {
+    match pattern.strip_prefix("*.") {
+        Some(domain) => host
+            .strip_suffix(domain)
+            .is_some_and(|sub| sub.len() > 1 && sub.ends_with('.')),
+        None => pattern == host,
     }
 }
 
@@ -526,8 +724,10 @@ pub fn spec() -> GatewayToolSpec {
                       do not ask anyone to send a secret in a message. Once set, shell \
                       commands get it as the variable the owner gives it (`env` asks for \
                       one), and MCP servers through `secret:<name>` in their env. Its value \
-                      shows as [secret:<name>] in tool output. Tell the person you are \
-                      talking to that you asked."
+                      shows as [secret:<name>] in tool output. When your owner protects your \
+                      secrets, what you get is a placeholder that works only in HTTPS \
+                      requests to the hosts the secret is bound to: use it there, as it is. \
+                      Tell the person you are talking to that you asked."
             .into(),
         input_schema: json!({
             "type": "object",
@@ -669,7 +869,32 @@ pub async fn run_request(
                     .join(", ")
             )
         };
-        return Ok((format!("The secret `{name}` is set already. {reach}"), was));
+        let held = if protected(&agent.config) {
+            let hosts = agent_secrets::find(db, agent.id, name)
+                .await
+                .ok()
+                .flatten()
+                .map(|row| row.hosts)
+                .unwrap_or_default();
+            if hosts.is_empty() {
+                " Your secrets are protected, and this one is bound to no host: what you hold \
+                 is a placeholder that works nowhere until the owner binds it to one."
+                    .to_string()
+            } else {
+                format!(
+                    " Your secrets are protected: what you hold is a placeholder, which the \
+                     gateway replaces with the value in HTTPS requests to {} only. Send it \
+                     there as it is; it will not work anywhere else, nor locally.",
+                    hosts.join(", ")
+                )
+            }
+        } else {
+            String::new()
+        };
+        return Ok((
+            format!("The secret `{name}` is set already. {reach}{held}"),
+            was,
+        ));
     }
     let reach = match env {
         Some(env) => {
@@ -736,6 +961,110 @@ mod tests {
         }
         assert!(read_shell_env(&json!({"A": 1})).is_err());
         assert_eq!(read_shell_env(&json!({"A": "b"})).expect("ok")["A"], "b");
+    }
+
+    #[test]
+    fn hosts_are_checked_and_matched() {
+        let hosts = check_hosts(&[
+            " API.GitHub.com. ".into(),
+            "*.example.com".into(),
+            "api.github.com".into(),
+            String::new(),
+        ])
+        .expect("hosts");
+        assert_eq!(hosts, ["api.github.com", "*.example.com"]);
+        for bad in [
+            "localhost",
+            "1.2.3.4",
+            "a..b.com",
+            "*.com",
+            "exa mple.com",
+            "https://x.com",
+            "-a.com",
+        ] {
+            assert!(check_hosts(&[bad.into()]).is_err(), "{bad} passed");
+        }
+        let many: Vec<String> = (0..=MAX_HOSTS)
+            .map(|n| format!("h{n}.example.com"))
+            .collect();
+        assert!(check_hosts(&many).is_err());
+
+        assert!(host_matches("api.github.com", "api.github.com"));
+        assert!(!host_matches("api.github.com", "github.com"));
+        assert!(host_matches("*.example.com", "a.example.com"));
+        assert!(host_matches("*.example.com", "a.b.example.com"));
+        assert!(!host_matches("*.example.com", "example.com"));
+        assert!(!host_matches("*.example.com", "badexample.com"));
+    }
+
+    #[test]
+    fn placeholders_are_the_agents_and_none_starts_another() {
+        let a = AgentId::new();
+        let b = AgentId::new();
+        let short = placeholder(a, "gh");
+        assert!(short.starts_with("havn-secret-gh-"));
+        assert_eq!(short, placeholder(a, "gh"));
+        assert_ne!(short, placeholder(b, "gh"));
+        assert!(!placeholder(a, "gh-x").starts_with(&short));
+    }
+
+    #[tokio::test]
+    async fn a_protected_agent_holds_placeholders_and_the_proxy_the_values() {
+        let db = connect_in_memory().await.expect("db");
+        let guarded = agent(&db, json!({"protect_secrets": true})).await;
+        let open = agent(&db, json!({})).await;
+        let store = SecretStore::new(db.clone(), Some(KeyRing::from_passphrase("test-key")))
+            .with_egress_ca(Some("CA PEM".into()));
+        for a in [&guarded, &open] {
+            store
+                .set(a.id, "github", "ghp_0123456789")
+                .await
+                .expect("set");
+            assert!(
+                agent_secrets::set_hosts(&db, a.id, "github", &["api.github.com".into()])
+                    .await
+                    .expect("hosts")
+            );
+        }
+        assert!(
+            !agent_secrets::set_hosts(&db, open.id, "absent", &[])
+                .await
+                .expect("hosts")
+        );
+
+        // Nothing is put in before the runtime holds placeholders.
+        assert!(store.bound(guarded.id, "api.github.com").await.is_empty());
+        let held = store
+            .for_runtime(&guarded, &havn_core::Policy::default())
+            .await;
+        assert_eq!(held.values["github"], placeholder(guarded.id, "github"));
+        assert_eq!(held.egress_ca.as_deref(), Some("CA PEM"));
+        assert_eq!(store.protected_now(guarded.id), Some(true));
+        let bound = store.bound(guarded.id, "api.github.com").await;
+        assert_eq!(bound.len(), 1);
+        assert_eq!(bound[0].value, "ghp_0123456789");
+        assert_eq!(bound[0].placeholder, held.values["github"]);
+        assert!(store.bound(guarded.id, "evil.example.com").await.is_empty());
+
+        // Unprotected, the runtime holds the value and the proxy opens nothing.
+        let given = store
+            .for_runtime(&open, &havn_core::Policy::default())
+            .await;
+        assert_eq!(given.values["github"], "ghp_0123456789");
+        assert_eq!(given.egress_ca, None);
+        assert!(store.bound(open.id, "api.github.com").await.is_empty());
+
+        // Protected, its network goes through the proxy where it may go out.
+        let mut config = guarded.config.clone();
+        config["policy"] =
+            json!({"network_policy": {"egress_allowed": true, "egress_proxy": false}});
+        let routed = Agent {
+            config,
+            ..guarded.clone()
+        };
+        let policy = crate::policy_resolver::for_session(&db, &routed, false).await;
+        assert!(policy.network_policy.egress_allowed);
+        assert!(policy.network_policy.egress_proxy);
     }
 
     #[tokio::test]

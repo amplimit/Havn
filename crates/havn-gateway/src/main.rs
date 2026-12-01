@@ -18,6 +18,7 @@ mod cron;
 mod dashboard;
 mod dreaming;
 mod egress_proxy;
+mod egress_tls;
 mod heartbeat;
 mod keyring;
 mod llm_proxy;
@@ -580,8 +581,22 @@ async fn serve() -> anyhow::Result<()> {
     }
     let search = Arc::new(web_search::WebSearch::new(cfg.search.clone(), &cfg.llm));
     let llm = Arc::new(cfg.llm.clone());
+    secrets::set_protect_all(cfg.secrets.protect);
+    // The CA protected agents' tools trust, beside the database: only
+    // where the egress proxy runs, as only it puts values in.
+    let opener = match (egress_proxy_pool, cfg.db_path.parent()) {
+        (Some(_), Some(dir)) => match egress_tls::Opener::load_or_create(dir) {
+            Ok(opener) => Some(Arc::new(opener)),
+            Err(e) => {
+                warn!(error = %format!("{e:#}"), "the egress proxy has no CA: protected secrets cannot be used");
+                None
+            }
+        },
+        _ => None,
+    };
     let secret_store = secrets::SecretStore::new(db.clone(), keyring.clone())
-        .with_multi_user(cfg.trust_header.enabled);
+        .with_multi_user(cfg.trust_header.enabled)
+        .with_egress_ca(opener.as_ref().map(|o| o.ca_pem().to_string()));
     let state = AppState {
         db: db.clone(),
         bootstrap_user_id: user.id,
@@ -652,6 +667,8 @@ async fn serve() -> anyhow::Result<()> {
             webchat_router.clone(),
             cfg.trust_header.enabled,
             pool,
+            secret_store.clone(),
+            opener,
         );
         // Bound before any agent starts, so no other program holds the
         // one host port agents are let through to.
@@ -844,7 +861,15 @@ async fn serve() -> anyhow::Result<()> {
             "/agents/{id}/secrets/{name}",
             put(api::secrets::set).delete(api::secrets::remove),
         )
+        .route(
+            "/agents/{id}/secrets/{name}/hosts",
+            put(api::secrets::put_hosts),
+        )
         .route("/agents/{id}/shell-env", put(api::secrets::put_shell_env))
+        .route(
+            "/settings/secrets",
+            get(api::secrets::settings_get).put(api::secrets::settings_put),
+        )
         .route(
             "/agents/{id}/web",
             get(api::search::agent_get).patch(api::search::agent_patch),

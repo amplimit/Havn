@@ -625,6 +625,28 @@ export type SecretView = {
   };
   /** The shell variables that get it. */
   variables: string[];
+  /** The hosts its value is sent to while the agent's secrets are protected. */
+  hosts: string[];
+};
+
+/** Whether the agent holds placeholders for its secrets (issue #233). */
+export type SecretsProtection = {
+  /** From the agent's next start. */
+  on: boolean;
+  /** Every agent's are, on this gateway: the owner cannot turn it off. */
+  for_every_agent: boolean;
+  /** As the running agent started; absent when it is not running. */
+  running?: boolean;
+  /** The egress proxy runs and can put values in. */
+  available: boolean;
+};
+
+/** `/settings/secrets`: whether every agent's secrets are protected. */
+export type SecretsSettingsView = {
+  protect: boolean;
+  /** The dashboard may change it (not with trust_header). */
+  editable: boolean;
+  available: boolean;
 };
 
 /** `/agents/{id}/secrets`: the agent's secrets and its shell environment. */
@@ -638,6 +660,7 @@ export type SecretsView = {
   min_redacted_chars: number;
   /** MCP servers that refer to secrets but run with the settings of the owner's role: they do not start. */
   refused_mcp_servers: string[];
+  protection: SecretsProtection;
 };
 
 export type BootstrapView = {
@@ -1124,6 +1147,18 @@ export const api = {
       request<SecretsView>(`/agents/${agentId}/shell-env`, {
         method: "PUT",
         body: JSON.stringify({ env }),
+      }),
+    /** The hosts the secret's value is sent to while protected. */
+    setHosts: (agentId: string, name: string, hosts: string[]) =>
+      request<SecretsView>(`/agents/${agentId}/secrets/${encodeURIComponent(name)}/hosts`, {
+        method: "PUT",
+        body: JSON.stringify({ hosts }),
+      }),
+    settings: () => request<SecretsSettingsView>("/settings/secrets"),
+    setProtectAll: (protect: boolean) =>
+      request<SecretsSettingsView>("/settings/secrets", {
+        method: "PUT",
+        body: JSON.stringify({ protect }),
       }),
   },
   setTimezone: (timezone: string | null) =>

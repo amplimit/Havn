@@ -153,6 +153,7 @@ pub async fn create(
     crate::dreaming::check(req.config.as_ref().and_then(|c| c.get("dreaming")))
         .map_err(ApiError::BadRequest)?;
     check_shell_env(req.config.as_ref().and_then(|c| c.get("shell_env")))?;
+    check_protect_secrets(req.config.as_ref().and_then(|c| c.get("protect_secrets")))?;
 
     // Spec §6.3 enforcement: max_agents is checked here, before INSERT.
     // policy_resolver::for_user is the single source of truth for "what
@@ -263,6 +264,7 @@ pub async fn patch(
     crate::dreaming::check(req.config.as_ref().and_then(|c| c.get("dreaming")))
         .map_err(ApiError::BadRequest)?;
     check_shell_env(req.config.as_ref().and_then(|c| c.get("shell_env")))?;
+    check_protect_secrets(req.config.as_ref().and_then(|c| c.get("protect_secrets")))?;
 
     let name = req.name.as_deref().map(str::trim);
     let updated = match &req.config {
@@ -350,6 +352,25 @@ fn check_heartbeat(raw: Option<&serde_json::Value>) -> Result<(), ApiError> {
         }
         Some(_) => Err(ApiError::BadRequest(
             "config.heartbeat.deliver must be \"last\", \"web\" or a channel name".into(),
+        )),
+    }
+}
+
+/// Rejects a `config.protect_secrets` that is not true or false (issue
+/// #233), and turning it off while every agent's secrets are protected.
+fn check_protect_secrets(raw: Option<&serde_json::Value>) -> Result<(), ApiError> {
+    match raw {
+        None | Some(serde_json::Value::Null | serde_json::Value::Bool(true)) => Ok(()),
+        Some(serde_json::Value::Bool(false)) if crate::secrets::protect_all() => {
+            Err(ApiError::Conflict(
+                "every agent's secrets are protected on this gateway; it cannot be turned off \
+                 for one agent"
+                    .into(),
+            ))
+        }
+        Some(serde_json::Value::Bool(false)) => Ok(()),
+        Some(_) => Err(ApiError::BadRequest(
+            "config.protect_secrets must be true or false".into(),
         )),
     }
 }

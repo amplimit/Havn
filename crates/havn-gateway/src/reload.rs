@@ -104,6 +104,10 @@ pub const RULES: &[ReloadRule] = &[
         kind: ReloadKind::Hot,
     },
     ReloadRule {
+        prefix: "secrets",
+        kind: ReloadKind::Hot,
+    },
+    ReloadRule {
         prefix: "channel_texts",
         kind: ReloadKind::Hot,
     },
@@ -327,6 +331,13 @@ impl ReloadHandles {
                 self.channel_texts
                     .store(Arc::new(new.channel_texts.clone()));
                 info!("hot-reloaded the channel bots' texts");
+            } else if path.starts_with("secrets") {
+                crate::secrets::set_protect_all(new.secrets.protect);
+                info!(
+                    protect = new.secrets.protect,
+                    "hot-reloaded whether every agent's secrets are protected; agents get it at \
+                     their next start"
+                );
             } else if path.starts_with("dreaming") {
                 let defaults = new.dreaming.clamped();
                 self.dreaming.store(Arc::new(defaults));

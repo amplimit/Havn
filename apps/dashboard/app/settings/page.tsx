@@ -7,6 +7,7 @@ import {
   dreamingEvery,
   type BrowseView,
   type DreamingDefaultsView,
+  type SecretsSettingsView,
 } from "@/lib/api";
 
 /** `/settings` — the gateway's own settings, written to its config.toml. */
@@ -68,8 +69,79 @@ export default function SettingsPage() {
           )}
         </section>
       )}
+      <ProtectAll />
       <DreamingDefaults />
     </div>
+  );
+}
+
+/** Protect every agent's secrets (issue #233). */
+function ProtectAll() {
+  const [view, setView] = useState<SecretsSettingsView | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    api.secrets.settings().then(setView, (e: unknown) =>
+      setError(e instanceof Error ? e.message : String(e)),
+    );
+  }, []);
+  async function toggle(on: boolean) {
+    setSaving(true);
+    setError(null);
+    try {
+      setView(await api.secrets.setProtectAll(on));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSaving(false);
+    }
+  }
+  const muted = { color: "var(--color-body)" };
+  if (!view) {
+    return error ? (
+      <p className="mt-6 text-sm" role="alert" style={{ color: "var(--color-ruby)" }}>
+        {error}
+      </p>
+    ) : null;
+  }
+  return (
+    <section className="mt-6 card px-4 py-4" aria-labelledby="protect-title">
+      <h2 id="protect-title" className="display-h3 mb-2">
+        protected secrets
+      </h2>
+      <p className="mb-3 text-sm" style={muted}>
+        On, every agent holds a placeholder for each of its secrets, never the value. The egress
+        proxy puts the value in only in HTTPS requests to the hosts each secret is bound to, so a
+        secret works only through the proxy and only there; no owner can turn it off for an agent.
+        Off, each owner chooses for their own agents. Agents get it at their next start. Written to{" "}
+        <span className="font-mono">[secrets] protect</span>.
+      </p>
+      {error && (
+        <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-ruby)" }}>
+          {error}
+        </p>
+      )}
+      {!view.available && (
+        <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-ruby)" }}>
+          The egress proxy does not run on this gateway, or has no CA: a protected secret reaches no
+          host here.
+        </p>
+      )}
+      <label className="inline-flex items-center gap-2 text-sm">
+        <input
+          type="checkbox"
+          checked={view.protect}
+          disabled={saving || !view.editable}
+          onChange={(e) => void toggle(e.target.checked)}
+        />
+        protect every agent&apos;s secrets
+      </label>
+      {!view.editable && (
+        <p className="mt-1 text-xs" style={muted}>
+          With trust_header on, this is set in config.toml.
+        </p>
+      )}
+    </section>
   );
 }
 

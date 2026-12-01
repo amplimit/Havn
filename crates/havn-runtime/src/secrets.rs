@@ -13,10 +13,13 @@
 //!   [`cut_end`], [`cut_start`]). Only exact values are redacted: one a tool
 //!   encodes goes through, and values shorter than
 //!   [`secret_ref::MIN_REDACTED_CHARS`] are not replaced.
+//! - With the agent's secrets protected, the values are placeholders, and
+//!   the tools trust the egress proxy's CA ([`egress_ca`]), which opens
+//!   their HTTPS to the hosts a secret is bound to, to put the value in.
 
 use std::collections::BTreeMap;
 use std::io::Write as _;
-use std::sync::{RwLock, RwLockReadGuard};
+use std::sync::{OnceLock, RwLock, RwLockReadGuard};
 
 use havn_core::secret_ref::{self, SecretRef};
 use havn_proto::{McpToken, Secrets};
@@ -46,9 +49,20 @@ fn read() -> RwLockReadGuard<'static, Current> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// The egress proxy's CA, as the agent got it when it started.
+static EGRESS_CA: OnceLock<String> = OnceLock::new();
+
+/// The CA the tools trust, when the agent's secrets are protected.
+pub fn egress_ca() -> Option<&'static str> {
+    EGRESS_CA.get().map(String::as_str)
+}
+
 /// Use `secrets` from now on, in place of what came before; the values
 /// before stay redacted.
 pub fn set(secrets: Secrets) {
+    if let Some(ca) = &secrets.egress_ca {
+        let _ = EGRESS_CA.set(ca.clone());
+    }
     let mut seen = read().seen.clone();
     let tokens = secrets
         .mcp_tokens

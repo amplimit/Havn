@@ -20,6 +20,9 @@ pub struct AgentSecret {
     /// `None` while it is only asked for.
     pub value_ciphertext: Option<Vec<u8>>,
     pub request: Option<Request>,
+    /// The hosts its value is sent to while the agent's secrets are
+    /// protected.
+    pub hosts: Vec<String>,
     pub updated_at: DateTime<Utc>,
 }
 
@@ -29,6 +32,7 @@ impl std::fmt::Debug for AgentSecret {
             .field("name", &self.name)
             .field("set", &self.value_ciphertext.is_some())
             .field("request", &self.request)
+            .field("hosts", &self.hosts)
             .finish_non_exhaustive()
     }
 }
@@ -90,11 +94,12 @@ struct Row {
     asked_in: Option<String>,
     asked_by_owner: i64,
     asked_again: i64,
+    hosts: String,
     updated_at: String,
 }
 
 const COLUMNS: &str = "name, value, reason, env, requested_at, asked_by, asked_in, \
-                       asked_by_owner, asked_again, updated_at";
+                       asked_by_owner, asked_again, hosts, updated_at";
 
 fn time(value: &str, column: &'static str) -> Result<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(value)
@@ -118,10 +123,15 @@ fn from_row(row: Row) -> Result<AgentSecret> {
         }),
         _ => None,
     };
+    let hosts = serde_json::from_str(&row.hosts).map_err(|e| DbError::InvalidValue {
+        column: "agent_secrets.hosts",
+        message: e.to_string(),
+    })?;
     Ok(AgentSecret {
         name: row.name,
         value_ciphertext: row.value,
         request,
+        hosts,
         updated_at: time(&row.updated_at, "agent_secrets.updated_at")?,
     })
 }
@@ -212,6 +222,30 @@ pub async fn set(
     .await?;
     tx.commit().await?;
     Ok(was)
+}
+
+/// Set the hosts the secret `name` of the agent is sent to. Returns
+/// whether the agent has it, set or asked for.
+pub async fn set_hosts(
+    pool: &SqlitePool,
+    agent_id: AgentId,
+    name: &str,
+    hosts: &[String],
+) -> Result<bool> {
+    let hosts = serde_json::to_string(hosts).map_err(|e| DbError::InvalidValue {
+        column: "agent_secrets.hosts",
+        message: e.to_string(),
+    })?;
+    let done = sqlx::query(
+        "UPDATE agent_secrets SET hosts = ?3, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') \
+         WHERE agent_id = ?1 AND name = ?2",
+    )
+    .bind(agent_id.to_string())
+    .bind(name)
+    .bind(hosts)
+    .execute(pool)
+    .await?;
+    Ok(done.rows_affected() == 1)
 }
 
 /// Record that the agent asked for the secret `name`, which it lacks.
