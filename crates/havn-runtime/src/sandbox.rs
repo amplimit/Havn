@@ -300,14 +300,35 @@ const CA_VARIABLES: [&str; 7] = [
     "DENO_CERT",
 ];
 
-/// The system's bundle of root certificates, as Debian and Ubuntu keep it.
-const SYSTEM_CA_FILE: &str = "/etc/ssl/certs/ca-certificates.crt";
+/// Where systems keep their bundle of root certificates: Debian and
+/// Ubuntu, Fedora and RHEL, openSUSE, Alpine.
+const SYSTEM_CA_FILES: [&str; 5] = [
+    "/etc/ssl/certs/ca-certificates.crt",
+    "/etc/pki/tls/certs/ca-bundle.crt",
+    "/etc/ssl/ca-bundle.pem",
+    "/etc/ssl/cert.pem",
+    "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+];
 
 /// Have tools trust the system's root certificates and `ca`: written to
-/// `path`, which their variables name from then on.
+/// `path`, which their variables name from then on. Refused when the
+/// system's bundle cannot be read: the variables replace what a tool
+/// trusts, so the CA alone would fail every other host.
 pub fn set_tool_ca(path: std::path::PathBuf, ca: &str) -> std::io::Result<()> {
-    let mut bundle = std::fs::read_to_string(SYSTEM_CA_FILE).unwrap_or_default();
-    if !bundle.is_empty() && !bundle.ends_with('\n') {
+    let mut bundle = SYSTEM_CA_FILES
+        .iter()
+        .find_map(|file| {
+            std::fs::read_to_string(file)
+                .ok()
+                .filter(|text| text.contains("BEGIN CERTIFICATE"))
+        })
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("no bundle of the system's root certificates in {SYSTEM_CA_FILES:?}"),
+            )
+        })?;
+    if !bundle.ends_with('\n') {
         bundle.push('\n');
     }
     bundle.push_str(ca);

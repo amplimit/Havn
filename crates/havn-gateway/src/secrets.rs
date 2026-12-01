@@ -145,7 +145,7 @@ impl SecretStore {
         };
         let names: Vec<String> = rows
             .into_iter()
-            .filter(|row| row.hosts.iter().any(|pattern| host_matches(pattern, host)))
+            .filter(|row| row.hosts.iter().any(|bound| bound == host))
             .map(|row| row.name)
             .collect();
         if names.is_empty() {
@@ -500,8 +500,9 @@ pub fn placeholder(agent_id: AgentId, name: &str) -> String {
 pub const MAX_HOSTS: usize = 20;
 
 /// The hosts a secret is bound to, as `raw` names them: host names,
-/// lowercase, each exact or `*.` and a domain of two labels or more, none
-/// twice.
+/// lowercase, none twice. Exact names only: a wildcard under a domain that
+/// hands out names (`*.github.io`, `*.workers.dev`) would send the value to
+/// a host the agent's author could set up.
 pub fn check_hosts(raw: &[String]) -> Result<Vec<String>, String> {
     let mut hosts: Vec<String> = Vec::new();
     for entry in raw {
@@ -509,21 +510,20 @@ pub fn check_hosts(raw: &[String]) -> Result<Vec<String>, String> {
         if host.is_empty() {
             continue;
         }
-        let name = host.strip_prefix("*.").unwrap_or(&host);
-        let labels_ok = name.split('.').all(|label| {
+        let labels_ok = host.split('.').all(|label| {
             !label.is_empty()
                 && label.len() <= 63
                 && !label.starts_with('-')
                 && !label.ends_with('-')
                 && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
         });
-        let numeric = name
+        let numeric = host
             .rsplit('.')
             .next()
             .is_some_and(|tld| tld.chars().all(|c| c.is_ascii_digit()));
-        if !labels_ok || !name.contains('.') || numeric || name.len() > 253 {
+        if !labels_ok || !host.contains('.') || numeric || host.len() > 253 {
             return Err(format!(
-                "{entry:?} is not a host name, such as api.github.com or *.example.com"
+                "{entry:?} is not a host name, such as api.github.com; each host is named in full"
             ));
         }
         if !hosts.contains(&host) {
@@ -534,17 +534,6 @@ pub fn check_hosts(raw: &[String]) -> Result<Vec<String>, String> {
         return Err(format!("a secret is sent to at most {MAX_HOSTS} hosts"));
     }
     Ok(hosts)
-}
-
-/// Whether `host` is one `pattern` names: itself, or with `*.`, any host
-/// under the domain (not the domain itself).
-pub fn host_matches(pattern: &str, host: &str) -> bool {
-    match pattern.strip_prefix("*.") {
-        Some(domain) => host
-            .strip_suffix(domain)
-            .is_some_and(|sub| sub.len() > 1 && sub.ends_with('.')),
-        None => pattern == host,
-    }
 }
 
 /// Bytes an agent's secrets may take in all, as JSON escapes them in the
@@ -964,20 +953,20 @@ mod tests {
     }
 
     #[test]
-    fn hosts_are_checked_and_matched() {
+    fn hosts_are_checked() {
         let hosts = check_hosts(&[
             " API.GitHub.com. ".into(),
-            "*.example.com".into(),
+            "uploads.github.com".into(),
             "api.github.com".into(),
             String::new(),
         ])
         .expect("hosts");
-        assert_eq!(hosts, ["api.github.com", "*.example.com"]);
+        assert_eq!(hosts, ["api.github.com", "uploads.github.com"]);
         for bad in [
             "localhost",
             "1.2.3.4",
             "a..b.com",
-            "*.com",
+            "*.example.com",
             "exa mple.com",
             "https://x.com",
             "-a.com",
@@ -988,13 +977,6 @@ mod tests {
             .map(|n| format!("h{n}.example.com"))
             .collect();
         assert!(check_hosts(&many).is_err());
-
-        assert!(host_matches("api.github.com", "api.github.com"));
-        assert!(!host_matches("api.github.com", "github.com"));
-        assert!(host_matches("*.example.com", "a.example.com"));
-        assert!(host_matches("*.example.com", "a.b.example.com"));
-        assert!(!host_matches("*.example.com", "example.com"));
-        assert!(!host_matches("*.example.com", "badexample.com"));
     }
 
     #[test]

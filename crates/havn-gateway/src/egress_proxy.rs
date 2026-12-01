@@ -300,7 +300,9 @@ impl EgressProxy {
                     .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
                     .await
                     .map_err(|e| e.to_string())?;
-                return Arc::clone(opener).open(client, request.host, bound).await;
+                return Arc::clone(opener)
+                    .open(client, request.host, agent.id, self.secrets.clone())
+                    .await;
             }
         }
         let mut upstream = match connect_public(&request.host, request.port).await {

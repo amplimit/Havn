@@ -344,13 +344,22 @@ pub async fn settings_get(
     })
 }
 
-/// `PUT /settings/secrets` with `{protect}`: written to config.toml's
-/// `[secrets]`; agents get it at their next start.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SettingsRequest {
+    pub protect: bool,
+}
+
+/// `PUT /settings/secrets` with `{protect}`, which must be given: written
+/// to config.toml's `[secrets]`; agents get it at their next start.
 pub async fn settings_put(
     State(state): State<AppState>,
     user: AuthedUser,
-    Json(req): Json<crate::config::SecretsConfig>,
+    Json(body): Json<SettingsRequest>,
 ) -> Result<Json<SecretsSettingsView>, ApiError> {
+    let req = crate::config::SecretsConfig {
+        protect: body.protect,
+    };
     if state.trusted_proxies.is_some() {
         return Err(ApiError::Forbidden(
             "with trust_header enabled, protecting every agent's secrets is set in config.toml"
@@ -562,13 +571,13 @@ mod tests {
             State(state.clone()),
             owner,
             Path((id, "github".into())),
-            hosts(&["api.github.com", "*.githubusercontent.com"]),
+            hosts(&["api.github.com", "uploads.github.com"]),
         )
         .await
         .expect("bound");
         assert_eq!(
             view.secrets[0].hosts,
-            ["api.github.com", "*.githubusercontent.com"]
+            ["api.github.com", "uploads.github.com"]
         );
         assert!(!view.protection.on);
         let logged = audit_repo::list(

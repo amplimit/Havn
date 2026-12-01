@@ -5,16 +5,19 @@
 //! a CA of the gateway's own, kept beside the database. For a tunnel to
 //! such a host, the proxy answers the agent's TLS with a certificate for
 //! the host made by that CA, offers HTTP/1.1 only, and sends each request
-//! on over TLS verified against the system's roots. In each request it
-//! replaces the placeholders with the values in the request target and the
-//! header values (Basic credentials decoded and encoded again), never in a
-//! body: a value put into a body could be posted where the agent reads it
-//! back (a gist, an issue). A request whose `Host` names another host is
-//! refused, as a shared front could route it there. In the response
-//! headers, a value goes back to its placeholder; a host that echoes the
-//! request in a response body would show the value, which is the owner's
-//! to weigh in binding a secret to it. Every other tunnel stays closed to
-//! the proxy, as before.
+//! on over TLS verified against the system's roots. It puts a value in
+//! only where a credential goes, and only for a placeholder that is all of
+//! it: `Authorization` after its scheme (Basic decoded, as user or
+//! password), another header's whole value, or a query parameter named as
+//! a key (`key`, `api_key`, `token`, ...). Never in the path, in other
+//! text or in a body: a value put there could be posted where the agent
+//! reads it back (a message's text, a file's name, a gist, a URL another
+//! service fetches). A request must have one `Host`, naming the tunnel's
+//! host, as a shared front could route it elsewhere. In the response
+//! headers, a value goes back to its placeholder, as it is, URL-escaped
+//! and base64-encoded; a host that echoes a request in a response body
+//! would show the value, which is the owner's to weigh in binding a secret
+//! to it. Every other tunnel stays closed to the proxy, as before.
 
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -236,12 +239,14 @@ impl Opener {
     }
 
     /// Serve the agent's tunnel to `host`, which the proxy has answered
-    /// with 200: its TLS, then its requests, with `bound` put in.
+    /// with 200: its TLS, then its requests, with the agent's secrets bound
+    /// to the host put in, as they are when each request is sent.
     pub async fn open(
         self: Arc<Self>,
         client: TcpStream,
         host: String,
-        bound: Vec<Bound>,
+        agent_id: havn_core::AgentId,
+        secrets: crate::secrets::SecretStore,
     ) -> Result<(), String> {
         let acceptor = tokio_rustls::TlsAcceptor::from(self.server_config(&host)?);
         let tls = tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(client))
@@ -251,7 +256,8 @@ impl Opener {
         let tunnel = Arc::new(Tunnel {
             opener: Arc::clone(&self),
             host,
-            bound,
+            agent_id,
+            secrets,
             upstream: tokio::sync::Mutex::new(None),
         });
         let service = hyper::service::service_fn(move |request| {
@@ -288,12 +294,14 @@ impl Opener {
     }
 }
 
-/// One opened tunnel: its host, the secrets put in, and its connection to
-/// the host, made at the first request and again when the host closes it.
+/// One opened tunnel: its host, whose secrets are put in, and its
+/// connection to the host, made at the first request and again when the
+/// host closes it.
 struct Tunnel {
     opener: Arc<Opener>,
     host: String,
-    bound: Vec<Bound>,
+    agent_id: havn_core::AgentId,
+    secrets: crate::secrets::SecretStore,
     upstream: tokio::sync::Mutex<Option<SendRequest<Incoming>>>,
 }
 
@@ -319,26 +327,39 @@ impl Tunnel {
         mut request: Request<Incoming>,
     ) -> Result<Response<Body>, (StatusCode, String)> {
         let refused = |why: String| (StatusCode::BAD_REQUEST, why);
+        let elsewhere = || refused(format!("this tunnel goes to {} only", self.host));
         if let Some(authority) = request.uri().authority()
             && !names_host(authority.as_str(), &self.host)
         {
-            return Err(refused(format!("this tunnel goes to {} only", self.host)));
+            return Err(elsewhere());
         }
-        match request.headers().get(header::HOST).map(HeaderValue::to_str) {
-            Some(Ok(named)) if names_host(named, &self.host) => {}
-            None if request.uri().authority().is_some() => {}
-            _ => return Err(refused(format!("this tunnel goes to {} only", self.host))),
+        // One Host, naming the tunnel's: a second could route the request
+        // elsewhere behind a shared front. It goes on as the tunnel's.
+        let mut named = request.headers().get_all(header::HOST).iter();
+        match (named.next().map(HeaderValue::to_str), named.next()) {
+            (Some(Ok(host)), None) if names_host(host, &self.host) => {}
+            (None, None) if request.uri().authority().is_some() => {}
+            _ => return Err(elsewhere()),
         }
-        let target = request
-            .uri()
-            .path_and_query()
-            .map_or("/", hyper::http::uri::PathAndQuery::as_str);
-        if let Some(target) = put_values(target, &self.bound, true) {
-            *request.uri_mut() = target
-                .parse()
+        let host = HeaderValue::from_str(&self.host).map_err(|e| refused(e.to_string()))?;
+        request.headers_mut().insert(header::HOST, host);
+        // Read for each request: a secret removed, changed or unbound since
+        // the tunnel opened is no longer put in.
+        let bound = self.secrets.bound(self.agent_id, &self.host).await;
+        if let Some(query) = request.uri().query()
+            && let Some(query) = put_in_query(query, &bound)
+        {
+            let mut parts = request.uri().clone().into_parts();
+            let target = format!("{}?{query}", request.uri().path());
+            parts.path_and_query = Some(
+                target
+                    .parse()
+                    .map_err(|_| refused("a secret's value does not fit in the URL".into()))?,
+            );
+            *request.uri_mut() = hyper::Uri::from_parts(parts)
                 .map_err(|_| refused("a secret's value does not fit in the URL".into()))?;
         }
-        put_in_headers(request.headers_mut(), &self.bound).map_err(refused)?;
+        put_in_headers(request.headers_mut(), &bound).map_err(refused)?;
         let upgrading = request.headers().contains_key(header::UPGRADE);
         let client_side = upgrading.then(|| hyper::upgrade::on(&mut request));
         let mut slot = self.upstream.lock().await;
@@ -362,7 +383,7 @@ impl Tunnel {
             *slot = Some(sender);
         }
         drop(slot);
-        hide_in_headers(response.headers_mut(), &self.bound);
+        hide_in_headers(response.headers_mut(), &bound);
         if response.status() == StatusCode::SWITCHING_PROTOCOLS
             && let Some(client_side) = client_side
         {
@@ -397,23 +418,48 @@ fn names_host(authority: &str, host: &str) -> bool {
     name.trim_end_matches('.') == host
 }
 
-/// `text` with each placeholder of `bound` in it replaced by its value,
-/// escaped for a URL when `in_url`; `None` when none is in it.
-fn put_values(text: &str, bound: &[Bound], in_url: bool) -> Option<String> {
-    let mut out = text.to_string();
+/// The value of the secret whose placeholder is all of `text`.
+fn whole<'a>(text: &str, bound: &'a [Bound]) -> Option<&'a Bound> {
+    bound.iter().find(|b| b.placeholder == text)
+}
+
+/// Query parameters a value is put in, named as APIs name a key; compared
+/// in lowercase, without `_` and `-`.
+const KEY_PARAMETERS: [&str; 7] = [
+    "key",
+    "apikey",
+    "token",
+    "accesstoken",
+    "authtoken",
+    "auth",
+    "secret",
+];
+
+/// `query` with the value put in each parameter named as a key whose value
+/// is all a placeholder; `None` when there is none.
+fn put_in_query(query: &str, bound: &[Bound]) -> Option<String> {
     let mut changed = false;
-    for b in bound {
-        if out.contains(&b.placeholder) {
-            let value = if in_url {
-                escape_for_url(&b.value)
-            } else {
-                b.value.clone()
+    let pairs: Vec<String> = query
+        .split('&')
+        .map(|pair| {
+            let Some((name, value)) = pair.split_once('=') else {
+                return pair.to_string();
             };
-            out = out.replace(&b.placeholder, &value);
-            changed = true;
-        }
-    }
-    changed.then_some(out)
+            let key: String = name
+                .chars()
+                .filter(|c| !matches!(c, '_' | '-'))
+                .collect::<String>()
+                .to_ascii_lowercase();
+            match whole(value, bound) {
+                Some(b) if KEY_PARAMETERS.contains(&key.as_str()) => {
+                    changed = true;
+                    format!("{name}={}", escape_for_url(&b.value))
+                }
+                _ => pair.to_string(),
+            }
+        })
+        .collect();
+    changed.then(|| pairs.join("&"))
 }
 
 /// `value` with what a URL cannot carry as it is percent-encoded.
@@ -429,35 +475,52 @@ fn escape_for_url(value: &str) -> String {
     out
 }
 
-/// Put the values of `bound` in for their placeholders in the header
-/// values, Basic credentials decoded first.
+/// What a header carries in place of placeholders, put only where a
+/// credential goes: the credentials of `Authorization` after its scheme
+/// (Basic decoded, as user or password), and any other header whose whole
+/// value is a placeholder. A placeholder within other text is left as it
+/// is: a value put there could be posted where the agent reads it back.
+fn credential(name: &header::HeaderName, text: &str, bound: &[Bound]) -> Option<String> {
+    if *name == header::HOST {
+        return None;
+    }
+    if *name == header::AUTHORIZATION {
+        let (scheme, credentials) = text.split_once(' ')?;
+        let credentials = credentials.trim();
+        if scheme.eq_ignore_ascii_case("basic") {
+            let raw = base64::engine::general_purpose::STANDARD
+                .decode(credentials)
+                .ok()?;
+            let pair = String::from_utf8(raw).ok()?;
+            let (user, password) = pair.split_once(':')?;
+            let user_value = whole(user, bound).map(|b| b.value.as_str());
+            let password_value = whole(password, bound).map(|b| b.value.as_str());
+            if user_value.is_none() && password_value.is_none() {
+                return None;
+            }
+            let pair = format!(
+                "{}:{}",
+                user_value.unwrap_or(user),
+                password_value.unwrap_or(password)
+            );
+            return Some(format!(
+                "{scheme} {}",
+                base64::engine::general_purpose::STANDARD.encode(pair)
+            ));
+        }
+        return whole(credentials, bound).map(|b| format!("{scheme} {}", b.value));
+    }
+    whole(text.trim(), bound).map(|b| b.value.clone())
+}
+
+/// Put the values of `bound` in where the headers carry a placeholder as a
+/// credential.
 fn put_in_headers(headers: &mut HeaderMap, bound: &[Bound]) -> Result<(), String> {
     for (name, value) in headers.iter_mut() {
         let Ok(text) = value.to_str() else {
             continue;
         };
-        let basic = (*name == header::AUTHORIZATION)
-            .then(|| {
-                text.get(..6)
-                    .filter(|s| s.eq_ignore_ascii_case("basic "))
-                    .map(|_| &text[6..])
-            })
-            .flatten();
-        let changed = match basic {
-            Some(encoded) => base64::engine::general_purpose::STANDARD
-                .decode(encoded.trim())
-                .ok()
-                .and_then(|raw| String::from_utf8(raw).ok())
-                .and_then(|pair| put_values(&pair, bound, false))
-                .map(|pair| {
-                    format!(
-                        "Basic {}",
-                        base64::engine::general_purpose::STANDARD.encode(pair)
-                    )
-                }),
-            None => put_values(text, bound, false),
-        };
-        if let Some(changed) = changed {
+        if let Some(changed) = credential(name, text, bound) {
             *value = HeaderValue::from_str(&changed)
                 .map_err(|_| format!("a secret's value does not fit in the {name} header"))?;
         }
@@ -465,23 +528,54 @@ fn put_in_headers(headers: &mut HeaderMap, bound: &[Bound]) -> Result<(), String
     Ok(())
 }
 
-/// Put the placeholders of `bound` back for their values in the header
-/// values of a response.
+/// `haystack` with each `needle` in it replaced by `with`.
+fn replace_bytes(haystack: &[u8], needle: &[u8], with: &[u8]) -> Option<Vec<u8>> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(haystack.len());
+    let mut changed = false;
+    let mut i = 0;
+    while i < haystack.len() {
+        if haystack[i..].starts_with(needle) {
+            out.extend_from_slice(with);
+            i += needle.len();
+            changed = true;
+        } else {
+            out.push(haystack[i]);
+            i += 1;
+        }
+    }
+    changed.then_some(out)
+}
+
+/// Put the placeholders of `bound` back for their values in a response's
+/// header values: as they are, URL-escaped and base64-encoded.
 fn hide_in_headers(headers: &mut HeaderMap, bound: &[Bound]) {
     for value in headers.values_mut() {
-        let Ok(text) = value.to_str() else {
-            continue;
-        };
-        let mut out = text.to_string();
+        let mut bytes = value.as_bytes().to_vec();
+        let mut changed = false;
         for b in bound {
-            if b.value.chars().count() >= MIN_HIDDEN_CHARS && out.contains(&b.value) {
-                out = out.replace(&b.value, &b.placeholder);
+            if b.value.chars().count() < MIN_HIDDEN_CHARS {
+                continue;
+            }
+            let forms = [
+                b.value.clone(),
+                escape_for_url(&b.value),
+                base64::engine::general_purpose::STANDARD.encode(&b.value),
+            ];
+            for form in forms {
+                if let Some(hidden) =
+                    replace_bytes(&bytes, form.as_bytes(), b.placeholder.as_bytes())
+                {
+                    bytes = hidden;
+                    changed = true;
+                }
             }
         }
-        if out != text
-            && let Ok(hidden) = HeaderValue::from_str(&out)
-        {
-            *value = hidden;
+        if changed {
+            *value = HeaderValue::from_bytes(&bytes)
+                .unwrap_or_else(|_| HeaderValue::from_static("[secret]"));
         }
     }
 }
@@ -492,51 +586,100 @@ mod tests {
 
     use super::*;
 
+    const PLACEHOLDER: &str = "havn-secret-github-0a1b2c3d4e5f";
+
     fn github() -> Vec<Bound> {
         vec![Bound {
             name: "github".into(),
-            placeholder: "havn-secret-github-0a1b2c3d4e5f".into(),
+            placeholder: PLACEHOLDER.into(),
             value: "ghp_real/value+1".into(),
         }]
     }
 
-    #[test]
-    fn values_go_into_headers_and_the_url_and_back_out_of_responses() {
-        let bound = github();
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            header::AUTHORIZATION,
-            HeaderValue::from_static("Bearer havn-secret-github-0a1b2c3d4e5f"),
-        );
-        headers.insert("x-other", HeaderValue::from_static("plain"));
-        put_in_headers(&mut headers, &bound).unwrap();
-        assert_eq!(headers[header::AUTHORIZATION], "Bearer ghp_real/value+1");
-        assert_eq!(headers["x-other"], "plain");
+    fn sent(headers: &[(&'static str, String)]) -> HeaderMap {
+        let mut map = HeaderMap::new();
+        for (name, value) in headers {
+            map.append(*name, HeaderValue::from_str(value).unwrap());
+        }
+        put_in_headers(&mut map, &github()).unwrap();
+        map
+    }
 
-        let basic = base64::engine::general_purpose::STANDARD
-            .encode("x-access-token:havn-secret-github-0a1b2c3d4e5f");
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            header::AUTHORIZATION,
-            HeaderValue::from_str(&format!("Basic {basic}")).unwrap(),
+    #[test]
+    fn values_go_where_a_credential_goes_only() {
+        let headers = sent(&[
+            ("authorization", format!("Bearer {PLACEHOLDER}")),
+            ("x-api-key", PLACEHOLDER.to_string()),
+            ("x-title", format!("my token is {PLACEHOLDER}")),
+            ("cookie", format!("t={PLACEHOLDER}")),
+        ]);
+        assert_eq!(headers["authorization"], "Bearer ghp_real/value+1");
+        assert_eq!(headers["x-api-key"], "ghp_real/value+1");
+        assert_eq!(
+            headers["x-title"],
+            format!("my token is {PLACEHOLDER}").as_str()
         );
-        put_in_headers(&mut headers, &bound).unwrap();
-        let sent = headers[header::AUTHORIZATION].to_str().unwrap();
-        let pair = base64::engine::general_purpose::STANDARD
-            .decode(sent.strip_prefix("Basic ").unwrap())
-            .unwrap();
-        assert_eq!(pair, b"x-access-token:ghp_real/value+1");
+        assert_eq!(headers["cookie"], format!("t={PLACEHOLDER}").as_str());
+
+        let basic = |pair: &str| {
+            let encoded = base64::engine::general_purpose::STANDARD.encode(pair);
+            let headers = sent(&[("authorization", format!("Basic {encoded}"))]);
+            let out = headers["authorization"].to_str().unwrap().to_string();
+            let raw = base64::engine::general_purpose::STANDARD
+                .decode(out.strip_prefix("Basic ").unwrap())
+                .unwrap();
+            String::from_utf8(raw).unwrap()
+        };
+        assert_eq!(
+            basic(&format!("x-access-token:{PLACEHOLDER}")),
+            "x-access-token:ghp_real/value+1"
+        );
+        assert_eq!(basic(&format!("{PLACEHOLDER}:")), "ghp_real/value+1:");
+        assert_eq!(
+            basic(&format!("me:pre-{PLACEHOLDER}")),
+            format!("me:pre-{PLACEHOLDER}")
+        );
 
         assert_eq!(
-            put_values("/v1?key=havn-secret-github-0a1b2c3d4e5f", &bound, true).as_deref(),
-            Some("/v1?key=ghp_real%2Fvalue%2B1")
+            put_in_query(&format!("api_key={PLACEHOLDER}&q=1"), &github()).as_deref(),
+            Some("api_key=ghp_real%2Fvalue%2B1&q=1")
         );
-        assert_eq!(put_values("/v1?key=other", &bound, true), None);
+        // Not in a parameter that carries content, nor within other text.
+        assert_eq!(
+            put_in_query(&format!("text={PLACEHOLDER}"), &github()),
+            None
+        );
+        assert_eq!(
+            put_in_query(&format!("token=x{PLACEHOLDER}"), &github()),
+            None
+        );
+    }
 
+    #[test]
+    fn values_are_hidden_in_response_headers_in_each_form() {
         let mut response = HeaderMap::new();
         response.insert("x-echo", HeaderValue::from_static("token ghp_real/value+1"));
-        hide_in_headers(&mut response, &bound);
-        assert_eq!(response["x-echo"], "token havn-secret-github-0a1b2c3d4e5f");
+        response.insert(
+            "location",
+            HeaderValue::from_static("https://x.example/?t=ghp_real%2Fvalue%2B1"),
+        );
+        let encoded = base64::engine::general_purpose::STANDARD.encode("ghp_real/value+1");
+        response.insert("x-b64", HeaderValue::from_str(&encoded).unwrap());
+        response.insert(
+            "x-bytes",
+            HeaderValue::from_bytes(b"\xffghp_real/value+1").unwrap(),
+        );
+        hide_in_headers(&mut response, &github());
+        assert_eq!(response["x-echo"], format!("token {PLACEHOLDER}").as_str());
+        assert_eq!(
+            response["location"],
+            format!("https://x.example/?t={PLACEHOLDER}").as_str()
+        );
+        assert_eq!(response["x-b64"], PLACEHOLDER);
+        assert_eq!(
+            response["x-bytes"].as_bytes(),
+            [b"\xff".as_slice(), PLACEHOLDER.as_bytes()].concat()
+        );
     }
 
     #[test]
