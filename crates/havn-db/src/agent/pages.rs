@@ -22,6 +22,8 @@ pub const MAX_DOMAIN_CHARS: usize = 60;
 pub const MAX_BODY_BYTES: usize = 100 * 1024;
 /// Pages an agent keeps, at most.
 pub const MAX_PAGES: u32 = 500;
+/// Earlier versions kept of a page, at most: the older go.
+pub const MAX_VERSIONS: u32 = 20;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, sqlx::FromRow)]
 pub struct Page {
@@ -34,6 +36,20 @@ pub struct Page {
     pub set_by_owner: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+impl Page {
+    /// What a writer gives back to say which version it read: a write
+    /// over another one is refused.
+    #[must_use]
+    pub fn version(&self) -> String {
+        stamp(self.updated_at)
+    }
+}
+
+/// `at` as the database writes its own times.
+fn stamp(at: DateTime<Utc>) -> String {
+    at.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
 }
 
 /// What the index shows of a page.
@@ -71,6 +87,35 @@ pub struct NewPage<'a> {
     pub body: &'a str,
 }
 
+/// Which page a write is over: one writer at a time, each knowing what it
+/// replaces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Over<'a> {
+    /// Whatever is there: the owner's own edit.
+    Any,
+    /// The version read ([`Page::version`]), or no page when `None`.
+    Read(Option<&'a str>),
+}
+
+/// What a write did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Written {
+    Created {
+        id: String,
+    },
+    Replaced {
+        id: String,
+        was_chars: usize,
+    },
+    Unchanged {
+        id: String,
+    },
+    /// The page is not the version the writer read: nothing written.
+    Stale {
+        now: Option<String>,
+    },
+}
+
 /// Why `page` cannot be saved, if it cannot.
 pub fn check(page: &NewPage<'_>) -> std::result::Result<(), String> {
     check_slug(page.slug)?;
@@ -82,12 +127,9 @@ pub fn check(page: &NewPage<'_>) -> std::result::Result<(), String> {
             "the summary is one sentence of 1 to {MAX_SUMMARY_CHARS} characters"
         ));
     }
-    if page.summary.contains('\n') || page.title.contains('\n') {
-        return Err("the title and summary are one line each".into());
-    }
-    if page.domain.chars().count() > MAX_DOMAIN_CHARS || page.domain.contains('\n') {
+    if page.domain.chars().count() > MAX_DOMAIN_CHARS {
         return Err(format!(
-            "the domain is one line of at most {MAX_DOMAIN_CHARS} characters"
+            "the domain is at most {MAX_DOMAIN_CHARS} characters"
         ));
     }
     if page.body.trim().is_empty() {
@@ -121,30 +163,52 @@ pub fn check_slug(slug: &str) -> std::result::Result<(), String> {
     }
 }
 
-/// The slugs `body` links to with `[[slug]]`, each once, in order.
+/// `text` as one line: every run of whitespace, line breaks of any kind
+/// among them, one space. Text shown in a prompt's list cannot start a
+/// section of its own.
+#[must_use]
+pub fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The slugs `body` links to with `[[slug]]`, each once, in order. A
+/// stray `[[` does not swallow the link after it.
 #[must_use]
 pub fn links(body: &str) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
     let mut rest = body;
-    while let Some(start) = rest.find("[[") {
-        let after = &rest[start + 2..];
-        let Some(end) = after.find("]]") else {
-            break;
-        };
-        let slug = after[..end].trim();
-        if check_slug(slug).is_ok() && !found.iter().any(|s| s == slug) {
-            found.push(slug.to_string());
+    while let Some(end) = rest.find("]]") {
+        if let Some(start) = rest[..end].rfind("[[") {
+            let slug = &rest[start + 2..end];
+            if check_slug(slug).is_ok() && !found.iter().any(|s| s == slug) {
+                found.push(slug.to_string());
+            }
         }
-        rest = &after[end + 2..];
+        rest = &rest[end + 2..];
     }
     found
 }
 
-/// Save `page` under its slug: a new page, or a new version of the one
-/// there, the version it replaces kept. `by_owner`: written on the
-/// dashboard. The page's id. A page written again as it is changes
-/// nothing. Refused past [`MAX_PAGES`].
-pub async fn write(pool: &SqlitePool, page: NewPage<'_>, by_owner: bool) -> Result<String> {
+/// Save `page` under its slug over `over`: a new page, or a new version
+/// of the one there, the version it replaces kept ([`MAX_VERSIONS`] of
+/// them). `by_owner`: written on the dashboard. A page written again as
+/// it is changes nothing. Refused past [`MAX_PAGES`]. The domain is kept
+/// lower-case, and title, summary and domain as one line each.
+pub async fn write(
+    pool: &SqlitePool,
+    page: NewPage<'_>,
+    by_owner: bool,
+    over: Over<'_>,
+) -> Result<Written> {
+    let title = one_line(page.title);
+    let summary = one_line(page.summary);
+    let domain = one_line(page.domain).to_lowercase();
+    let page = NewPage {
+        title: &title,
+        summary: &summary,
+        domain: &domain,
+        ..page
+    };
     check(&page).map_err(|message| DbError::InvalidValue {
         column: "memory_pages",
         message,
@@ -154,7 +218,14 @@ pub async fn write(pool: &SqlitePool, page: NewPage<'_>, by_owner: bool) -> Resu
         .bind(page.slug)
         .fetch_optional(&mut *tx)
         .await?;
-    let id = match current {
+    if let Over::Read(read) = over
+        && current.as_ref().map(Page::version).as_deref() != read
+    {
+        return Ok(Written::Stale {
+            now: current.as_ref().map(Page::version),
+        });
+    }
+    let written = match current {
         Some(old)
             if old.title == page.title
                 && old.summary == page.summary
@@ -162,7 +233,7 @@ pub async fn write(pool: &SqlitePool, page: NewPage<'_>, by_owner: bool) -> Resu
                 && old.body == page.body
                 && (old.set_by_owner || !by_owner) =>
         {
-            old.id
+            Written::Unchanged { id: old.id }
         }
         Some(old) => {
             keep_version(&mut tx, &old, "replaced").await?;
@@ -179,7 +250,10 @@ pub async fn write(pool: &SqlitePool, page: NewPage<'_>, by_owner: bool) -> Resu
             .bind(&old.id)
             .execute(&mut *tx)
             .await?;
-            old.id
+            Written::Replaced {
+                was_chars: old.body.chars().count(),
+                id: old.id,
+            }
         }
         None => {
             let (count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM memory_pages")
@@ -207,11 +281,11 @@ pub async fn write(pool: &SqlitePool, page: NewPage<'_>, by_owner: bool) -> Resu
             .bind(by_owner)
             .execute(&mut *tx)
             .await?;
-            id
+            Written::Created { id }
         }
     };
     tx.commit().await?;
-    Ok(id)
+    Ok(written)
 }
 
 async fn keep_version(tx: &mut sqlx::SqliteConnection, page: &Page, ended_by: &str) -> Result<()> {
@@ -228,8 +302,17 @@ async fn keep_version(tx: &mut sqlx::SqliteConnection, page: &Page, ended_by: &s
     .bind(&page.domain)
     .bind(&page.body)
     .bind(page.set_by_owner)
-    .bind(page.updated_at)
+    .bind(stamp(page.updated_at))
     .bind(ended_by)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "DELETE FROM memory_page_versions WHERE slug = ?1 AND id NOT IN \
+         (SELECT id FROM memory_page_versions WHERE slug = ?1 \
+          ORDER BY ended_at DESC, id DESC LIMIT ?2)",
+    )
+    .bind(&page.slug)
+    .bind(MAX_VERSIONS)
     .execute(&mut *tx)
     .await?;
     Ok(())
@@ -243,12 +326,25 @@ pub async fn get(pool: &SqlitePool, slug: &str) -> Result<Option<Page>> {
         .await?)
 }
 
+const HEAD: &str = "SELECT slug, title, summary, domain, updated_at, length(body) AS chars \
+                    FROM memory_pages ";
+
 /// The pages' heads, by domain then slug, at most `limit`.
 pub async fn list(pool: &SqlitePool, limit: u32) -> Result<Vec<PageHead>> {
-    Ok(sqlx::query_as(
-        "SELECT slug, title, summary, domain, updated_at, length(body) AS chars \
-         FROM memory_pages ORDER BY domain, slug LIMIT ?1",
-    )
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "{HEAD}ORDER BY domain, slug LIMIT ?1"
+    )))
+    .bind(limit)
+    .fetch_all(pool)
+    .await?)
+}
+
+/// The heads of the pages written last, the newest first, at most
+/// `limit`.
+pub async fn list_recent(pool: &SqlitePool, limit: u32) -> Result<Vec<PageHead>> {
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "{HEAD}ORDER BY updated_at DESC, slug LIMIT ?1"
+    )))
     .bind(limit)
     .fetch_all(pool)
     .await?)
@@ -294,6 +390,9 @@ pub async fn search(pool: &SqlitePool, query: &str, limit: u32) -> Result<Vec<Pa
         return Ok(Vec::new());
     }
     let joined = if how == Terms::All { " AND " } else { " OR " };
+    // Each column on its own: no text of the whole page is built.
+    const HAS: &str = "(p.title LIKE ? ESCAPE '\\' OR p.summary LIKE ? ESCAPE '\\' \
+                       OR p.body LIKE ? ESCAPE '\\')";
     let mut sql = String::new();
     if !long.is_empty() {
         sql.push_str(
@@ -308,17 +407,14 @@ pub async fn search(pool: &SqlitePool, query: &str, limit: u32) -> Result<Vec<Pa
     if !long.is_empty() {
         sql.push_str("LEFT JOIN m ON m.rowid = p.rowid ");
     }
-    const TEXT: &str = "(p.title || ' ' || p.summary || ' ' || p.body)";
-    let mut any: Vec<String> = Vec::new();
+    let mut any: Vec<&str> = Vec::new();
     if !long.is_empty() {
-        any.push("m.rowid IS NOT NULL".into());
+        any.push("m.rowid IS NOT NULL");
     }
-    any.extend(short.iter().map(|_| format!("{TEXT} LIKE ? ESCAPE '\\'")));
+    any.extend(short.iter().map(|_| HAS));
     sql.push_str("WHERE ");
-    sql.push_str(&any.join(if how == Terms::All { " AND " } else { " OR " }));
-    let hits: Vec<String> = (0..long.len() + short.len())
-        .map(|_| format!("({TEXT} LIKE ? ESCAPE '\\')"))
-        .collect();
+    sql.push_str(&any.join(joined));
+    let hits: Vec<&str> = (0..long.len() + short.len()).map(|_| HAS).collect();
     sql.push_str(" ORDER BY (");
     sql.push_str(&hits.join(" + "));
     sql.push_str(") DESC, ");
@@ -331,11 +427,9 @@ pub async fn search(pool: &SqlitePool, query: &str, limit: u32) -> Result<Vec<Pa
         let phrases: Vec<String> = long.iter().map(|t| conversations::phrase_of(t)).collect();
         q = q.bind(phrases.join(joined));
     }
-    for term in &short {
-        q = q.bind(conversations::like_of(term));
-    }
-    for term in long.iter().chain(short.iter()) {
-        q = q.bind(conversations::like_of(term));
+    for term in short.iter().chain(long.iter().chain(short.iter())) {
+        let like = conversations::like_of(term);
+        q = q.bind(like.clone()).bind(like.clone()).bind(like);
     }
     Ok(q.bind(limit).fetch_all(pool).await?)
 }
@@ -411,8 +505,17 @@ mod tests {
             slug,
             title: "Kestrel hosting",
             summary: "Where Kestrel runs and how it is deployed.",
-            domain: "infrastructure",
+            domain: "Infrastructure",
             body,
+        }
+    }
+
+    fn id_of(written: &Written) -> &str {
+        match written {
+            Written::Created { id } | Written::Replaced { id, .. } | Written::Unchanged { id } => {
+                id
+            }
+            Written::Stale { .. } => panic!("stale: {written:?}"),
         }
     }
 
@@ -433,42 +536,100 @@ mod tests {
             links("See [[kestrel]] and [[neon-db]], [[kestrel]] again, [[Not A Slug]]."),
             ["kestrel", "neon-db"]
         );
+        assert_eq!(links("see [[ and [[kestrel]], [[a [[b]]"), ["kestrel", "b"]);
+        assert!(
+            links("[[ kestrel ]]").is_empty(),
+            "as written, as linked_from finds it"
+        );
         assert!(check(&page("x", " ")).is_err(), "no text");
         let big = "a".repeat(MAX_BODY_BYTES + 1);
         assert!(check(&page("x", &big)).is_err(), "too big");
+        assert_eq!(one_line("a\r\n\u{2028}b\u{85}  c"), "a b c");
+    }
+
+    #[tokio::test]
+    async fn a_writer_replaces_only_the_version_it_read() {
+        let pool = connect_in_memory().await.expect("connect");
+        let created = write(
+            &pool,
+            page("kestrel-hosting", "Hetzner"),
+            false,
+            Over::Read(None),
+        )
+        .await
+        .expect("write");
+        assert!(matches!(created, Written::Created { .. }), "{created:?}");
+        // Another writer that read nothing: refused.
+        let blind = write(
+            &pool,
+            page("kestrel-hosting", "Render"),
+            false,
+            Over::Read(None),
+        )
+        .await
+        .expect("write");
         assert!(
-            check(&NewPage {
-                summary: "two\nlines",
-                ..page("x", "body")
-            })
-            .is_err()
+            matches!(blind, Written::Stale { now: Some(_) }),
+            "{blind:?}"
         );
+        let read = get(&pool, "kestrel-hosting")
+            .await
+            .expect("get")
+            .expect("page");
+        assert_eq!(read.domain, "infrastructure", "lower-case");
+        let version = read.version();
+        let replaced = write(
+            &pool,
+            page("kestrel-hosting", "Fly.io. Was Hetzner until 2026-11-20."),
+            false,
+            Over::Read(Some(&version)),
+        )
+        .await
+        .expect("write");
+        assert_eq!(
+            replaced,
+            Written::Replaced {
+                id: read.id.clone(),
+                was_chars: 7
+            }
+        );
+        // The version read is gone now: a second write on it is refused.
+        let late = write(
+            &pool,
+            page("kestrel-hosting", "Render"),
+            false,
+            Over::Read(Some(&version)),
+        )
+        .await
+        .expect("write");
+        assert!(matches!(late, Written::Stale { .. }), "{late:?}");
+        let again = get(&pool, "kestrel-hosting")
+            .await
+            .expect("get")
+            .expect("page");
+        let same = write(
+            &pool,
+            page("kestrel-hosting", "Fly.io. Was Hetzner until 2026-11-20."),
+            false,
+            Over::Read(Some(&again.version())),
+        )
+        .await
+        .expect("write");
+        assert_eq!(same, Written::Unchanged { id: read.id });
     }
 
     #[tokio::test]
     async fn a_page_keeps_its_versions_and_its_last_when_forgotten() {
         let pool = connect_in_memory().await.expect("connect");
-        let id = write(
+        let first = write(
             &pool,
             page("kestrel-hosting", "Hetzner, Falkenstein"),
             false,
+            Over::Any,
         )
         .await
         .expect("write");
-        let again = write(
-            &pool,
-            page("kestrel-hosting", "Hetzner, Falkenstein"),
-            false,
-        )
-        .await
-        .expect("write");
-        assert_eq!(again, id, "the same page, unchanged");
-        assert!(
-            versions(&pool, "kestrel-hosting", 10)
-                .await
-                .expect("versions")
-                .is_empty()
-        );
+        let id = id_of(&first).to_string();
         let moved = write(
             &pool,
             page(
@@ -476,15 +637,11 @@ mod tests {
                 "Fly.io, Amsterdam. Was Hetzner until 2026-11-20.",
             ),
             false,
+            Over::Any,
         )
         .await
         .expect("write");
-        assert_eq!(moved, id, "a new version of the page, same id");
-        let now = get(&pool, "kestrel-hosting")
-            .await
-            .expect("get")
-            .expect("page");
-        assert!(now.body.starts_with("Fly.io"));
+        assert_eq!(id_of(&moved), id, "a new version of the page, same id");
         let kept = versions(&pool, "kestrel-hosting", 10)
             .await
             .expect("versions");
@@ -500,6 +657,7 @@ mod tests {
                 "Fly.io, Amsterdam. Was Hetzner until 2026-11-20.",
             ),
             true,
+            Over::Any,
         )
         .await
         .expect("write");
@@ -520,6 +678,25 @@ mod tests {
         assert_eq!(kept.len(), 3);
         assert_eq!(kept[0].ended_by, "forgotten");
         assert!(kept[0].set_by_owner);
+
+        // At most MAX_VERSIONS are kept.
+        for n in 0..MAX_VERSIONS + 5 {
+            write(
+                &pool,
+                page("kestrel-hosting", &format!("v{n}")),
+                false,
+                Over::Any,
+            )
+            .await
+            .expect("write");
+        }
+        assert_eq!(
+            versions(&pool, "kestrel-hosting", 100)
+                .await
+                .expect("versions")
+                .len(),
+            MAX_VERSIONS as usize
+        );
     }
 
     #[tokio::test]
@@ -535,6 +712,7 @@ mod tests {
                 body: "A Go API. Hosting: see [[kestrel-hosting]]. Database: [[neon]].",
             },
             false,
+            Over::Any,
         )
         .await
         .expect("write");
@@ -545,6 +723,7 @@ mod tests {
                 "Runs on Fly.io in Amsterdam; staging Postgres on port 6544.",
             ),
             false,
+            Over::Any,
         )
         .await
         .expect("write");
@@ -558,6 +737,7 @@ mod tests {
                 body: "12 月 9 号到 12 号在鹿特丹。",
             },
             false,
+            Over::Any,
         )
         .await
         .expect("write");
@@ -568,6 +748,8 @@ mod tests {
             ["rotterdam-fair", "kestrel-hosting", "kestrel"],
             "by domain, then slug"
         );
+        let recent = list_recent(&pool, 1).await.expect("recent");
+        assert_eq!(recent[0].slug, "rotterdam-fair", "the newest first");
         let port = search(&pool, "What port does staging Postgres use?", 10)
             .await
             .expect("search");
@@ -613,13 +795,14 @@ mod tests {
             .await
             .expect("record")
             .expect("turn");
-        let id = write(&pool, page("kestrel-hosting", "Fly.io"), false)
+        let written = write(&pool, page("kestrel-hosting", "Fly.io"), false, Over::Any)
             .await
             .expect("write");
-        note_source(&pool, &id, &turn).await.expect("note");
-        note_source(&pool, &id, "gone")
+        let id = id_of(&written);
+        note_source(&pool, id, &turn).await.expect("note");
+        note_source(&pool, id, "gone")
             .await
             .expect("a turn not there");
-        assert_eq!(sources(&pool, &id).await.expect("sources"), [turn]);
+        assert_eq!(sources(&pool, id).await.expect("sources"), [turn]);
     }
 }

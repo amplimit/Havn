@@ -1770,7 +1770,7 @@ function accessKey(a: Pick<Access, "scope" | "tool" | "input">): string {
 const EVERY_CONVERSATION = "*";
 
 /** Tools that read, which can be allowed in every conversation: those `Review::of` in the runtime's approvals.rs reviews after they run. */
-const READING_TOOLS = ["memory_search", "file_read", "file_find", "file_search"];
+const READING_TOOLS = ["memory_search", "page_read", "file_read", "file_find", "file_search"];
 
 /**
  * What is always allowed in conversations not the owner's (issue #255): a

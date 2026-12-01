@@ -3720,10 +3720,13 @@ const PAGES_INDEX_LINES: u32 = 200;
 const PAGES_INDEX_CHARS: usize = 8_000;
 
 /// The prompt section of the topic pages (issue #337): what they are for,
-/// and their index, one line a page grouped by domain, within
-/// [`PAGES_INDEX_LINES`] and [`PAGES_INDEX_CHARS`].
+/// and their index, one line a page grouped by domain: the pages written
+/// last, within [`PAGES_INDEX_LINES`] and [`PAGES_INDEX_CHARS`].
 async fn pages_index(pool: &sqlx::SqlitePool) -> Result<String, havn_db::DbError> {
-    let heads = havn_db::agent::pages::list(pool, PAGES_INDEX_LINES).await?;
+    use havn_db::agent::pages::{self, one_line};
+    let mut heads = pages::list_recent(pool, PAGES_INDEX_LINES + 1).await?;
+    let mut more = heads.len() > PAGES_INDEX_LINES as usize;
+    heads.truncate(PAGES_INDEX_LINES as usize);
     let mut out = String::from(lang().pick(
         "## Topic pages\n\nWhat needs more room than a fact (a project's state, how a setup \
          works, what was decided and why) goes on a topic page: one page a topic, linked to \
@@ -3738,30 +3741,44 @@ async fn pages_index(pool: &sqlx::SqlitePool) -> Result<String, havn_db::DbError
         out.push_str(lang().pick("\n(no pages yet)\n", "\n（还没有主题页）\n"));
         return Ok(out);
     }
+    // By domain, then slug; pages with none last.
+    heads.sort_by(|a, b| {
+        (a.domain.is_empty(), &a.domain, &a.slug).cmp(&(b.domain.is_empty(), &b.domain, &b.slug))
+    });
+    let more_line = lang().pick(
+        "- (more pages: memory_search finds them)\n",
+        "- （还有更多页：用 memory_search 查找）\n",
+    );
+    let budget = PAGES_INDEX_CHARS.saturating_sub(more_line.chars().count());
+    let mut used = out.chars().count();
     let mut domain: Option<&str> = None;
     for head in &heads {
+        let mut lines = String::new();
         if domain != Some(head.domain.as_str()) {
-            domain = Some(&head.domain);
             let name = if head.domain.is_empty() {
-                lang().pick("other", "其他")
+                lang().pick("other", "其他").to_string()
             } else {
-                &head.domain
+                one_line(&head.domain)
             };
-            let line = format!("\n### {name}\n");
-            if out.len() + line.len() > PAGES_INDEX_CHARS {
-                break;
-            }
-            out.push_str(&line);
+            lines.push_str(&format!("\n### {name}\n"));
         }
-        let line = format!("- [[{}]] {}: {}\n", head.slug, head.title, head.summary);
-        if out.len() + line.len() > PAGES_INDEX_CHARS {
-            out.push_str(lang().pick(
-                "- (more pages: memory_search finds them)\n",
-                "- （还有更多页：用 memory_search 查找）\n",
-            ));
+        lines.push_str(&format!(
+            "- [[{}]] {}: {}\n",
+            head.slug,
+            one_line(&head.title),
+            one_line(&head.summary)
+        ));
+        let chars = lines.chars().count();
+        if used + chars > budget {
+            more = true;
             break;
         }
-        out.push_str(&line);
+        used += chars;
+        out.push_str(&lines);
+        domain = Some(&head.domain);
+    }
+    if more {
+        out.push_str(more_line);
     }
     Ok(out)
 }
@@ -6581,7 +6598,7 @@ run ls"
 
     #[tokio::test]
     async fn the_pages_index_groups_pages_by_domain() {
-        use havn_db::agent::pages::{self, NewPage};
+        use havn_db::agent::pages::{self, NewPage, Over};
         let pool = havn_db::agent::connect_in_memory().await.expect("db");
         let empty = pages_index(&pool).await.expect("index");
         assert!(empty.contains("page_write"), "{empty}");
@@ -6600,6 +6617,7 @@ run ls"
                     body: "text",
                 },
                 false,
+                Over::Any,
             )
             .await
             .expect("write");
@@ -6607,7 +6625,7 @@ run ls"
         let index = pages_index(&pool).await.expect("index");
         let other = index.find("### other").expect("pages with no domain");
         let projects = index.find("### projects").expect("projects");
-        assert!(other < projects, "{index}");
+        assert!(projects < other, "pages with no domain last: {index}");
         assert!(
             index.contains("- [[kestrel]] kestrel: what it covers"),
             "{index}"

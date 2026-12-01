@@ -490,11 +490,11 @@ When the agent starts, the runtime reads every `skills/*/SKILL.md` and indexes i
 What needs more room than a fact goes on a topic page: a project's state, how a setup works, what was decided and why.
 
 - **Pages.** There is one page a topic, named by a slug (lower-case letters, digits and `-`). Each page has a title, a one-line summary and an optional domain, and it links to other pages with `[[slug]]`.
-- **The agent's tools.** The agent writes a page with `page_write` and reads one with `page_read`, which also lists the pages it links to and the pages that link to it. `page_forget` forgets a page.
-- **Searching.** `memory_search` finds pages by their words, as it finds facts.
-- **The index.** Like the saved facts, the index of pages is in every private chat of the owner's: one line a page, grouped by domain, up to 200 pages and 8,000 characters. A page itself is read when needed.
+- **The agent's tools.** The agent writes a page with `page_write` and reads one with `page_read`, which also lists the pages it links to and the pages that link to it. To change a page that exists, `page_write` needs the version `page_read` gave, so a page changed since is not overwritten. `page_forget` forgets a page.
+- **Searching.** In the owner's own private chats, `memory_search` finds pages by their words, as it finds facts, unless it is asked for some kinds of facts only.
+- **The index.** Like the saved facts, the index of pages is in every private chat of the owner's: one line a page, grouped by domain. It lists the pages written last, up to 200 of them and 8,000 characters, and says when there are more. A page itself is read when needed.
 - **Who can change them.** Pages are private. Only the owner's conversations write or forget them. In someone else's conversation, `page_read` waits for the owner's review, as `memory_search` does.
-- **History.** Each write keeps the version it replaced, and a forget keeps the last version.
+- **History.** Each write keeps the version it replaced, and a forget keeps the last version; the newest 20 versions of a page are kept.
 - **Size limits.** A page is at most 100 KB, and an agent keeps at most 500 pages.
 
 ## Dreaming

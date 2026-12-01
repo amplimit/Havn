@@ -404,10 +404,11 @@ impl Tool for MemorySearchTool {
     }
 
     fn description(&self) -> &'static str {
-        "Search active memory entries. Returns up to 10 hits ranked by \
-         relevance. Pass `kinds: [...]` to restrict to specific memory \
-         categories (e.g. only 'event' for 'what happened recently'). \
-         For what was said in earlier chats, use conversation_search."
+        "Search active memory entries, and in your owner's own chats your topic pages. \
+         Returns up to 10 facts ranked by relevance, and up to 5 pages. Pass `kinds: [...]` \
+         to restrict to specific memory categories (e.g. only 'event' for 'what happened \
+         recently'); pages are left out then. For what was said in earlier chats, use \
+         conversation_search."
     }
 
     fn input_schema(&self) -> Value {
@@ -461,7 +462,10 @@ impl Tool for MemorySearchTool {
         };
         // Topic pages too (issue #337), unless only some kinds of facts
         // are asked for.
-        let page_hits = if kinds.is_empty() {
+        // Pages only in the owner's own private chats: elsewhere page_read,
+        // which the owner reviews, reads them; an "always allow" of
+        // memory_search given for facts does not reach pages.
+        let page_hits = if kinds.is_empty() && in_owner_private_chat() {
             match pages::search(&ctx.agent_db, raw_query, PAGE_SEARCH_LIMIT).await {
                 Ok(hits) => hits,
                 Err(e) => return ToolResult::Error(format!("memory search failed: {e}")),
@@ -479,7 +483,14 @@ impl Tool for MemorySearchTool {
         if !page_hits.is_empty() {
             out.push_str("# Topic pages (read one with page_read)\n\n");
             for page in &page_hits {
-                writeln!(out, "- [[{}]] {}: {}", page.slug, page.title, page.summary).ok();
+                writeln!(
+                    out,
+                    "- [[{}]] {}: {}",
+                    page.slug,
+                    pages::one_line(&page.title),
+                    pages::one_line(&page.summary)
+                )
+                .ok();
             }
             out.push('\n');
         }
@@ -511,6 +522,18 @@ const PAGE_DESCRIPTION: &str = "Topic pages hold what needs more room than a fac
 
 pub struct PageWriteTool;
 
+/// The slug given, without the `[[ ]]` of a link around it.
+fn slug_of(input: &Value) -> &str {
+    input
+        .get("slug")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .trim_start_matches("[[")
+        .trim_end_matches("]]")
+        .trim()
+}
+
 #[async_trait]
 impl Tool for PageWriteTool {
     fn name(&self) -> &'static str {
@@ -519,8 +542,9 @@ impl Tool for PageWriteTool {
 
     fn description(&self) -> &'static str {
         "Write a topic page: create it, or replace the whole page under the slug, the \
-         version it replaces kept. Read it first with page_read when it exists, and keep \
-         what still holds. Link other pages with [[slug]]. Quote what matters as your owner \
+         version it replaces kept. To change a page there is, read it first with page_read, \
+         keep what still holds, and pass the `version` page_read gave: a page changed since \
+         is not overwritten. Link other pages with [[slug]]. Quote what matters as your owner \
          said it (commands, values, names, what was decided), with its date; when a value \
          changes, keep the old one as history (\"was X until 2026-11-20\"). Pages are \
          private, for your owner's own chats. Never write passwords, keys or other secrets."
@@ -534,7 +558,8 @@ impl Tool for PageWriteTool {
                 "title": { "type": "string", "description": "One line." },
                 "summary": { "type": "string", "description": "One sentence on what the page covers, for the index." },
                 "domain": { "type": "string", "description": "Optional: a group for the index, such as projects or infrastructure." },
-                "body": { "type": "string", "description": "The whole page, Markdown." }
+                "body": { "type": "string", "description": "The whole page, Markdown." },
+                "version": { "type": "string", "description": "The version page_read gave, to change a page there is; leave it out for a new page." }
             },
             "required": ["slug", "title", "summary", "body"]
         })
@@ -546,7 +571,7 @@ impl Tool for PageWriteTool {
         }
         let text = |name: &str| input.get(name).and_then(Value::as_str).unwrap_or_default();
         let page = pages::NewPage {
-            slug: text("slug").trim(),
+            slug: slug_of(&input),
             title: text("title").trim(),
             summary: text("summary").trim(),
             domain: text("domain").trim(),
@@ -555,24 +580,72 @@ impl Tool for PageWriteTool {
         if let Err(why) = pages::check(&page) {
             return ToolResult::Error(format!("{why}. {PAGE_DESCRIPTION}"));
         }
-        let id = match pages::write(&ctx.agent_db, page, false).await {
-            Ok(id) => id,
-            Err(e) => return ToolResult::Error(format!("page_write failed: {e}")),
+        if [page.title, page.summary, page.domain, page.body]
+            .iter()
+            .any(|t| crate::secrets::redact(t) != *t)
+        {
+            return ToolResult::Error(
+                "the page has a secret's value in it: write [secret:<name>] instead, or leave it out"
+                    .into(),
+            );
+        }
+        let version = input
+            .get("version")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|v| !v.is_empty());
+        let written =
+            match pages::write(&ctx.agent_db, page, false, pages::Over::Read(version)).await {
+                Ok(written) => written,
+                Err(e) => return ToolResult::Error(format!("page_write failed: {e}")),
+            };
+        let (id, mut out) = match written {
+            pages::Written::Stale { now: Some(_) } => {
+                return ToolResult::Error(format!(
+                    "[[{slug}]] is not the version you read{none}: read it again with page_read, \
+                     keep what still holds, and write it with the version it gives",
+                    slug = page.slug,
+                    none = if version.is_none() {
+                        " (you gave none: it is there already)"
+                    } else {
+                        ""
+                    },
+                ));
+            }
+            pages::Written::Stale { now: None } => {
+                return ToolResult::Error(format!(
+                    "there is no page [[{}]] now: leave `version` out to write it as a new page",
+                    page.slug
+                ));
+            }
+            pages::Written::Created { id } => (
+                id,
+                format!(
+                    "Created [[{}]] ({} characters).",
+                    page.slug,
+                    page.body.chars().count()
+                ),
+            ),
+            pages::Written::Replaced { id, was_chars } => (
+                id,
+                format!(
+                    "Replaced [[{}]]: it was {was_chars} characters, it is {} now.",
+                    page.slug,
+                    page.body.chars().count()
+                ),
+            ),
+            pages::Written::Unchanged { id } => {
+                (id, format!("[[{}]] is as you wrote it already.", page.slug))
+            }
         };
         if let Ok(turn) = SOURCE_TURN.try_with(Clone::clone)
             && let Err(e) = pages::note_source(&ctx.agent_db, &id, &turn).await
         {
             tracing::warn!(slug = page.slug, error = %e, "could not note where a page was written");
         }
-        let links = pages::links(page.body);
-        let missing = pages::missing(&ctx.agent_db, &links)
+        let missing = pages::missing(&ctx.agent_db, &pages::links(page.body))
             .await
             .unwrap_or_default();
-        let mut out = format!(
-            "Saved [[{}]] ({} characters).",
-            page.slug,
-            page.body.chars().count()
-        );
         if !missing.is_empty() {
             let names: Vec<String> = missing.iter().map(|s| format!("[[{s}]]")).collect();
             write!(
@@ -595,9 +668,9 @@ impl Tool for PageReadTool {
     }
 
     fn description(&self) -> &'static str {
-        "Read a topic page by its slug: its text, the pages it links to and those that \
-         link to it. The index of pages is in your prompt in your owner's chats; \
-         memory_search finds pages too."
+        "Read a topic page by its slug: its text, its version (which page_write takes to \
+         change it), the pages it links to and those that link to it. The index of pages is \
+         in your prompt in your owner's chats; memory_search finds pages there too."
     }
 
     fn input_schema(&self) -> Value {
@@ -611,13 +684,7 @@ impl Tool for PageReadTool {
     }
 
     async fn execute(&self, ctx: &ToolCtx, input: Value) -> ToolResult {
-        let slug = input
-            .get("slug")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .trim()
-            .trim_start_matches("[[")
-            .trim_end_matches("]]");
+        let slug = slug_of(&input);
         let page = match pages::get(&ctx.agent_db, slug).await {
             Ok(Some(page)) => page,
             Ok(None) => {
@@ -635,7 +702,7 @@ impl Tool for PageReadTool {
             .await
             .unwrap_or_default();
         let mut out = format!(
-            "# {} [[{}]]\n\n{}\n\nDomain: {}. Last written {}{}.\n\n{}\n",
+            "# {} [[{}]]\n\n{}\n\nDomain: {}. Version: {} (last written {}{}).\n\n{}\n",
             page.title,
             page.slug,
             page.summary,
@@ -644,6 +711,7 @@ impl Tool for PageReadTool {
             } else {
                 &page.domain
             },
+            page.version(),
             page.updated_at.format("%Y-%m-%d"),
             if page.set_by_owner {
                 ", by your owner on the dashboard"
@@ -700,11 +768,7 @@ impl Tool for PageForgetTool {
         if !may_change_memory() {
             return ToolResult::Error(crate::lang().of(NOT_THE_OWNER).into());
         }
-        let slug = input
-            .get("slug")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .trim();
+        let slug = slug_of(&input);
         match pages::forget(&ctx.agent_db, slug).await {
             Ok(true) => ToolResult::Ok(format!("Forgot [[{slug}]].")),
             Ok(false) => ToolResult::Error(format!("there is no page [[{slug}]]")),
@@ -1070,20 +1134,36 @@ mod tests {
             .scope(false, PageWriteTool.execute(&ctx, kestrel.clone()))
             .await;
         assert!(refused.is_error(), "{}", refused.text());
+        // The owner, in a private chat of theirs.
         let owner = |tool: &'static dyn Tool, input: Value| {
             let ctx = ctx.clone();
             async move {
                 super::super::gateway::FROM_OWNER
-                    .scope(true, async move { tool.execute(&ctx, input).await })
+                    .scope(
+                        true,
+                        super::super::gateway::IN_GROUP
+                            .scope(false, async move { tool.execute(&ctx, input).await }),
+                    )
                     .await
             }
         };
-        let saved = owner(&PageWriteTool, kestrel).await;
-        assert!(!saved.is_error(), "{}", saved.text());
+        let saved = owner(&PageWriteTool, kestrel.clone()).await;
+        assert!(
+            saved.text().starts_with("Created [[kestrel]]"),
+            "{}",
+            saved.text()
+        );
         assert!(
             saved.text().contains("[[kestrel-hosting]], [[neon]]"),
             "{}",
             saved.text()
+        );
+        // Written again without reading: refused, nothing lost.
+        let blind = owner(&PageWriteTool, kestrel.clone()).await;
+        assert!(
+            blind.is_error() && blind.text().contains("page_read"),
+            "{}",
+            blind.text()
         );
         let bad = owner(
             &PageWriteTool,
@@ -1114,6 +1194,23 @@ mod tests {
         assert!(text.contains("A Go API"), "{text}");
         assert!(text.contains("[[neon]] (no page yet)"), "{text}");
         assert!(text.contains("Linked from: [[kestrel-hosting]]"), "{text}");
+        let version = text
+            .split("Version: ")
+            .nth(1)
+            .and_then(|rest| rest.split(' ').next())
+            .expect("a version")
+            .to_string();
+        let mut changed = kestrel.clone();
+        changed["body"] = json!("A Go API on Neon. Hosting: [[kestrel-hosting]].");
+        changed["version"] = json!(version);
+        let replaced = owner(&PageWriteTool, changed.clone()).await;
+        assert!(
+            replaced.text().starts_with("Replaced [[kestrel]]"),
+            "{}",
+            replaced.text()
+        );
+        let late = owner(&PageWriteTool, changed).await;
+        assert!(late.is_error(), "the version read is gone: {}", late.text());
         assert!(
             PageReadTool
                 .execute(&ctx, json!({"slug": "nowhere"}))
@@ -1121,24 +1218,30 @@ mod tests {
                 .is_error()
         );
 
-        let found = MemorySearchTool
-            .execute(&ctx, json!({"query": "where does Kestrel run, Hetzner?"}))
-            .await;
+        let search = |input: Value| owner(&MemorySearchTool, input);
+        let found = search(json!({"query": "where does Kestrel run, Hetzner?"})).await;
         assert!(
             found.text().contains("[[kestrel-hosting]]"),
             "{}",
             found.text()
         );
-        let facts_only = MemorySearchTool
-            .execute(&ctx, json!({"query": "Hetzner", "kinds": ["project"]}))
-            .await;
+        let facts_only = search(json!({"query": "Hetzner", "kinds": ["project"]})).await;
         assert!(
             !facts_only.text().contains("[[kestrel-hosting]]"),
             "{}",
             facts_only.text()
         );
+        // Not the owner's private chat: no pages through memory_search.
+        let elsewhere = MemorySearchTool
+            .execute(&ctx, json!({"query": "Hetzner"}))
+            .await;
+        assert!(
+            !elsewhere.text().contains("[[kestrel-hosting]]"),
+            "{}",
+            elsewhere.text()
+        );
 
-        let forgot = owner(&PageForgetTool, json!({"slug": "kestrel-hosting"})).await;
+        let forgot = owner(&PageForgetTool, json!({"slug": "[[kestrel-hosting]]"})).await;
         assert!(!forgot.is_error(), "{}", forgot.text());
         assert!(
             PageReadTool
