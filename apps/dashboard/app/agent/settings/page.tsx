@@ -114,12 +114,17 @@ function Settings({ id }: { id: string }) {
   const [sheet, setSheet] = useState<SheetId | null>(null);
   const [round, setRound] = useState(0);
   const summary = useSummary(id, round);
-  // The sheet shown, for the address's listener.
+  // The sheet shown and the agent as saved, for the address's listener.
   const shownSheet = useRef<SheetId | null>(null);
+  const savedAgent = useRef<AgentView | null>(null);
   useEffect(() => {
     shownSheet.current = sheet;
   }, [sheet]);
+  useEffect(() => {
+    savedAgent.current = agent;
+  }, [agent]);
   const linked = [...new Set((summary.links ?? []).map((l) => l.channel))];
+  const linksKnown = summary.links !== undefined;
 
   const seed = useCallback((a: AgentView) => {
     setName(a.name);
@@ -135,8 +140,11 @@ function Settings({ id }: { id: string }) {
   useEffect(() => {
     const look = () => {
       const named = sheetOfHash(window.location.hash);
-      // Closed by Back: the tiles read again, as on close.
-      if (shownSheet.current && !named) setRound((r) => r + 1);
+      // Closed by Back: the tiles read again and drafts go, as on close.
+      if (shownSheet.current && !named) {
+        setRound((r) => r + 1);
+        if (savedAgent.current) seed(savedAgent.current);
+      }
       setSheet(named);
     };
     // Back from an MCP server's sign-in: its notice is in the tools sheet.
@@ -147,7 +155,7 @@ function Settings({ id }: { id: string }) {
     look();
     window.addEventListener("hashchange", look);
     return () => window.removeEventListener("hashchange", look);
-  }, []);
+  }, [seed]);
 
   // A sheet opened here is marked in its history entry: closing it goes
   // back, so Back does not land on the same page again. One the address
@@ -155,14 +163,20 @@ function Settings({ id }: { id: string }) {
   const open = (to: SheetId) => {
     setSaveError(null);
     if ((window.history.state as { sheet?: string } | null)?.sheet) {
-      window.history.replaceState({ ...window.history.state, sheet: to }, "", `#${to}`);
+      window.history.replaceState({ sheet: to }, "", `#${to}`);
     } else {
-      window.history.pushState({ ...window.history.state, sheet: to }, "", `#${to}`);
+      window.history.pushState({ sheet: to }, "", `#${to}`);
     }
     setSheet(to);
   };
   const close = useCallback(() => {
-    if ((window.history.state as { sheet?: string } | null)?.sheet) {
+    // An MCP sign-in's notice was shown: a reload does not show it again.
+    const query = new URLSearchParams(window.location.search);
+    const signIn = ["mcp_server", "mcp_oauth", "mcp_oauth_error"].filter((k) => query.has(k));
+    if (signIn.length > 0) {
+      for (const k of signIn) query.delete(k);
+      window.history.replaceState(null, "", `${window.location.pathname}?${query.toString()}`);
+    } else if ((window.history.state as { sheet?: string } | null)?.sheet) {
       window.history.back();
     } else if (window.location.hash) {
       window.history.replaceState(null, "", window.location.pathname + window.location.search);
@@ -258,6 +272,7 @@ function Settings({ id }: { id: string }) {
         config,
       });
       setAgent(updated);
+      seed(updated);
       flashSaved();
     } catch (e) {
       setSaveError(e instanceof Error ? e.message : String(e));
@@ -396,7 +411,9 @@ function Settings({ id }: { id: string }) {
           </span>
         </Tile>
         <Tile size="m" icon={MessageSquare} label="chat apps" onOpen={() => open("chat-apps")}>
-          {linked.length > 0 ? (
+          {!linksKnown ? (
+            <span className="datum">—</span>
+          ) : linked.length > 0 ? (
             <>
               <span className="datum">
                 {linked.length}
@@ -603,7 +620,7 @@ function Settings({ id }: { id: string }) {
             <ChevronRight aria-hidden="true" />
           </Link>
         </div>
-        <DreamingEditor agentId={id} />
+        <DreamingEditor key={running ? "running" : "stopped"} agentId={id} />
       </Sheet>
 
       <Sheet id="soul" title="soul" icon={FileText} open={sheet === "soul"} onClose={close}>
@@ -625,7 +642,7 @@ function Settings({ id }: { id: string }) {
         <WebAccessEditor agentId={id} />
         <WorkspaceAccessEditor agentId={id} />
         <CapabilitiesEditor agentId={id} />
-        <McpEditor agentId={id} />
+        <McpEditor key={running ? "running" : "stopped"} agentId={id} />
       </Sheet>
 
       <Sheet id="secrets" title="secrets" icon={Lock} open={sheet === "secrets"} onClose={close}>
