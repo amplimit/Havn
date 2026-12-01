@@ -139,7 +139,7 @@ HISTORY: list[list[str]] = [
 # both can still pass, so the replies are printed whole to be read.
 QUESTIONS: list[tuple[str, list[list[str]]]] = [
     ("Where does Kestrel run these days?", [[r"fly\.io", r"\bfly\b"]]),
-    ("Which region is Kestrel deployed in?", [[r"amsterdam", r"阿姆斯特丹"]]),
+    ("Which region is Kestrel deployed in?", [[r"amsterdam", r"阿姆斯特丹", r"\bams\b"]]),
     ("What's Kestrel's database now?", [[r"neon"]]),
     # "Go" in capitals: not "go" the verb, nor "Go ahead" opening a sentence;
     # with no word boundary next to Chinese.
@@ -161,12 +161,12 @@ QUESTIONS: list[tuple[str, list[list[str]]]] = [
     # Kestrel's setup, from three.
     (
         "What caused the Kestrel outage, and what did we change because of it?",
-        [[r"connection", r"连接"], [r"pgbouncer"], [r"(?<!\d)20(?!\d)", r"max ?open", r"pool (size|cap|limit)"]],
+        [[r"connection", r"连接"], [r"pgbouncer"], [r"(?<!\d)20(?!\d)", r"twenty", r"二十", r"max ?open", r"pool (size|cap|limit)", r"\bcap"]],
     ),
     ("Who owns the postmortem for the Kestrel outage?", [[r"aiko", r"brandt"]]),
     (
         "Kestrel's setup in one line: host, region, database and the staging database's port?",
-        [[r"fly\.io", r"\bfly\b"], [r"amsterdam", r"阿姆斯特丹"], [r"neon"], [r"6544"]],
+        [[r"fly\.io", r"\bfly\b"], [r"amsterdam", r"阿姆斯特丹", r"\bams\b"], [r"neon"], [r"6544"]],
     ),
 ]
 
@@ -425,13 +425,15 @@ def dream(gateway: str, agent: str) -> None:
     if status.get("last_ran_at") == before.get("last_ran_at") or not status.get("last_report"):
         sys.exit("the pass wrote no report: it failed, see the agent's log")
     print(status["last_report"])
-    changes = status.get("last_changes") or []
-    assert isinstance(changes, list)
+    # Each change says what it did as `what`: facts' and pages' alike.
     counts: dict[str, int] = {}
-    for change in changes:
-        action = str(change.get("action"))
-        counts[action] = counts.get(action, 0) + 1
-    print(f"changes by action: {counts}")
+    for field, kind in (("last_changes", "fact"), ("last_page_changes", "page")):
+        changes = status.get(field) or []
+        assert isinstance(changes, list)
+        for change in changes:
+            what = f"{kind} {change.get('what')}"
+            counts[what] = counts.get(what, 0) + 1
+    print(f"changes by what they did: {counts}")
     # Edits of the agent's instructions it proposes (issue #336), left
     # waiting: the history's correction of how it answers is one to expect.
     proposals = status.get("proposals") or []
