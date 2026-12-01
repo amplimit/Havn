@@ -1131,7 +1131,7 @@ pub fn page_edited(
             || new == old
             || old.chars().count() > MAX_EDIT_CHARS
             || new.chars().count() > MAX_EDIT_CHARS
-            || original.matches(old).count() != 1
+            || original.find(old) != original.rfind(old)
             || crate::secrets::redact(new) != new
         {
             continue;
