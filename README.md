@@ -525,7 +525,8 @@ A dreaming pass reads what the agent saved about its owner against the owner's o
 
 **Reports**
 - Each pass writes a report to `.havn/dreaming/` in the workspace. The newest 30 are kept.
-- The report lists each change with the entries it replaced, which `POST /agents/{id}/memory/{key}/undo` takes. An entry brought back that way counts as the owner's and is left alone afterwards.
+- The report lists each change with the entries it replaced, which `POST /agents/{id}/memory/{key}/undo` takes. The agent's settings page lists the last pass's changes, each with an undo button (`GET /agents/{id}/dreaming` gives them as `last_changes`); undo a key's newer change first. An entry brought back that way counts as the owner's and is left alone afterwards. A fact marked as only inferred is told again by saving it on the memory page.
+- An entry a pass writes gets its vector for search at once, as one the agent saves does.
 
 ## Heartbeat
 

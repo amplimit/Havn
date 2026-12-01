@@ -23,6 +23,7 @@ import {
   type AgentWebPatch,
   type AgentWebView,
   type BootstrapView,
+  type DreamingChange,
   type DreamingDefaultsView,
   type DreamingStatus,
   DREAMING_EVERY,
@@ -1459,6 +1460,14 @@ function TitlesEditor({ agentId }: { agentId: string }) {
   );
 }
 
+/** What each change of a dreaming pass reads as. */
+const DREAMING_ACTION: Record<DreamingChange["what"], string> = {
+  corrected: "corrected",
+  marked_inferred: "marked as only inferred",
+  merged_into: "merged into",
+  merged_away: "merged away",
+};
+
 /**
  * Dreaming (issue #336): how often the agent checks what it saved about you
  * against your own chats, correcting what you said differently since and
@@ -1477,6 +1486,10 @@ function DreamingEditor({ agentId }: { agentId: string }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [saved, flashSaved] = useFlash();
+  // Changes of the last pass undone here, and the one being undone, by
+  // the entry each wrote or forgot.
+  const [undone, setUndone] = useState<Set<string>>(new Set());
+  const [undoing, setUndoing] = useState<string | null>(null);
 
   // The status as it is now, or why it cannot be read.
   const readStatus = useCallback(
@@ -1571,8 +1584,28 @@ function DreamingEditor({ agentId }: { agentId: string }) {
     }
   }
 
+  async function undo(id: string, c: DreamingChange) {
+    setError(null);
+    setUndoing(id);
+    try {
+      await api.memory.undo(agentId, c.key, c.before ?? undefined, c.after ?? undefined);
+      setUndone((was) => new Set(was).add(id));
+    } catch (e) {
+      setError(
+        e instanceof ApiError && e.status === 409 && !/not running/.test(e.message)
+          ? `Already undone, or ${c.key} changed since: undo its newer change above first, or edit it on the memory page.`
+          : e instanceof Error
+            ? e.message
+            : String(e),
+      );
+    } finally {
+      setUndoing(null);
+    }
+  }
+
   async function runNow() {
     setError(null);
+    setUndone(new Set());
     try {
       const s = await api.memory.dream(agentId);
       setStatus(s);
@@ -1674,6 +1707,39 @@ function DreamingEditor({ agentId }: { agentId: string }) {
               ? `Last pass: ${new Date(status.last_ran_at).toLocaleString()}`
               : "No pass has run yet."}
           </p>
+          {!status.running && status.last_changes && status.last_changes.length > 0 && (
+            <ul className="mt-2 grid gap-2" aria-label="what the last pass changed, newest first">
+              {[...status.last_changes].reverse().map((c) => {
+                // The entry it replaced: one change each in a pass.
+                const id = c.before ?? `${c.what}:${c.key}`;
+                return (
+                  <li key={id} className="break-words text-xs">
+                    <span className="font-mono">{c.key}</span>{" "}
+                    <span style={{ color: "var(--color-body)" }}>
+                      {DREAMING_ACTION[c.what]}:{" "}
+                      {c.what === "marked_inferred" ? c.was : `${c.was} → ${c.now}`}
+                      {c.why ? ` (${c.why})` : ""}
+                    </span>{" "}
+                    {c.before ? (
+                      <button
+                        type="button"
+                        className="btn-ghost"
+                        disabled={undone.has(id) || undoing !== null}
+                        aria-label={`undo: ${DREAMING_ACTION[c.what]} ${c.key}`}
+                        onClick={() => void undo(id, c)}
+                      >
+                        {undone.has(id) ? "undone" : undoing === id ? "undoing…" : "undo"}
+                      </button>
+                    ) : (
+                      <span style={{ color: "var(--color-body)" }}>
+                        (save it again on the memory page to mark it told)
+                      </span>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
           {status.last_report && (
             <details className="mt-2">
               <summary className="cursor-pointer">last report</summary>

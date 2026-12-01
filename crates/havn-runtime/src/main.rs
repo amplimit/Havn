@@ -941,6 +941,7 @@ async fn main() -> anyhow::Result<()> {
         writer_tx: writer_tx.clone(),
         pending: Arc::clone(&pending),
         model: Arc::clone(&model),
+        embedder: tool_env.embedder.clone(),
         running: Arc::default(),
         started_at: Arc::default(),
     };
