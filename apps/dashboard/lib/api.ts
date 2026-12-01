@@ -866,7 +866,6 @@ export type WorkspaceListing = {
   truncated: boolean;
 };
 
-/** The gateway's workspace browsing switch. */
 /** Dreaming passes' defaults for agents that set none (issue #336). */
 export type DreamingDefaultsView = {
   every_hours: number;
@@ -889,6 +888,7 @@ export function dreamingEvery(hours: number): string {
   return DREAMING_EVERY.find((c) => c.hours === hours)?.label ?? `every ${hours} hours`;
 }
 
+/** The gateway's workspace browsing switch. */
 export type BrowseView = {
   browse: boolean;
   /** The dashboard may change it (not with trust_header). */

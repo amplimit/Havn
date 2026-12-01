@@ -77,6 +77,7 @@ export default function SettingsPage() {
 function DreamingDefaults() {
   const [view, setView] = useState<DreamingDefaultsView | null>(null);
   const [every, setEvery] = useState(24);
+  const [savedEvery, setSavedEvery] = useState(24);
   const [idle, setIdle] = useState("60");
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -86,6 +87,7 @@ function DreamingDefaults() {
       (v) => {
         setView(v);
         setEvery(v.every_hours);
+        setSavedEvery(v.every_hours);
         setIdle(String(v.idle_minutes));
       },
       (e: unknown) => setError(e instanceof Error ? e.message : String(e)),
@@ -93,7 +95,7 @@ function DreamingDefaults() {
   }, []);
   async function save() {
     const minutes = Number(idle);
-    if (!Number.isInteger(minutes) || minutes < 0) {
+    if (!idle.trim() || !Number.isInteger(minutes) || minutes < 0) {
       setError("The wait is a whole number of minutes.");
       return;
     }
@@ -102,6 +104,7 @@ function DreamingDefaults() {
     setSaved(false);
     try {
       setView(await api.workspace.setDreamingDefaults(every, minutes));
+      setSavedEvery(every);
       setSaved(true);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -117,9 +120,13 @@ function DreamingDefaults() {
       </p>
     ) : null;
   }
-  const choices = DREAMING_EVERY.some((c) => c.hours === every)
-    ? DREAMING_EVERY
-    : [...DREAMING_EVERY, { hours: every, label: dreamingEvery(every) }];
+  // The listed choices, and the one saved if it is not listed.
+  const choices = [...DREAMING_EVERY];
+  for (const hours of [every, savedEvery]) {
+    if (!choices.some((c) => c.hours === hours)) {
+      choices.push({ hours, label: dreamingEvery(hours) });
+    }
+  }
   return (
     <section className="mt-6 card px-4 py-4" aria-labelledby="dreaming-title">
       <h2 id="dreaming-title" className="display-h3 mb-2">

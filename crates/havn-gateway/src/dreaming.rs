@@ -121,16 +121,20 @@ pub fn check(raw: Option<&serde_json::Value>) -> Result<(), String> {
 pub async fn run(state: AppState) {
     let mut interval = tokio::time::interval(TICK);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut round: usize = 0;
     loop {
         interval.tick().await;
-        tick_once(&state).await;
+        tick_once(&state, round).await;
+        round = round.wrapping_add(1);
     }
 }
 
-async fn tick_once(state: &AppState) {
+/// Round `round`: each starts with another agent, so that the cap does
+/// not keep giving its slots to the same ones.
+async fn tick_once(state: &AppState, round: usize) {
     let defaults = **state.dreaming.load();
     let mut started = 0;
-    let connected: Vec<_> = state
+    let mut connected: Vec<_> = state
         .registry
         .list()
         .await
@@ -138,6 +142,11 @@ async fn tick_once(state: &AppState) {
         .filter(|a| a.connected)
         .map(|a| a.agent_id)
         .collect();
+    connected.sort_unstable_by_key(ToString::to_string);
+    if !connected.is_empty() {
+        let len = connected.len();
+        connected.rotate_left(round.wrapping_mul(MAX_STARTS_PER_TICK) % len);
+    }
     for agent_id in connected {
         // The others wait for the next tick, so that agents due at once
         // (after an upgrade, say) do not all call their models together.
@@ -150,22 +159,20 @@ async fn tick_once(state: &AppState) {
         let Some(when) = due_of(&agent.config, defaults) else {
             continue;
         };
-        let asked = tokio::time::timeout(
+        let asked = crate::api::agents::agent_data_within::<serde_json::Value>(
+            state,
+            agent.owner_id,
+            agent_id,
+            DataQuery::Dreaming {
+                start: true,
+                when_due: Some(when),
+            },
+            false,
             ASK_TIMEOUT,
-            crate::api::agents::agent_data::<serde_json::Value>(
-                state,
-                agent.owner_id,
-                agent_id,
-                DataQuery::Dreaming {
-                    start: true,
-                    when_due: Some(when),
-                },
-                false,
-            ),
         )
         .await;
         match asked {
-            Ok(Ok(status)) if status.get("started") == Some(&serde_json::Value::Bool(true)) => {
+            Ok(status) if status.get("started") == Some(&serde_json::Value::Bool(true)) => {
                 started += 1;
                 info!(%agent_id, "dreaming pass started on schedule");
                 crate::audit::record_agent_action(
@@ -177,9 +184,8 @@ async fn tick_once(state: &AppState) {
                 )
                 .await;
             }
-            Ok(Ok(_)) => {}
-            Ok(Err(e)) => warn!(%agent_id, error = ?e, "could not ask the agent about dreaming"),
-            Err(_) => warn!(%agent_id, "the agent did not answer about dreaming in time"),
+            Ok(_) => {}
+            Err(e) => warn!(%agent_id, error = ?e, "could not ask the agent about dreaming"),
         }
     }
 }
