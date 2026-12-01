@@ -289,7 +289,11 @@ async fn write_as(
         });
     }
     if capped {
-        let was = current.as_ref().map_or(0, |p| p.body.len());
+        // Written over the owner's page, all of it becomes the agent's.
+        let was = current
+            .as_ref()
+            .filter(|p| !p.set_by_owner)
+            .map_or(0, |p| p.body.len());
         let body = i64::try_from(page.body.len()).unwrap_or(i64::MAX);
         if page.body.len() > was {
             let total = agent_page_bytes(&mut tx, page.slug)
@@ -679,9 +683,21 @@ mod tests {
         conversations::record_in_chat(&pool, &chat, conversations::Role::User, &long)
             .await
             .expect("turn");
-        write(&pool, page("kestrel-hosting", &big), false, Over::Any)
-            .await
-            .expect("within the chats");
+        let past_floor = "k".repeat(80 * 1024);
+        write(
+            &pool,
+            page("kestrel-hosting", &past_floor),
+            false,
+            Over::Any,
+        )
+        .await
+        .expect("within the chats");
+        // The owner's page taken over is the agent's from then on, all of it.
+        let refused = write(&pool, page("neon-db", &more), false, Over::Any).await;
+        assert!(
+            matches!(refused, Err(DbError::InvalidValue { .. })),
+            "{refused:?}"
+        );
     }
 
     #[test]
