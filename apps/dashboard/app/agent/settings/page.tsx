@@ -97,67 +97,92 @@ function Settings({ id }: { id: string }) {
   const [error, setError] = useState<string | null>(null);
   const [saved, flashSaved] = useFlash();
   const [busy, setBusy] = useState(false);
+  // A basics sheet's save failing: shown in the sheet, not under it.
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [switching, setSwitching] = useState(false);
 
-  // Form state, seeded from the agent on load. Local-only until Save.
+  // Form state, seeded from the agent on load and again when a sheet
+  // closes: a draft left unsaved is dropped, not saved by another sheet.
   const [name, setName] = useState("");
   const [model, setModel] = useState("");
   const [models, setModels] = useState<ModelsView | null>(null);
   const [heartbeatMin, setHeartbeatMin] = useState<string>("");
   const [heartbeatTo, setHeartbeatTo] = useState("last");
-  const [linked, setLinked] = useState<string[]>([]);
   const [language, setLanguage] = useState<"en" | "zh">("en");
   // The sheet open, as the address names it; the tiles read again when one
   // closes, as its settings may have changed.
   const [sheet, setSheet] = useState<SheetId | null>(null);
   const [round, setRound] = useState(0);
-  // A sheet opened here pushed its address: closing it goes back, so Back
-  // does not land on the same page again. One the address opened is
-  // dropped from it.
-  const pushed = useRef(false);
   const summary = useSummary(id, round);
+  // The sheet shown, for the address's listener.
+  const shownSheet = useRef<SheetId | null>(null);
+  useEffect(() => {
+    shownSheet.current = sheet;
+  }, [sheet]);
+  const linked = [...new Set((summary.links ?? []).map((l) => l.channel))];
+
+  const seed = useCallback((a: AgentView) => {
+    setName(a.name);
+    const cfg = a.config as Record<string, unknown>;
+    setModel(typeof cfg.model === "string" ? cfg.model : "");
+    setLanguage(cfg.language === "zh" ? "zh" : "en");
+    const hb = (cfg.heartbeat as Record<string, unknown> | undefined) ?? {};
+    const secs = typeof hb.interval_seconds === "number" ? hb.interval_seconds : null;
+    setHeartbeatMin(secs ? String(Math.round(secs / 60)) : "");
+    setHeartbeatTo(typeof hb.deliver === "string" ? hb.deliver : "last");
+  }, []);
 
   useEffect(() => {
     const look = () => {
       const named = sheetOfHash(window.location.hash);
-      // Back from an open sheet: it is closed, and was pushed no more.
-      if (!named) pushed.current = false;
+      // Closed by Back: the tiles read again, as on close.
+      if (shownSheet.current && !named) setRound((r) => r + 1);
       setSheet(named);
     };
+    // Back from an MCP server's sign-in: its notice is in the tools sheet.
+    const query = new URLSearchParams(window.location.search);
+    if (!window.location.hash && query.has("mcp_server")) {
+      window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}#tools`);
+    }
     look();
     window.addEventListener("hashchange", look);
     return () => window.removeEventListener("hashchange", look);
   }, []);
 
+  // A sheet opened here is marked in its history entry: closing it goes
+  // back, so Back does not land on the same page again. One the address
+  // opened (a link, a reload) is dropped from it instead.
   const open = (to: SheetId) => {
-    if (pushed.current) {
-      window.history.replaceState(null, "", `#${to}`);
+    setSaveError(null);
+    if ((window.history.state as { sheet?: string } | null)?.sheet) {
+      window.history.replaceState({ ...window.history.state, sheet: to }, "", `#${to}`);
     } else {
-      window.history.pushState(null, "", `#${to}`);
-      pushed.current = true;
+      window.history.pushState({ ...window.history.state, sheet: to }, "", `#${to}`);
     }
     setSheet(to);
   };
   const close = useCallback(() => {
-    if (pushed.current) {
-      pushed.current = false;
+    if ((window.history.state as { sheet?: string } | null)?.sheet) {
       window.history.back();
     } else if (window.location.hash) {
       window.history.replaceState(null, "", window.location.pathname + window.location.search);
     }
     setSheet(null);
     setRound((r) => r + 1);
-  }, []);
+    if (agent) seed(agent);
+  }, [agent, seed]);
 
   async function toggleRunning() {
     if (!agent) return;
-    setBusy(true);
+    setSwitching(true);
     setError(null);
     try {
       setAgent(agent.connected ? await api.agents.stop(id) : await api.agents.start(id));
+      setRound((r) => r + 1);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setBusy(false);
+      setSwitching(false);
     }
   }
 
@@ -169,10 +194,7 @@ function Settings({ id }: { id: string }) {
         if (cancelled) return;
         setAgent(a);
         setEmbedding(e);
-        setName(a.name);
-        const cfg = a.config as Record<string, unknown>;
-        setModel(typeof cfg.model === "string" ? cfg.model : "");
-        setLanguage(cfg.language === "zh" ? "zh" : "en");
+        seed(a);
         // Without the list the picker only offers the current model.
         api.models
           .get()
@@ -180,78 +202,65 @@ function Settings({ id }: { id: string }) {
             if (!cancelled) setModels(m);
           })
           .catch(() => {});
-        api.channels
-          .links()
-          .then((l) => {
-            if (!cancelled) setLinked([...new Set(l.map((x) => x.channel))]);
-          })
-          .catch(() => {});
-        const hb =
-          (cfg.heartbeat as Record<string, unknown> | undefined) ?? {};
-        const secs = typeof hb.interval_seconds === "number"
-          ? hb.interval_seconds
-          : null;
-        setHeartbeatMin(secs ? String(Math.round(secs / 60)) : "");
-        setHeartbeatTo(typeof hb.deliver === "string" ? hb.deliver : "last");
       } catch (e) {
-        if (!cancelled)
-          setError(e instanceof Error ? e.message : String(e));
+        if (!cancelled) setError(e instanceof Error ? e.message : String(e));
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [id]);
+  }, [id, seed]);
 
-  async function onSave(e: React.FormEvent) {
-    e.preventDefault();
+  /** Save what the sheet `part` edits, and nothing another sheet holds. */
+  async function saveBasics(part: "general" | "model" | "heartbeat") {
     if (!agent) return;
-    if (!name.trim()) {
-      setError("Name can't be empty.");
+    if (part === "general" && !name.trim()) {
+      setSaveError("Name can't be empty.");
       return;
     }
     setBusy(true);
-    setError(null);
+    setSaveError(null);
     try {
-      // Build a minimal config patch — shallow-merged server-side, so
-      // keys we don't touch stay untouched.
+      // A minimal config patch — shallow-merged server-side, so keys not
+      // sent stay as they are.
       const config: Record<string, unknown> = {};
-      // Only a changed model is sent: an agent whose model was taken off
-      // the list can still be renamed. null clears the key, and the agent
-      // then follows the gateway's default model.
-      const saved = (agent.config as Record<string, unknown>).model;
-      if (model !== (typeof saved === "string" ? saved : "")) {
-        config.model = model || null;
+      const savedConfig = agent.config as Record<string, unknown>;
+      if (part === "model") {
+        // Only a changed model is sent: an agent whose model was taken
+        // off the list can still be renamed. null clears the key, and the
+        // agent then follows the gateway's default model.
+        const saved = savedConfig.model;
+        if (model !== (typeof saved === "string" ? saved : "")) config.model = model || null;
       }
-      const savedLanguage = (agent.config as Record<string, unknown>).language === "zh" ? "zh" : "en";
-      if (language !== savedLanguage) {
-        config.language = language === "en" ? null : language;
+      if (part === "general") {
+        const savedLanguage = savedConfig.language === "zh" ? "zh" : "en";
+        if (language !== savedLanguage) config.language = language === "en" ? null : language;
       }
-      const hbNum = Number(heartbeatMin);
-      const heartbeat: Record<string, unknown> = {};
-      const savedHeartbeat =
-        ((agent.config as Record<string, unknown>).heartbeat as Record<string, unknown> | undefined) ?? {};
-      if (heartbeatMin.trim() && Number.isFinite(hbNum) && hbNum > 0) {
-        heartbeat.interval_seconds = Math.round(hbNum * 60);
-      } else if (heartbeatMin.trim() && typeof savedHeartbeat.interval_seconds === "number") {
-        // An interval that is not a number of minutes leaves the saved one.
-        heartbeat.interval_seconds = savedHeartbeat.interval_seconds;
-      }
-      if (heartbeatTo !== "last") heartbeat.deliver = heartbeatTo;
-      if (Object.keys(heartbeat).length > 0) {
-        config.heartbeat = heartbeat;
-      } else if (!heartbeatMin.trim() || typeof savedHeartbeat.deliver === "string") {
-        config.heartbeat = null;
+      if (part === "heartbeat") {
+        const hbNum = Number(heartbeatMin);
+        const heartbeat: Record<string, unknown> = {};
+        const savedHeartbeat = (savedConfig.heartbeat as Record<string, unknown> | undefined) ?? {};
+        if (heartbeatMin.trim() && Number.isFinite(hbNum) && hbNum > 0) {
+          heartbeat.interval_seconds = Math.round(hbNum * 60);
+        } else if (heartbeatMin.trim() && typeof savedHeartbeat.interval_seconds === "number") {
+          // An interval that is not a number of minutes leaves the saved one.
+          heartbeat.interval_seconds = savedHeartbeat.interval_seconds;
+        }
+        if (heartbeatTo !== "last") heartbeat.deliver = heartbeatTo;
+        if (Object.keys(heartbeat).length > 0) {
+          config.heartbeat = heartbeat;
+        } else if (!heartbeatMin.trim() || typeof savedHeartbeat.deliver === "string") {
+          config.heartbeat = null;
+        }
       }
       const updated = await api.agents.patch(id, {
-        name: name.trim() === agent.name ? undefined : name.trim(),
+        name: part === "general" && name.trim() !== agent.name ? name.trim() : undefined,
         config,
       });
       setAgent(updated);
       flashSaved();
     } catch (e) {
-      if (e instanceof ApiError) setError(e.message);
-      else setError(e instanceof Error ? e.message : String(e));
+      setSaveError(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
     }
@@ -298,13 +307,20 @@ function Settings({ id }: { id: string }) {
 
   const running = agent.connected;
   const basicsSave = (
-    <div className="flex items-center gap-3">
-      <button type="submit" className="btn-primary" disabled={busy}>
-        {busy ? "saving…" : "save"}
-      </button>
-      <span className="text-xs" style={{ color: "var(--color-success-text)" }} role="status">
-        {saved ? "saved · the agent uses it from its next start" : ""}
-      </span>
+    <div className="grid gap-2">
+      <div className="flex items-center gap-3">
+        <button type="submit" className="btn-primary" disabled={busy}>
+          {busy ? "saving…" : "save"}
+        </button>
+        <span className="text-xs" style={{ color: "var(--color-success-text)" }} role="status">
+          {saved ? "saved · the agent uses it from its next start" : ""}
+        </span>
+      </div>
+      {saveError && (
+        <p className="text-sm" role="alert" style={{ color: "var(--color-ruby)" }}>
+          {saveError}
+        </p>
+      )}
     </div>
   );
 
@@ -330,10 +346,10 @@ function Settings({ id }: { id: string }) {
             <button
               type="button"
               className="btn-quiet flex-1 sm:flex-none"
-              disabled={busy}
+              disabled={switching}
               onClick={() => void toggleRunning()}
             >
-              {running ? "stop" : "start"}
+              {switching ? (running ? "stopping…" : "starting…") : running ? "stop" : "start"}
             </button>
           </div>
         </div>
@@ -372,9 +388,11 @@ function Settings({ id }: { id: string }) {
             <span className="datum-unit">facts</span>
           </span>
           <span className="caption">
-            {summary.dreaming?.last_ran_at
-              ? `dreaming ${ago(summary.dreaming.last_ran_at)}${changesNote(summary.dreaming)}`
-              : "dreaming has not run yet"}
+            {summary.dreaming === undefined
+              ? ""
+              : summary.dreaming.last_ran_at
+                ? `dreaming ${ago(summary.dreaming.last_ran_at)}${changesNote(summary.dreaming)}`
+                : "dreaming has not run yet"}
           </span>
         </Tile>
         <Tile size="m" icon={MessageSquare} label="chat apps" onOpen={() => open("chat-apps")}>
@@ -382,7 +400,7 @@ function Settings({ id }: { id: string }) {
             <>
               <span className="datum">
                 {linked.length}
-                <span className="datum-unit">linked</span>
+                <span className="datum-unit">linked to you</span>
               </span>
               <span className="tile-apps">
                 {linked.map((c) => (
@@ -476,7 +494,7 @@ function Settings({ id }: { id: string }) {
       </div>
 
       <Sheet id="general" title="general" icon={Globe} open={sheet === "general"} onClose={close}>
-        <form onSubmit={onSave} className="grid gap-6">
+        <form onSubmit={(e) => { e.preventDefault(); void saveBasics("general"); }} className="grid gap-6">
           <Field label="Name" hint="Shown in the sidebar and conversation header.">
             <input
               type="text"
@@ -508,7 +526,7 @@ function Settings({ id }: { id: string }) {
       </Sheet>
 
       <Sheet id="model" title="model" icon={Cpu} open={sheet === "model"} onClose={close}>
-        <form onSubmit={onSave} className="grid gap-6">
+        <form onSubmit={(e) => { e.preventDefault(); void saveBasics("model"); }} className="grid gap-6">
           <Field
             label="Model"
             hint="Used for every LLM call of this agent. The list is the gateway's [[llm.models]]; your role's policy may allow only some of them."
@@ -537,7 +555,7 @@ function Settings({ id }: { id: string }) {
       </Sheet>
 
       <Sheet id="heartbeat" title="heartbeat" icon={Activity} open={sheet === "heartbeat"} onClose={close}>
-        <form onSubmit={onSave} className="grid gap-6">
+        <form onSubmit={(e) => { e.preventDefault(); void saveBasics("heartbeat"); }} className="grid gap-6">
           <Field
             label="Interval (minutes)"
             hint="How often the agent's heartbeat tick fires (a proactive tick that reads HEARTBEAT.md). Empty = use the default 30 min. Lower bound 1 min."
@@ -674,6 +692,7 @@ type Summary = {
   titles?: TitlesView;
   timezone?: TimezoneView;
   webhooks?: number;
+  links?: ChannelLinkView[];
 };
 
 function useSummary(id: string, round: number): Summary {
@@ -713,6 +732,7 @@ function useSummary(id: string, round: number): Summary {
       "webhooks",
       api.webhooks.list(id).then((w) => w.length),
     );
+    void take("links", api.channels.links());
     return () => {
       cancelled = true;
     };
@@ -809,7 +829,10 @@ function Tile({
 
 /** What the agent may do without asking, and what it asks about. */
 function ToolsTile({ summary, onOpen }: { summary: Summary; onOpen: () => void }) {
-  const asking = summary.approvals?.tools.length;
+  // The role's tools ask first too.
+  const asking = summary.approvals
+    ? new Set([...summary.approvals.tools, ...summary.approvals.inherited]).size
+    : undefined;
   const servers = summary.mcp ? Object.keys(summary.mcp.servers).length : undefined;
   const connected = summary.mcp?.status?.filter((s) => s.connected).length;
   const web = summary.web
@@ -916,6 +939,13 @@ function Sheet({
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
+  // Opened once, its parts stay: a draft survives closing it, as it did
+  // when every part was on the page.
+  const [seen, setSeen] = useState(open);
+  if (open && !seen) setSeen(true);
+  // A click beside it closes it: one that started there, not a drag out of
+  // a field or a textarea's resize handle.
+  const pressedOutside = useRef(false);
   useEffect(() => {
     const d = dialog.current;
     if (!d) return;
@@ -937,8 +967,12 @@ function Sheet({
       onClose={() => {
         if (open) onClose();
       }}
+      onMouseDown={(e) => {
+        pressedOutside.current = e.target === dialog.current;
+      }}
       onClick={(e) => {
-        if (e.target === dialog.current) onClose();
+        if (e.target === dialog.current && pressedOutside.current) onClose();
+        pressedOutside.current = false;
       }}
     >
       <div className="sheet-head">
@@ -950,7 +984,7 @@ function Sheet({
           <X aria-hidden="true" size={16} strokeWidth={1.8} />
         </button>
       </div>
-      <div className="sheet-body">{open && children}</div>
+      <div className="sheet-body">{seen && children}</div>
       <div className="sheet-foot">
         <span className="sheet-foot-note">each part has its own save · applies on the agent&apos;s next start</span>
         <button type="button" className="btn-primary" onClick={onClose}>
