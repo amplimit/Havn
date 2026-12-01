@@ -1012,6 +1012,7 @@ impl Default for GatewayConfig {
             network: NetworkConfig::default(),
             llm: LlmConfig::default(),
             workspace: WorkspaceConfig::default(),
+            dreaming: crate::dreaming::Defaults::default(),
             channel_texts: ChannelTexts::default(),
             transcription: None,
             video: None,
