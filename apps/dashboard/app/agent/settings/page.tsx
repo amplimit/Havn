@@ -110,21 +110,38 @@ function Settings({ id }: { id: string }) {
   // closes, as its settings may have changed.
   const [sheet, setSheet] = useState<SheetId | null>(null);
   const [round, setRound] = useState(0);
+  // A sheet opened here pushed its address: closing it goes back, so Back
+  // does not land on the same page again. One the address opened is
+  // dropped from it.
+  const pushed = useRef(false);
   const summary = useSummary(id, round);
 
   useEffect(() => {
-    const look = () => setSheet(sheetOfHash(window.location.hash));
+    const look = () => {
+      const named = sheetOfHash(window.location.hash);
+      // Back from an open sheet: it is closed, and was pushed no more.
+      if (!named) pushed.current = false;
+      setSheet(named);
+    };
     look();
     window.addEventListener("hashchange", look);
     return () => window.removeEventListener("hashchange", look);
   }, []);
 
   const open = (to: SheetId) => {
-    window.history.pushState(null, "", `#${to}`);
+    if (pushed.current) {
+      window.history.replaceState(null, "", `#${to}`);
+    } else {
+      window.history.pushState(null, "", `#${to}`);
+      pushed.current = true;
+    }
     setSheet(to);
   };
   const close = useCallback(() => {
-    if (window.location.hash) {
+    if (pushed.current) {
+      pushed.current = false;
+      window.history.back();
+    } else if (window.location.hash) {
       window.history.replaceState(null, "", window.location.pathname + window.location.search);
     }
     setSheet(null);
@@ -320,10 +337,6 @@ function Settings({ id }: { id: string }) {
             </button>
           </div>
         </div>
-        <p className="mt-2 text-sm" style={{ color: "var(--color-body)" }}>
-          Changes apply on the agent&apos;s next start: a running agent keeps the prompt and policy it
-          started with.
-        </p>
       </header>
 
       {error && (
@@ -338,20 +351,22 @@ function Settings({ id }: { id: string }) {
 
       <div className="tile-grid">
         <ToolsTile summary={summary} onOpen={() => open("tools")} />
-        <Tile size="s" icon={Cpu} label="Model" onOpen={() => open("model")}>
-          <span className="datum datum-words">
-            {model || models?.effective_default || "gateway default"}
+        <Tile size="s" icon={Cpu} label="model" onOpen={() => open("model")}>
+          <span className="datum datum-words">{modelName(model || models?.effective_default || "", models)}</span>
+          <span className="caption">
+            {[providerOf(model || models?.effective_default || ""), model ? "chosen for this agent" : "the gateway's default"]
+              .filter(Boolean)
+              .join(" · ")}
           </span>
-          <span className="caption">{model ? "chosen for this agent" : "the gateway's default"}</span>
         </Tile>
-        <Tile size="s" icon={Activity} label="Heartbeat" onOpen={() => open("heartbeat")}>
+        <Tile size="s" icon={Activity} label="heartbeat" onOpen={() => open("heartbeat")}>
           <span className="datum">
             {heartbeatMin.trim() || "30"}
             <span className="datum-unit">min</span>
           </span>
           <span className="caption">{deliverLabel(heartbeatTo)}</span>
         </Tile>
-        <Tile size="m" icon={Layers} label="Memory" onOpen={() => open("memory")}>
+        <Tile size="m" icon={Layers} label="memory" onOpen={() => open("memory")}>
           <span className="datum">
             {summary.facts ?? "—"}
             <span className="datum-unit">facts</span>
@@ -362,7 +377,7 @@ function Settings({ id }: { id: string }) {
               : "dreaming has not run yet"}
           </span>
         </Tile>
-        <Tile size="m" icon={MessageSquare} label="Chat apps" onOpen={() => open("chat-apps")}>
+        <Tile size="m" icon={MessageSquare} label="chat apps" onOpen={() => open("chat-apps")}>
           {linked.length > 0 ? (
             <>
               <span className="datum">
@@ -379,13 +394,13 @@ function Settings({ id }: { id: string }) {
             </>
           ) : (
             <>
-              <span className="datum datum-words">None linked</span>
+              <span className="datum datum-words">none linked</span>
               <span className="caption">Pair a chat app to talk to the agent there.</span>
             </>
           )}
         </Tile>
         <ScheduleTile jobs={summary.cron} onOpen={() => open("schedule")} />
-        <Tile size="m" icon={FileText} label="Soul" onOpen={() => open("soul")}>
+        <Tile size="m" icon={FileText} label="soul" onOpen={() => open("soul")}>
           {summary.soul ? (
             <>
               <span className="datum datum-quote">“{summary.soul}”</span>
@@ -393,7 +408,7 @@ function Settings({ id }: { id: string }) {
             </>
           ) : (
             <>
-              <span className="datum datum-words">Empty</span>
+              <span className="datum datum-words">empty</span>
               <span className="caption">SOUL.md: who the agent is, in the prompt of every chat</span>
             </>
           )}
@@ -401,7 +416,7 @@ function Settings({ id }: { id: string }) {
         <Tile
           size="s"
           icon={Lock}
-          label="Secrets"
+          label="secrets"
           pill={secretsAsked(summary.secrets) > 0 ? <span className="pill pill-attention">needs you</span> : undefined}
           onOpen={() => open("secrets")}
         >
@@ -412,10 +427,13 @@ function Settings({ id }: { id: string }) {
               : "for shell commands and MCP"}
           </span>
         </Tile>
-        <Tile size="s" icon={Globe} label="General" onOpen={() => open("general")}>
+        <Tile size="s" icon={Globe} label="general" onOpen={() => open("general")}>
           <span className="datum datum-words">{language === "zh" ? "中文" : "English"}</span>
           <span className="caption">
-            {[summary.timezone?.timezone, summary.titles ? `titles ${summary.titles.enabled ? "on" : "off"}` : null]
+            {[
+              summary.timezone ? zoneName(summary.timezone.timezone) : null,
+              summary.titles ? `chat titles ${summary.titles.enabled ? "on" : "off"}` : null,
+            ]
               .filter(Boolean)
               .join(" · ")}
           </span>
@@ -423,20 +441,20 @@ function Settings({ id }: { id: string }) {
       </div>
 
       <h2 className="mb-2.5 mt-8 text-sm font-medium" style={{ color: "var(--color-label)" }}>
-        More
+        more
       </h2>
       <div className="row-list">
         <button type="button" className="row-link" aria-haspopup="dialog" onClick={() => open("webhooks")}>
           <Zap aria-hidden="true" />
-          <span className="row-link-label">Webhooks</span>
+          <span className="row-link-label">webhooks</span>
           <span className="row-link-value">{summary.webhooks ?? ""}</span>
           <ChevronRight aria-hidden="true" />
         </button>
         <button type="button" className="row-link" aria-haspopup="dialog" onClick={() => open("retrieval")}>
           <Search aria-hidden="true" />
-          <span className="row-link-label">Memory search</span>
+          <span className="row-link-label">memory search</span>
           <span className="row-link-value">
-            {embedding ? (embedding.hybrid_enabled ? "words and meaning" : "words") : ""}
+            {embedding ? (embedding.hybrid_enabled ? "keywords and meaning" : "keywords") : ""}
           </span>
           <ChevronRight aria-hidden="true" />
         </button>
@@ -448,7 +466,7 @@ function Settings({ id }: { id: string }) {
       >
         <p className="m-0 min-w-0 flex-1 basis-64">
           <span className="block font-medium" style={{ color: "var(--color-heading)" }}>
-            Delete this agent
+            delete this agent
           </span>
           Its workspace, chats, memory, skills and scheduled tasks go with it. It cannot be undone.
         </p>
@@ -457,7 +475,7 @@ function Settings({ id }: { id: string }) {
         </button>
       </div>
 
-      <Sheet id="general" title="General" icon={Globe} open={sheet === "general"} onClose={close}>
+      <Sheet id="general" title="general" icon={Globe} open={sheet === "general"} onClose={close}>
         <form onSubmit={onSave} className="grid gap-6">
           <Field label="Name" hint="Shown in the sidebar and conversation header.">
             <input
@@ -489,7 +507,7 @@ function Settings({ id }: { id: string }) {
         <TitlesEditor agentId={id} />
       </Sheet>
 
-      <Sheet id="model" title="Model" icon={Cpu} open={sheet === "model"} onClose={close}>
+      <Sheet id="model" title="model" icon={Cpu} open={sheet === "model"} onClose={close}>
         <form onSubmit={onSave} className="grid gap-6">
           <Field
             label="Model"
@@ -518,7 +536,7 @@ function Settings({ id }: { id: string }) {
         </form>
       </Sheet>
 
-      <Sheet id="heartbeat" title="Heartbeat" icon={Activity} open={sheet === "heartbeat"} onClose={close}>
+      <Sheet id="heartbeat" title="heartbeat" icon={Activity} open={sheet === "heartbeat"} onClose={close}>
         <form onSubmit={onSave} className="grid gap-6">
           <Field
             label="Interval (minutes)"
@@ -558,11 +576,11 @@ function Settings({ id }: { id: string }) {
         <BootstrapEditor agentId={id} only="heartbeat" />
       </Sheet>
 
-      <Sheet id="memory" title="Memory" icon={Layers} open={sheet === "memory"} onClose={close}>
+      <Sheet id="memory" title="memory" icon={Layers} open={sheet === "memory"} onClose={close}>
         <div className="row-list">
           <Link href={`/agent/memory?id=${id}`} className="row-link">
             <Layers aria-hidden="true" />
-            <span className="row-link-label">Open the memory page</span>
+            <span className="row-link-label">open the memory page</span>
             <span className="row-link-value">{summary.facts !== undefined ? `${summary.facts} facts` : ""}</span>
             <ChevronRight aria-hidden="true" />
           </Link>
@@ -570,20 +588,20 @@ function Settings({ id }: { id: string }) {
         <DreamingEditor agentId={id} />
       </Sheet>
 
-      <Sheet id="soul" title="Soul" icon={FileText} open={sheet === "soul"} onClose={close}>
+      <Sheet id="soul" title="soul" icon={FileText} open={sheet === "soul"} onClose={close}>
         <BootstrapEditor agentId={id} only="system" />
       </Sheet>
 
-      <Sheet id="schedule" title="Scheduled tasks" icon={Clock} open={sheet === "schedule"} onClose={close}>
+      <Sheet id="schedule" title="scheduled tasks" icon={Clock} open={sheet === "schedule"} onClose={close}>
         <ScheduledTasks agentId={id} />
       </Sheet>
 
-      <Sheet id="chat-apps" title="Chat apps" icon={MessageSquare} open={sheet === "chat-apps"} onClose={close}>
+      <Sheet id="chat-apps" title="chat apps" icon={MessageSquare} open={sheet === "chat-apps"} onClose={close}>
         <ChannelPairing agentId={id} />
         <BotAccess agentId={id} />
       </Sheet>
 
-      <Sheet id="tools" title="Tools and permissions" icon={Shield} open={sheet === "tools"} onClose={close}>
+      <Sheet id="tools" title="tools and permissions" icon={Shield} open={sheet === "tools"} onClose={close}>
         <ApprovalsEditor agentId={id} />
         <AccessEditor agentId={id} />
         <WebAccessEditor agentId={id} />
@@ -592,15 +610,15 @@ function Settings({ id }: { id: string }) {
         <McpEditor agentId={id} />
       </Sheet>
 
-      <Sheet id="secrets" title="Secrets" icon={Lock} open={sheet === "secrets"} onClose={close}>
+      <Sheet id="secrets" title="secrets" icon={Lock} open={sheet === "secrets"} onClose={close}>
         <SecretsEditor agentId={id} />
       </Sheet>
 
-      <Sheet id="webhooks" title="Webhooks" icon={Zap} open={sheet === "webhooks"} onClose={close}>
+      <Sheet id="webhooks" title="webhooks" icon={Zap} open={sheet === "webhooks"} onClose={close}>
         <Webhooks agentId={id} />
       </Sheet>
 
-      <Sheet id="retrieval" title="Memory search" icon={Search} open={sheet === "retrieval"} onClose={close}>
+      <Sheet id="retrieval" title="memory search" icon={Search} open={sheet === "retrieval"} onClose={close}>
         {embedding && <RetrievalEditor embedding={embedding} onChange={(next) => setEmbedding(next)} />}
       </Sheet>
     </div>
@@ -727,6 +745,25 @@ function changesNote(status: DreamingStatus): string {
   return `, ${n} ${n === 1 ? "change" : "changes"}`;
 }
 
+/** A time zone as a person reads it: UTC for `Etc/UTC`, a city's name with spaces. */
+function zoneName(zone: string): string {
+  if (/^(Etc\/)?(UTC|GMT|UCT|Zulu|Universal)$/.test(zone)) return "UTC";
+  return zone.replace(/_/g, " ");
+}
+
+/** A model's name without its provider: its label when the list has one. */
+function modelName(id: string, models: ModelsView | null): string {
+  if (!id) return "gateway default";
+  const listed = models?.models.find((m) => m.id === id);
+  if (listed?.label) return listed.label;
+  return id.includes(":") ? id.slice(id.indexOf(":") + 1) : id;
+}
+
+/** The provider a model id names, before its first `:`. */
+function providerOf(id: string): string | null {
+  return id.includes(":") ? id.slice(0, id.indexOf(":")) : null;
+}
+
 function deliverLabel(to: string): string {
   if (to === "last") return "to where you wrote last";
   if (to === "web") return "to the web chat";
@@ -780,25 +817,29 @@ function ToolsTile({ summary, onOpen }: { summary: Summary; onOpen: () => void }
       "off"
     : "—";
   return (
-    <Tile size="l" icon={Shield} label="Tools and permissions" onOpen={onOpen}>
+    <Tile size="l" icon={Shield} label="tools and permissions" onOpen={onOpen}>
       {asking === undefined ? (
         <span className="datum">—</span>
       ) : asking > 0 ? (
         <span className="datum">
           {asking}
-          <span className="datum-unit">{asking === 1 ? "tool asks you first" : "tools ask you first"}</span>
+          <span className="datum-unit">{asking === 1 ? "tool asks first" : "tools ask first"}</span>
         </span>
       ) : (
-        <span className="datum datum-words">Nothing asks you first</span>
+        <span className="datum datum-words">no tool asks first</span>
       )}
-      <span className="caption">In other people&apos;s chats, what reads or runs waits for you.</span>
+      <span className="caption">
+        {asking
+          ? "In your own chats, these wait for your approval. In other people's chats, what reads or runs waits for you."
+          : "In your own chats it runs tools without asking. In other people's chats, what reads or runs still waits for you."}
+      </span>
       <span className="tile-facts">
         <span className="tile-fact">
-          <span>Always allowed</span>
+          <span>always allowed</span>
           <span>{summary.access === undefined ? "—" : `${summary.access} ${summary.access === 1 ? "rule" : "rules"}`}</span>
         </span>
         <span className="tile-fact">
-          <span>Web</span>
+          <span>web</span>
           <span>{web}</span>
         </span>
         <span className="tile-fact">
@@ -814,7 +855,7 @@ function ToolsTile({ summary, onOpen }: { summary: Summary; onOpen: () => void }
           </span>
         </span>
         <span className="tile-fact">
-          <span>Subagents</span>
+          <span>subagents</span>
           <span>{summary.capabilities ? (summary.capabilities.subagents.enabled ? "on" : "off") : "—"}</span>
         </span>
       </span>
@@ -828,7 +869,7 @@ function ScheduleTile({ jobs, onOpen }: { jobs: CronJobView[] | undefined; onOpe
     .filter((j) => j.enabled)
     .sort((a, b) => a.next_run_at.localeCompare(b.next_run_at))[0];
   return (
-    <Tile size="m" icon={Clock} label="Scheduled tasks" onOpen={onOpen}>
+    <Tile size="m" icon={Clock} label="scheduled tasks" onOpen={onOpen}>
       {next ? (
         <>
           <span className="datum">
@@ -845,7 +886,7 @@ function ScheduleTile({ jobs, onOpen }: { jobs: CronJobView[] | undefined; onOpe
         </>
       ) : (
         <>
-          <span className="datum datum-words">{jobs === undefined ? "—" : "None scheduled"}</span>
+          <span className="datum datum-words">{jobs === undefined ? "—" : "none scheduled"}</span>
           <span className="caption">The agent schedules tasks when you ask it to.</span>
         </>
       )}
@@ -911,9 +952,9 @@ function Sheet({
       </div>
       <div className="sheet-body">{open && children}</div>
       <div className="sheet-foot">
-        <span className="sheet-foot-note">Each part saves on its own; the agent uses it from its next start.</span>
+        <span className="sheet-foot-note">each part has its own save · applies on the agent&apos;s next start</span>
         <button type="button" className="btn-primary" onClick={onClose}>
-          Done
+          done
         </button>
       </div>
     </dialog>
@@ -2037,6 +2078,8 @@ function DreamingEditor({ agentId }: { agentId: string }) {
             disabled={!loaded || off}
           />
         </label>
+      </div>
+      <div className="mt-3 flex flex-wrap items-center gap-3">
         <button
           type="button"
           className="btn-primary"
