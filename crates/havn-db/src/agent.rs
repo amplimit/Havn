@@ -15,6 +15,7 @@ use crate::{AGENT_MIGRATOR, DbError, Result};
 pub mod conversations;
 pub mod hybrid_common;
 pub mod memory;
+pub mod pages;
 pub mod skills_index;
 
 /// Open or create the per-agent `SQLite` at `path`, run all pending migrations,

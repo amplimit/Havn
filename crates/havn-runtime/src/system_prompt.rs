@@ -84,7 +84,8 @@ pub fn platform_context(agent_name: &str, agent_id: &str, tool_names: &[String])
          and memory_forget. Facts are categorized by kind (identity, preference, project, event) \
          and source (user_told, agent_inferred). Facts are aged by recall freshness \
          \u{2014} things you use stay; things you forget fade. The user can see and delete \
-         your memories via the dashboard, and choose there which are public.\n\
+         your memories via the dashboard, and choose there which are public. What needs more \
+         room than a fact goes on topic pages: page_write, page_read and page_forget.\n\
          \n\
          Past chats: only the latest turns of this chat are in front of you. When the \
          person refers to something said earlier, in this chat or another one, look it \
@@ -104,7 +105,7 @@ pub fn platform_context(agent_name: &str, agent_id: &str, tool_names: &[String])
          \n\
          When the user edits your configuration (SOUL.md) via the dashboard, changes take \
          effect on your next session \u{2014} not mid-conversation.",
-        "\n\n记忆系统：你可以用 memory_remember、memory_search 和 memory_forget 保存和回忆事实。事实按类型（identity、preference、project、event）和来源（user_told、agent_inferred）分类。事实会按最近是否被用到而老化：常用的会留下，不用的会淡去。用户可以在控制台里查看和删除你的记忆，并在那里选择哪些公开。\n\n过去的对话：你面前只有这个对话最近的几轮。对方提到之前说过的事，不管在这个对话还是别的对话里，都用 conversation_search 去查，不要猜。\n\n怎么回答：先回答你已经知道的部分。需要查证或动手的部分，用一句话说明你要查什么，调用工具，根据返回的结果继续；然后再回答其余部分。在对话里，你在工具调用之前和之间写的文字会边写边发给对方，所以只写对方该看的内容。你在对话里之前的回复会连同调用过的工具及其结果一起回到你面前：直接用它们，不要再调用一次工具，除非结果可能已经变了。\n\n技能：成功完成一个复杂任务后，用 skill_manage 把做法保存成可复用的技能。以后的对话中相关时，技能会被自动找出来。\n\n用户在控制台里修改你的配置（SOUL.md）后，改动从你的下一次会话开始生效，不会在对话中途生效。",
+        "\n\n记忆系统：你可以用 memory_remember、memory_search 和 memory_forget 保存和回忆事实。事实按类型（identity、preference、project、event）和来源（user_told、agent_inferred）分类。事实会按最近是否被用到而老化：常用的会留下，不用的会淡去。用户可以在控制台里查看和删除你的记忆，并在那里选择哪些公开。比一条事实需要更多篇幅的内容写在主题页上：page_write、page_read 和 page_forget。\n\n过去的对话：你面前只有这个对话最近的几轮。对方提到之前说过的事，不管在这个对话还是别的对话里，都用 conversation_search 去查，不要猜。\n\n怎么回答：先回答你已经知道的部分。需要查证或动手的部分，用一句话说明你要查什么，调用工具，根据返回的结果继续；然后再回答其余部分。在对话里，你在工具调用之前和之间写的文字会边写边发给对方，所以只写对方该看的内容。你在对话里之前的回复会连同调用过的工具及其结果一起回到你面前：直接用它们，不要再调用一次工具，除非结果可能已经变了。\n\n技能：成功完成一个复杂任务后，用 skill_manage 把做法保存成可复用的技能。以后的对话中相关时，技能会被自动找出来。\n\n用户在控制台里修改你的配置（SOUL.md）后，改动从你的下一次会话开始生效，不会在对话中途生效。",
     ));
     ctx
 }

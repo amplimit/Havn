@@ -746,7 +746,7 @@ impl TryFrom<ChatTurnRow> for ChatTurn {
 
 /// Characters a search term needs to use the trigram index; shorter ones
 /// (most Chinese words) are matched as substrings.
-const TRIGRAM_CHARS: usize = 3;
+pub(crate) const TRIGRAM_CHARS: usize = 3;
 
 /// Whether chat `chat` is one of a scope the owner writes from (issue
 /// #218).
@@ -930,7 +930,7 @@ fn any_sql(long: usize, short: usize) -> String {
     sql
 }
 
-fn like_of(term: &str) -> String {
+pub(crate) fn like_of(term: &str) -> String {
     let escaped = term
         .replace('\\', "\\\\")
         .replace('%', "\\%")
@@ -938,7 +938,7 @@ fn like_of(term: &str) -> String {
     format!("%{escaped}%")
 }
 
-fn phrase_of(term: &str) -> String {
+pub(crate) fn phrase_of(term: &str) -> String {
     format!("\"{}\"", term.replace('"', "\"\""))
 }
 
