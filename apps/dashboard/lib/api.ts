@@ -171,6 +171,51 @@ export type SentFile = {
 /** How long a memory the user saves is kept once unused. */
 export type MemoryExpiry = "kind_default" | "never" | { days: number };
 
+/** A topic page as the index lists it (issue #337). */
+export type PageHead = {
+  slug: string;
+  title: string;
+  summary: string;
+  domain: string;
+  updated_at: string;
+  chars: number;
+};
+
+/** A topic page (issue #337). */
+export type TopicPage = PageHead & {
+  id: string;
+  body: string;
+  /** Last written on the dashboard: a dreaming pass leaves it. */
+  set_by_owner: boolean;
+  revision: number;
+  created_at: string;
+};
+
+/** A version of a page that a write replaced or a forget removed. */
+export type PageVersion = {
+  id: string;
+  slug: string;
+  title: string;
+  summary: string;
+  domain: string;
+  body: string;
+  set_by_owner: boolean;
+  written_at: string;
+  ended_at: string;
+  ended_by: "replaced" | "forgotten";
+};
+
+/** A topic page with what it links to and what links to it. */
+export type PageView = {
+  page: TopicPage | null;
+  /** What a save gives back: the page changed since is not overwritten. */
+  version: string | null;
+  links: string[];
+  missing: string[];
+  linked_from: string[];
+  versions: PageVersion[];
+};
+
 /** What a dreaming pass did to one memory entry (issue #336). */
 export interface DreamingChange {
   key: string;
@@ -1300,6 +1345,25 @@ export const api = {
         `/agents/${agentId}/memory/${encodeURIComponent(key)}`,
         { method: "DELETE" },
       ),
+    /** Topic pages (issue #337): the index. 409 while the agent is stopped. */
+    pages: (agentId: string) => request<{ pages: PageHead[] }>(`/agents/${agentId}/pages`),
+    /** A topic page, its links and earlier versions; 404 when there is none. */
+    page: (agentId: string, slug: string) =>
+      request<PageView>(`/agents/${agentId}/pages/${encodeURIComponent(slug)}`),
+    /** Save a page as you wrote it, over the `version` read (none for a new
+     * page): 409 when it changed since or the name is taken. */
+    savePage: (
+      agentId: string,
+      slug: string,
+      page: { title: string; summary: string; domain: string; body: string; version?: string | null },
+    ) =>
+      request<{ written: string; page: TopicPage | null; version: string | null }>(
+        `/agents/${agentId}/pages/${encodeURIComponent(slug)}`,
+        { method: "PUT", body: JSON.stringify(page) },
+      ),
+    /** Forget a page, its last version kept. */
+    forgetPage: (agentId: string, slug: string) =>
+      request<void>(`/agents/${agentId}/pages/${encodeURIComponent(slug)}`, { method: "DELETE" }),
     /** The dreaming pass (issue #336): whether one runs, when the last ran, and its report. 409 while the agent is stopped. */
     dreaming: (agentId: string) => request<DreamingStatus>(`/agents/${agentId}/dreaming`),
     /** Start a dreaming pass now, unless one runs (`started` says). */

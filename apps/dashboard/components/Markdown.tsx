@@ -25,25 +25,83 @@ import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import "katex/dist/katex.min.css";
 
+/** Where a `[[slug]]` of a topic page links (issue #337). */
+const PAGE_LINK = "#page=";
+/** `[[slug]]`, by the store's slug rule (`check_slug` in havn-db). */
+const SLUG_LINK = /\[\[([a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?)\]\]/g;
+
+type MdNode = { type: string; value?: string; url?: string; children?: MdNode[] };
+
+/** `[[slug]]` in text as a link to the page; code is left as it is. */
+function pageLinks() {
+  const walk = (node: MdNode) => {
+    if (!node.children) return;
+    node.children = node.children.flatMap((child): MdNode[] => {
+      if (child.type === "link" || child.type === "linkReference") return [child];
+      if (child.type !== "text" || !child.value) {
+        walk(child);
+        return [child];
+      }
+      const parts: MdNode[] = [];
+      let last = 0;
+      for (const m of child.value.matchAll(SLUG_LINK)) {
+        const at = m.index ?? 0;
+        if (at > last) parts.push({ type: "text", value: child.value.slice(last, at) });
+        parts.push({ type: "link", url: `${PAGE_LINK}${m[1]}`, children: [{ type: "text", value: m[1] }] });
+        last = at + m[0].length;
+      }
+      if (parts.length === 0) return [child];
+      if (last < child.value.length) parts.push({ type: "text", value: child.value.slice(last) });
+      return parts;
+    });
+  };
+  return (tree: MdNode) => walk(tree);
+}
+
 // Memoized: the chat renders on every piece of a reply being written,
 // and its earlier messages do not change.
-export const Markdown = memo(function Markdown({ children }: { children: string }) {
+export const Markdown = memo(function Markdown({
+  children,
+  onPage,
+  missing,
+}: {
+  children: string;
+  /** Opens topic page `slug`: given, `[[slug]]` is a link to it. */
+  onPage?: (slug: string) => void;
+  /** Pages linked to that there are none of. */
+  missing?: string[];
+}) {
   return (
     <div className="markdown">
       <ReactMarkdown
-        remarkPlugins={[remarkGfm, remarkMath]}
+        remarkPlugins={onPage ? [remarkGfm, remarkMath, pageLinks] : [remarkGfm, remarkMath]}
         rehypePlugins={[rehypeKatex]}
         components={{
-          a: ({ href, children, ...props }) => (
-            <a
-              href={href}
-              target="_blank"
-              rel="noopener noreferrer"
-              {...props}
-            >
-              {children}
-            </a>
-          ),
+          a: ({ href, children, ...props }) => {
+            if (onPage && href?.startsWith(PAGE_LINK)) {
+              const slug = href.slice(PAGE_LINK.length);
+              const absent = missing?.includes(slug);
+              return (
+                <a
+                  href={href}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    if (!absent) onPage(slug);
+                  }}
+                  aria-disabled={absent || undefined}
+                  title={absent ? "no page of that name yet" : undefined}
+                  style={absent ? { color: "var(--color-body)", textDecorationStyle: "dashed" } : undefined}
+                >
+                  {children}
+                </a>
+              );
+            }
+            return (
+              <a href={href} target="_blank" rel="noopener noreferrer" {...props}>
+                {children}
+              </a>
+            );
+          },
         }}
       >
         {children}

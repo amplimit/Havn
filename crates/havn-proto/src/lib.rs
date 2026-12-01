@@ -791,6 +791,30 @@ pub enum DataQuery {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         when_due: Option<DreamingDue>,
     },
+    /// The topic pages' heads (issue #337), by domain then slug, at most
+    /// `limit`: `{"pages": [...]}`.
+    Pages { limit: u32 },
+    /// Topic page `slug` with what links to it and what it links to, and
+    /// its `versions` latest earlier versions: `{"page": page | null,
+    /// "links": [slug], "missing": [slug], "linked_from": [slug],
+    /// "versions": [...]}`.
+    Page { slug: String, versions: u32 },
+    /// Save topic page `slug` as the owner wrote it on the dashboard,
+    /// over `version` (what was read; `None` for a new page):
+    /// `{"written": "created" | "replaced" | "unchanged" | "stale",
+    /// "page": page | null}`.
+    SavePage {
+        slug: String,
+        title: String,
+        summary: String,
+        #[serde(default)]
+        domain: String,
+        body: String,
+        #[serde(default)]
+        version: Option<String>,
+    },
+    /// Forget topic page `slug`, its last version kept: `{"forgotten": bool}`.
+    ForgetPage { slug: String },
 }
 
 /// When a scheduled dreaming pass is due (issue #336): none ran in the

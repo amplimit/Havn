@@ -430,6 +430,160 @@ pub async fn dreaming_defaults_put(
     Ok(dreaming_defaults_get(State(state), user).await)
 }
 
+/// Topic pages' heads the page list reads, at most.
+const PAGES_LIMIT: u32 = 500;
+/// Earlier versions of a page shown with it, at most.
+const PAGE_VERSIONS: u32 = 20;
+
+/// `GET /agents/:id/pages`: the topic pages' heads (issue #337).
+pub async fn pages_list(
+    State(state): State<AppState>,
+    user: AuthedUser,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let agent = crate::api::agents::resolve_agent(&id, &user, &state).await?;
+    let pages: serde_json::Value = crate::api::agents::agent_data(
+        &state,
+        user.id,
+        agent.id,
+        havn_proto::DataQuery::Pages { limit: PAGES_LIMIT },
+        false,
+    )
+    .await?;
+    Ok(Json(pages))
+}
+
+/// `GET /agents/:id/pages/:slug`: a topic page, its links, and its
+/// earlier versions; 404 when there is none.
+pub async fn page_get(
+    State(state): State<AppState>,
+    user: AuthedUser,
+    Path((id, slug)): Path<(String, String)>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let agent = crate::api::agents::resolve_agent(&id, &user, &state).await?;
+    let page: serde_json::Value = crate::api::agents::agent_data(
+        &state,
+        user.id,
+        agent.id,
+        havn_proto::DataQuery::Page {
+            slug,
+            versions: PAGE_VERSIONS,
+        },
+        false,
+    )
+    .await?;
+    if page.get("page").is_none_or(serde_json::Value::is_null)
+        && page["versions"].as_array().is_none_or(Vec::is_empty)
+    {
+        return Err(ApiError::NotFound);
+    }
+    Ok(Json(page))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PagePut {
+    pub title: String,
+    pub summary: String,
+    #[serde(default)]
+    pub domain: String,
+    pub body: String,
+    /// The version read; absent for a new page.
+    #[serde(default)]
+    pub version: Option<String>,
+}
+
+/// `PUT /agents/:id/pages/:slug`: save a topic page as the owner wrote it,
+/// over the version they read: 409 when it changed since (the agent wrote
+/// it meanwhile), or when a new page's slug is taken. Audited as
+/// `memory.page.saved`.
+pub async fn page_put(
+    State(state): State<AppState>,
+    user: AuthedUser,
+    Path((id, slug)): Path<(String, String)>,
+    Json(body): Json<PagePut>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let agent = crate::api::agents::resolve_agent(&id, &user, &state).await?;
+    havn_db::agent::pages::check(&havn_db::agent::pages::NewPage {
+        slug: &slug,
+        title: &body.title,
+        summary: &body.summary,
+        domain: &body.domain,
+        body: &body.body,
+    })
+    .map_err(ApiError::BadRequest)?;
+    let saved: serde_json::Value = crate::api::agents::agent_data(
+        &state,
+        user.id,
+        agent.id,
+        havn_proto::DataQuery::SavePage {
+            slug: slug.clone(),
+            title: body.title,
+            summary: body.summary,
+            domain: body.domain,
+            body: body.body,
+            version: body.version,
+        },
+        false,
+    )
+    .await?;
+    match saved["written"].as_str() {
+        Some("refused") => Err(ApiError::BadRequest(
+            saved["why"]
+                .as_str()
+                .unwrap_or("the page was refused")
+                .to_string(),
+        )),
+        Some("stale") => Err(ApiError::Conflict(
+            "the page changed since it was read, or a page has that name already: read it again"
+                .into(),
+        )),
+        Some(written) => {
+            if written != "unchanged" {
+                audit::record_agent_action(
+                    &state.db,
+                    user.id,
+                    agent.id,
+                    "memory.page.saved",
+                    serde_json::json!({ "slug": slug, "written": written }),
+                )
+                .await;
+            }
+            Ok(Json(saved))
+        }
+        None => Err(ApiError::Internal("unexpected reply from agent".into())),
+    }
+}
+
+/// `DELETE /agents/:id/pages/:slug`: forget a topic page, its last version
+/// kept. Audited as `memory.page.forgotten`.
+pub async fn page_delete(
+    State(state): State<AppState>,
+    user: AuthedUser,
+    Path((id, slug)): Path<(String, String)>,
+) -> Result<StatusCode, ApiError> {
+    let agent = crate::api::agents::resolve_agent(&id, &user, &state).await?;
+    let done: serde_json::Value = crate::api::agents::agent_data(
+        &state,
+        user.id,
+        agent.id,
+        havn_proto::DataQuery::ForgetPage { slug: slug.clone() },
+        false,
+    )
+    .await?;
+    if done["forgotten"].as_bool() != Some(true) {
+        return Err(ApiError::NotFound);
+    }
+    audit::record_agent_action(
+        &state.db,
+        user.id,
+        agent.id,
+        "memory.page.forgotten",
+        serde_json::json!({ "slug": slug }),
+    )
+    .await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// `GET /agents/:id/dreaming`: whether a dreaming pass runs (issue
 /// #336), when the last one ran, and its report.
 pub async fn dreaming(

@@ -1,18 +1,22 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
-import { Layers, Search } from "lucide-react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { ChevronRight, Eye, FileText, Layers, Moon } from "lucide-react";
 import {
   ApiError,
   api,
-  type EmbeddingStatus,
+  type DreamingStatus,
   type MemoryEntry,
   type MemoryExpiry,
   type MemoryKind,
   type MemoryVisibility,
+  type PageHead,
+  type PageView,
 } from "@/lib/api";
+import { Markdown } from "@/components/Markdown";
+import { Sheet, Tile } from "@/components/Widgets";
 
 const KIND_ORDER: MemoryKind[] = ["identity", "preference", "project", "event"];
 
@@ -60,9 +64,55 @@ export default function MemoryPage() {
 }
 
 function Memory({ id }: { id: string }) {
+  const router = useRouter();
+  // Facts or topic pages, as the address says (#pages).
+  const [view, setView] = useState<"facts" | "pages">("facts");
+  const [pages, setPages] = useState<PageHead[] | null>(null);
+  const [pagesError, setPagesError] = useState<string | null>(null);
+  const [dreaming, setDreaming] = useState<DreamingStatus | null>(null);
+
+  useEffect(() => {
+    const look = () => setView(pageOfHash(window.location.hash) !== null ? "pages" : "facts");
+    look();
+    window.addEventListener("hashchange", look);
+    return () => window.removeEventListener("hashchange", look);
+  }, []);
+  const show = (to: "facts" | "pages") => {
+    window.history.replaceState(null, "", to === "pages" ? "#pages" : window.location.pathname + window.location.search);
+    setView(to);
+  };
+
+  const loadPages = useCallback(() => {
+    api.memory.pages(id).then(
+      (r) => {
+        setPages(r.pages);
+        setPagesError(null);
+      },
+      (e: unknown) => setPagesError(unreadable(e)),
+    );
+  }, [id]);
+  useEffect(() => {
+    let cancelled = false;
+    api.memory.pages(id).then(
+      (r) => {
+        if (!cancelled) setPages(r.pages);
+      },
+      (e: unknown) => {
+        if (!cancelled) setPagesError(unreadable(e));
+      },
+    );
+    api.memory.dreaming(id).then(
+      (d) => {
+        if (!cancelled) setDreaming(d);
+      },
+      () => {},
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [id]);
 
   const [entries, setEntries] = useState<MemoryEntry[] | null>(null);
-  const [embedding, setEmbedding] = useState<EmbeddingStatus | null>(null);
   const [uninitialised, setUninitialised] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pendingForget, setPendingForget] = useState<string | null>(null);
@@ -88,19 +138,6 @@ function Memory({ id }: { id: string }) {
     }
   }
 
-  // How memory is searched (spec §9.4 v0.7), the same for every agent.
-  useEffect(() => {
-    let cancelled = false;
-    api.embedding().then(
-      (e) => {
-        if (!cancelled) setEmbedding(e);
-      },
-      () => {},
-    );
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -215,7 +252,7 @@ function Memory({ id }: { id: string }) {
 
   return (
     <div className="mx-auto max-w-5xl px-4 py-8 sm:px-8 sm:py-12">
-      <header className="mb-8">
+      <header className="mb-6 sm:mb-8">
         <Link
           href={`/agent?id=${id}`}
           className="mb-2 inline-block text-sm"
@@ -223,43 +260,94 @@ function Memory({ id }: { id: string }) {
         >
           ← back to chat
         </Link>
-        <div className="flex flex-wrap items-center gap-3">
-          <h1 className="display-h1">what the agent remembers about you</h1>
-          <RetrievalPill embedding={embedding} />
-        </div>
-        <p
-          className="mt-2 max-w-2xl"
-          style={{ color: "var(--color-body)", fontSize: 18, lineHeight: 1.4 }}
-        >
-          Everything below was written by the agent or you, grouped by kind.
-          Values are exactly what the agent sees on its next turn — no
-          summary, no transformation. What you add or edit here counts as
-          something you said.
-        </p>
-        <p className="mt-2 max-w-2xl text-sm" role="note" style={{ color: "var(--color-body)" }}>
-          A private memory is in the agent&apos;s prompt in your own private chats only;
-          elsewhere the agent reaches it only by searching memory, which waits for your
-          review. A public one is in its prompt in every chat, other people&apos;s and
-          groups&apos; too: your name, how to address you, your language. Everything the
-          agent saves is private; in your own private chats it may suggest that one be
-          public, and only you make it public, here. When the agent changes a public memory,
-          the new text is private again until you approve it. Making one private again stops it being shown
-          from then on; what others already read cannot be taken back.
+        <h1 className="display-h1">what the agent remembers about you</h1>
+        <p className="mt-1.5 text-sm" style={{ color: "var(--color-body)", maxWidth: "60ch", lineHeight: 1.5 }}>
+          Exactly what the agent sees, as the agent or you wrote it. What you add or edit here counts
+          as something you said.
         </p>
       </header>
 
-      {entries !== null && !uninitialised && (
-        <div className="mb-6 flex flex-wrap items-center gap-2">
-          <input
-            type="search"
-            className="input min-w-0 flex-1"
-            placeholder="search memory"
-            aria-label="search memory"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
+      <div className="tile-grid mb-6" data-rows="short">
+        <Tile size="s" icon={Layers} label="facts" selected={view === "facts"} onOpen={() => show("facts")}>
+          <span className="datum">{entries?.length ?? "—"}</span>
+          <span className="caption">
+            {entries ? `${entries.filter((e) => e.source === "user_told").length} said by you` : ""}
+          </span>
+        </Tile>
+        <Tile size="s" icon={FileText} label="topic pages" selected={view === "pages"} onOpen={() => show("pages")}>
+          <span className="datum">{pages?.length ?? "—"}</span>
+          <span className="caption">
+            {pages ? `${new Set(pages.map((h) => h.domain)).size} ${new Set(pages.map((h) => h.domain)).size === 1 ? "domain" : "domains"}` : ""}
+          </span>
+        </Tile>
+        <Tile
+          size="s"
+          icon={Eye}
+          label="public"
+          sheet={false}
+          pill={
+            (entries ?? []).some((e) => e.visibility === "private" && e.suggested_public) ? (
+              <span className="pill pill-attention">needs you</span>
+            ) : undefined
+          }
+          onOpen={() => {
+            show("facts");
+            setVisibilityFilter(
+              (entries ?? []).some((e) => e.visibility === "private" && e.suggested_public) ? "suggested" : "public",
+            );
+          }}
+        >
+          <span className="datum">{entries?.filter((e) => e.visibility === "public").length ?? "—"}</span>
+          <span className="caption">
+            {entries
+              ? `${entries.filter((e) => e.visibility === "private" && e.suggested_public).length} suggested`
+              : ""}
+          </span>
+        </Tile>
+        <Tile size="s" icon={Moon} label="dreaming" sheet={false} onOpen={() => router.push(`/agent/settings?id=${id}#memory`)}>
+          <span className="datum datum-words">
+            {dreaming?.last_ran_at ? dreamingAgo(dreaming.last_ran_at) : dreaming ? "not yet" : "—"}
+          </span>
+          <span className="caption">
+            {dreaming?.last_ran_at && dreaming.last_changes
+              ? `${dreaming.last_changes.length} ${dreaming.last_changes.length === 1 ? "change" : "changes"}`
+              : "\u00a0"}
+          </span>
+        </Tile>
+      </div>
+
+      {view === "pages" && <PagesView agentId={id} heads={pages} headsError={pagesError} onChanged={loadPages} />}
+
+      {view === "facts" && (
+      <>
+
+
+      {entries !== null && !uninitialised && entries.length === 0 && (
+        <div className="mb-6">
+          <button type="button" className="btn-primary" onClick={() => setAdding(true)} disabled={adding}>
+            add memory
+          </button>
+        </div>
+      )}
+      {entries !== null && !uninitialised && entries.length > 0 && (
+        <div className="mb-6 grid gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="search"
+              className="input min-w-0"
+              style={{ flex: "1 1 240px" }}
+              placeholder="search memory"
+              aria-label="search memory"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+            <button type="button" className="btn-primary" onClick={() => setAdding(true)} disabled={adding}>
+              add memory
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
           <select
-            className="input w-auto"
+            className="input min-w-0 flex-1 sm:w-auto sm:flex-none"
             aria-label="kind"
             value={kindFilter}
             onChange={(e) => setKindFilter(e.target.value as MemoryKind | "all")}
@@ -272,7 +360,7 @@ function Memory({ id }: { id: string }) {
             ))}
           </select>
           <select
-            className="input w-auto"
+            className="input min-w-0 flex-1 sm:w-auto sm:flex-none"
             aria-label="source"
             value={sourceFilter}
             onChange={(e) => setSourceFilter(e.target.value as MemoryEntry["source"] | "all")}
@@ -282,7 +370,7 @@ function Memory({ id }: { id: string }) {
             <option value="agent_inferred">inferred</option>
           </select>
           <select
-            className="input w-auto"
+            className="input min-w-0 flex-1 sm:w-auto sm:flex-none"
             aria-label="visibility"
             value={visibilityFilter}
             onChange={(e) =>
@@ -294,29 +382,44 @@ function Memory({ id }: { id: string }) {
             <option value="suggested">suggested public</option>
             <option value="public">public</option>
           </select>
-          <button type="button" className="btn-primary" onClick={() => setAdding(true)} disabled={adding}>
-            add memory
-          </button>
-          <button
-            type="button"
-            className="btn-ghost"
-            onClick={() => download(`memory-${id}.json`, "application/json", JSON.stringify(entries, null, 2))}
-            disabled={entries.length === 0}
-            title="Every active memory, as JSON"
-          >
-            export JSON
-          </button>
-          <button
-            type="button"
-            className="btn-ghost"
-            onClick={() => download(`memory-${id}.md`, "text/markdown", asMarkdown(entries))}
-            disabled={entries.length === 0}
-            title="Every active memory, as Markdown"
-          >
-            export Markdown
-          </button>
+          <span className="ml-auto text-[13px]" style={{ color: "var(--color-body)" }}>
+            export:{" "}
+            <button
+              type="button"
+              className="underline"
+              onClick={() => download(`memory-${id}.json`, "application/json", JSON.stringify(entries, null, 2))}
+              title="Every active memory, as JSON"
+            >
+              JSON
+            </button>
+            {" · "}
+            <button
+              type="button"
+              className="underline"
+              onClick={() => download(`memory-${id}.md`, "text/markdown", asMarkdown(entries))}
+              title="Every active memory, as Markdown"
+            >
+              Markdown
+            </button>
+          </span>
+          </div>
         </div>
       )}
+      <details className="mb-6 max-w-2xl text-sm" style={{ color: "var(--color-body)" }}>
+        <summary className="cursor-pointer" style={{ color: "var(--color-label)" }}>
+          who sees what: private and public
+        </summary>
+        <p className="mt-2" role="note">
+          A private memory is in the agent&apos;s prompt in your own private chats only;
+          elsewhere the agent reaches it only by searching memory, which waits for your
+          review. A public one is in its prompt in every chat, other people&apos;s and
+          groups&apos; too: your name, how to address you, your language. Everything the
+          agent saves is private; in your own private chats it may suggest that one be
+          public, and only you make it public, here. When the agent changes a public memory,
+          the new text is private again until you approve it. Making one private again stops it being shown
+          from then on; what others already read cannot be taken back.
+        </p>
+      </details>
 
       {adding && (
         <div className="card mb-6 px-4 py-4">
@@ -358,23 +461,19 @@ function Memory({ id }: { id: string }) {
       )}
 
       {entries !== null && uninitialised && (
-        <div className="card-elevated px-6 py-12 text-center sm:px-8">
-          <p className="display-h3 mb-2">no memory yet</p>
-          <p style={{ color: "var(--color-body)" }}>
-            The agent hasn&apos;t been started yet, so its database hasn&apos;t been
-            initialised. Start the agent and have a conversation; come back
-            here to see what it remembered.
+        <div className="card-elevated text-center" style={{ padding: "32px 24px" }}>
+          <p className="mb-1" style={{ fontSize: 15, fontWeight: 600 }}>no memory yet</p>
+          <p className="mx-auto text-sm" style={{ color: "var(--color-body)", maxWidth: "46ch", lineHeight: 1.5 }}>
+            Start the agent and talk to it; what it keeps shows here.
           </p>
         </div>
       )}
 
       {entries !== null && !uninitialised && entries.length === 0 && (
-        <div className="card-elevated px-6 py-12 text-center sm:px-8">
-          <p className="display-h3 mb-2">no memory yet</p>
-          <p style={{ color: "var(--color-body)" }}>
-            The agent has been running but hasn&apos;t written any memory yet.
-            Tell it something to remember, or have a conversation — it&apos;ll
-            infer what&apos;s worth keeping during the next heartbeat.
+        <div className="card-elevated text-center" style={{ padding: "32px 24px" }}>
+          <p className="mb-1" style={{ fontSize: 15, fontWeight: 600 }}>no memory yet</p>
+          <p className="mx-auto text-sm" style={{ color: "var(--color-body)", maxWidth: "46ch", lineHeight: 1.5 }}>
+            Tell the agent something to remember, or add one here.
           </p>
         </div>
       )}
@@ -485,7 +584,556 @@ function Memory({ id }: { id: string }) {
           })}
         </div>
       )}
+      </>
+      )}
     </div>
+  );
+}
+
+/** The page the address opens: "" for the list (#pages), a slug for one
+ * page (#page=slug), null for the facts. */
+function pageOfHash(hash: string): string | null {
+  if (hash === "#pages") return "";
+  if (hash.startsWith("#page=")) {
+    try {
+      return decodeURIComponent(hash.slice("#page=".length));
+    } catch {
+      return "";
+    }
+  }
+  return null;
+}
+
+/** How long ago `iso` was, for the dreaming tile. */
+function dreamingAgo(iso: string): string {
+  const minutes = Math.round((Date.now() - new Date(iso).getTime()) / 60000);
+  if (minutes < 60) return `${Math.max(minutes, 1)} min ago`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 48) return `${hours} h ago`;
+  return `${Math.round(hours / 24)} days ago`;
+}
+
+/**
+ * The topic pages (issue #337), by domain: each opens a sheet to read it,
+ * follow its links, see its earlier versions, edit or forget it.
+ */
+function PagesView({
+  agentId,
+  heads,
+  headsError,
+  onChanged,
+}: {
+  agentId: string;
+  heads: PageHead[] | null;
+  headsError: string | null;
+  onChanged: () => void;
+}) {
+  // The page open, or "" for a new one.
+  const [open, setOpen] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  // The page the address names opens; opening one names it, so it can be
+  // linked to and reloaded.
+  useEffect(() => {
+    const look = () => {
+      const named = pageOfHash(window.location.hash);
+      setOpen(named ? named : null);
+    };
+    look();
+    window.addEventListener("hashchange", look);
+    return () => window.removeEventListener("hashchange", look);
+  }, []);
+  const openPage = (slug: string | null) => {
+    const hash = slug ? `#page=${encodeURIComponent(slug)}` : "#pages";
+    window.history.replaceState(null, "", hash);
+    setOpen(slug);
+  };
+  const needle = query.trim().toLowerCase();
+  const shown = (heads ?? []).filter(
+    (h) =>
+      !needle ||
+      h.slug.includes(needle) ||
+      h.title.toLowerCase().includes(needle) ||
+      h.summary.toLowerCase().includes(needle),
+  );
+  const domains = [...new Set(shown.map((h) => h.domain))].sort((a, b) =>
+    a === "" ? 1 : b === "" ? -1 : a.localeCompare(b),
+  );
+  return (
+    <section aria-label="topic pages">
+      <div className="mb-2 flex flex-wrap items-center gap-2">
+        <input
+          type="search"
+          className="input min-w-0"
+          style={{ flex: "1 1 240px" }}
+          placeholder="search pages"
+          aria-label="search pages"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+        <button type="button" className="btn-primary" onClick={() => openPage("")}>
+          new page
+        </button>
+      </div>
+      <details className="mb-6 max-w-2xl text-sm" style={{ color: "var(--color-body)" }}>
+        <summary className="cursor-pointer" style={{ color: "var(--color-label)" }}>
+          what a topic page is
+        </summary>
+        <p className="mt-2">
+          What needs more room than a fact: a project&apos;s state, how a setup works, what was decided
+          and why. One page a topic, linked with [[name]]. The index of them is in the agent&apos;s
+          prompt in your own private chats; a page itself is read when needed. What you write here
+          counts as yours, and a dreaming pass leaves it as it is.
+        </p>
+      </details>
+      {headsError && heads === null ? (
+        <p className="text-sm" role="alert" style={{ color: "var(--color-body)" }}>
+          {headsError}
+        </p>
+      ) : heads === null ? (
+        <p className="text-sm" style={{ color: "var(--color-body)" }}>
+          loading…
+        </p>
+      ) : heads.length === 0 ? (
+        <div className="card-elevated px-6 py-12 text-center sm:px-8">
+          <p className="display-h3 mb-2">no pages yet</p>
+          <p style={{ color: "var(--color-body)" }}>
+            The agent writes one when you tell it something worth keeping at length. You can write
+            one here too.
+          </p>
+        </div>
+      ) : shown.length === 0 ? (
+        <p className="text-sm" style={{ color: "var(--color-body)" }}>
+          Nothing matches.
+        </p>
+      ) : (
+        <div className="grid gap-5" style={{ gridTemplateColumns: "minmax(0, 1fr)" }}>
+          {domains.map((domain) => (
+            <div key={domain || "-"} className="min-w-0">
+              <h2 className="mb-2 text-[13px] font-medium" style={{ color: "var(--color-label)" }}>
+                {domain || "other"}
+              </h2>
+              <div className="row-list">
+                {shown
+                  .filter((h) => h.domain === domain)
+                  .map((h) => (
+                    <button
+                      key={h.slug}
+                      type="button"
+                      className="row-link"
+                      aria-haspopup="dialog"
+                      onClick={() => openPage(h.slug)}
+                    >
+                      <FileText aria-hidden="true" />
+                      <span className="min-w-0 flex-1">
+                        <span className="row-link-label block truncate">{h.title}</span>
+                        <span className="block truncate text-[13px]" style={{ color: "var(--color-body)", lineHeight: 1.4 }}>
+                          {h.summary}
+                        </span>
+                      </span>
+                      <span className="row-link-value flex-none text-xs">
+                        {new Date(h.updated_at).toLocaleDateString(undefined, { day: "numeric", month: "short" })}
+                      </span>
+                      <ChevronRight aria-hidden="true" />
+                    </button>
+                  ))}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+      <PageSheet
+        agentId={agentId}
+        slug={open}
+        onOpen={openPage}
+        onClose={() => {
+          openPage(null);
+          onChanged();
+        }}
+        onChanged={onChanged}
+      />
+    </section>
+  );
+}
+
+/** A time, to the minute. */
+function when(iso: string): string {
+  return new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+}
+
+/** Why a read of pages failed, in words. */
+function unreadable(e: unknown): string {
+  if (e instanceof ApiError && e.status === 409) return "Start the agent to read or write its pages.";
+  if (e instanceof ApiError && e.status === 404) return "There is no page of that name.";
+  return e instanceof Error ? e.message : String(e);
+}
+
+type Draft = {
+  slug: string;
+  title: string;
+  summary: string;
+  domain: string;
+  body: string;
+  /** The page's version the draft was started from: a save goes over
+   * that one only. null for a page there is none of. */
+  version: string | null;
+};
+
+const EMPTY_DRAFT: Draft = { slug: "", title: "", summary: "", domain: "", body: "", version: null };
+
+/** One topic page: read it, follow its links, see its history, edit it. */
+function PageSheet({
+  agentId,
+  slug,
+  onOpen,
+  onClose,
+  onChanged,
+}: {
+  agentId: string;
+  /** The page open; "" for a new one; null when none is. */
+  slug: string | null;
+  onOpen: (slug: string) => void;
+  onClose: () => void;
+  onChanged: () => void;
+}) {
+  const [view, setView] = useState<PageView | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  // Drafts by page ("" for a new one): closing the sheet or following a
+  // link keeps them, until saved or cancelled.
+  const [drafts, setDrafts] = useState<Record<string, Draft>>({});
+  const [busy, setBusy] = useState(false);
+  // The page shown, for a reply that arrives after another was opened.
+  const current = useRef(slug);
+  useEffect(() => {
+    current.current = slug;
+  }, [slug]);
+
+  const draft = slug !== null ? drafts[slug] : undefined;
+  const keep = (which: string, d: Draft) => setDrafts((all) => ({ ...all, [which]: d }));
+  const drop = (which: string) =>
+    setDrafts((all) => {
+      const rest = { ...all };
+      delete rest[which];
+      return rest;
+    });
+
+  const read = useCallback(
+    (which: string) =>
+      api.memory.page(agentId, which).then(
+        (v): [PageView | null, string | null] => [v, null],
+        (e: unknown): [PageView | null, string | null] => [null, unreadable(e)],
+      ),
+    [agentId],
+  );
+
+  useEffect(() => {
+    if (slug === null) return;
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      // Nothing of the page shown before stays under this one's name.
+      setView(null);
+      setError(null);
+      if (slug === "") setDrafts((all) => (all[""] ? all : { ...all, "": EMPTY_DRAFT }));
+      else setLoading(true);
+    });
+    if (slug !== "") {
+      void read(slug).then(([v, why]) => {
+        if (cancelled) return;
+        setView(v);
+        setError(why);
+        setLoading(false);
+      });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [slug, read]);
+
+  const page = view?.page ?? null;
+
+  function edit(from?: { title: string; summary: string; domain: string; body: string }) {
+    const source = from ?? page;
+    if (!source || !slug) return;
+    keep(slug, {
+      slug,
+      title: source.title,
+      summary: source.summary,
+      domain: source.domain,
+      body: source.body,
+      version: view?.version ?? null,
+    });
+    setError(null);
+  }
+
+  async function save(d: Draft) {
+    const which = slug;
+    if (which === null) return;
+    const name = (which || d.slug).trim();
+    setBusy(true);
+    setError(null);
+    try {
+      await api.memory.savePage(agentId, name, {
+        title: d.title,
+        summary: d.summary,
+        domain: d.domain,
+        body: d.body,
+        version: which ? d.version : null,
+      });
+      onChanged();
+      // Text typed while it saved stays a draft.
+      setDrafts((all) => {
+        if (all[which] !== d) return all;
+        const rest = { ...all };
+        delete rest[which];
+        return rest;
+      });
+      if (current.current !== which) return;
+      if (!which) {
+        onOpen(name);
+      } else {
+        const [v] = await read(name);
+        if (v && current.current === name) setView(v);
+      }
+    } catch (e) {
+      if (current.current !== which) return;
+      if (!(e instanceof ApiError && e.status === 409)) {
+        setError(e instanceof Error ? e.message : String(e));
+      } else if (!which) {
+        setError("A page has that name already, or the agent is stopped.");
+      } else {
+        // Written meanwhile, or the agent stopped: the draft stays either way.
+        const [v, why] = await read(which);
+        if (current.current !== which) return;
+        if (v) {
+          setView(v);
+          // Warned: the next save goes over the agent's version.
+          setDrafts((all) =>
+            all[which] ? { ...all, [which]: { ...all[which], version: v.version } } : all,
+          );
+          setError(
+            "The agent wrote this page while you edited it. Your text is still here: save again to put it over the agent's, which is kept with the earlier versions, or cancel to read the agent's.",
+          );
+        } else {
+          setError(why);
+        }
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function forget() {
+    if (!slug || !page || !confirm(`Forget the page "${page.title}"? Its last version is kept in its history.`)) return;
+    setBusy(true);
+    try {
+      await api.memory.forgetPage(agentId, slug);
+      onChanged();
+      onClose();
+    } catch (e) {
+      setError(unreadable(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const versions = view?.versions ?? [];
+  const title = slug === "" ? "new page" : (page?.title ?? (loading ? "" : (slug ?? "")));
+  return (
+    <Sheet
+      id="page"
+      title={title}
+      icon={FileText}
+      open={slug !== null}
+      onClose={onClose}
+      note={
+        page && !draft ? (
+          <span className="flex items-center gap-2">
+            <button type="button" className="btn-quiet" onClick={() => edit()} disabled={busy}>
+              edit
+            </button>
+            <button type="button" className="btn-word-danger" onClick={() => void forget()} disabled={busy}>
+              forget
+            </button>
+          </span>
+        ) : draft ? (
+          "your draft stays here until you save or cancel it"
+        ) : undefined
+      }
+    >
+      {error && (
+        <p className="text-sm" role="alert" style={{ color: "var(--color-ruby)" }}>
+          {error}
+        </p>
+      )}
+      {loading && !draft && (
+        <p className="text-sm" style={{ color: "var(--color-body)" }}>
+          loading…
+        </p>
+      )}
+      {draft ? (
+        <form
+          className="grid gap-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void save(draft);
+          }}
+        >
+          {!slug && (
+            <label className="grid gap-1 text-sm">
+              name
+              <input
+                className="input font-mono"
+                value={draft.slug}
+                onChange={(e) => keep("", { ...draft, slug: e.target.value })}
+                placeholder="kestrel-hosting"
+                pattern="[a-z0-9]([a-z0-9-]*[a-z0-9])?"
+                maxLength={64}
+                required
+              />
+              <span className="text-xs" style={{ color: "var(--color-body)" }}>
+                lower-case letters, digits and -; other pages link to it as [[name]]
+              </span>
+            </label>
+          )}
+          <label className="grid gap-1 text-sm">
+            title
+            <input
+              className="input"
+              value={draft.title}
+              maxLength={120}
+              required
+              onChange={(e) => keep(slug ?? "", { ...draft, title: e.target.value })}
+            />
+          </label>
+          <label className="grid gap-1 text-sm">
+            summary
+            <input
+              className="input"
+              value={draft.summary}
+              maxLength={300}
+              required
+              onChange={(e) => keep(slug ?? "", { ...draft, summary: e.target.value })}
+            />
+            <span className="text-xs" style={{ color: "var(--color-body)" }}>
+              one sentence: the index shows it
+            </span>
+          </label>
+          <label className="grid gap-1 text-sm">
+            domain
+            <input
+              className="input"
+              value={draft.domain}
+              maxLength={60}
+              placeholder="projects"
+              onChange={(e) => keep(slug ?? "", { ...draft, domain: e.target.value })}
+            />
+          </label>
+          <label className="grid gap-1 text-sm">
+            page
+            <textarea
+              className="input font-mono"
+              rows={14}
+              value={draft.body}
+              required
+              onChange={(e) => keep(slug ?? "", { ...draft, body: e.target.value })}
+            />
+          </label>
+          <div className="flex flex-wrap items-center gap-3">
+            <button type="submit" className="btn-primary" disabled={busy}>
+              {busy ? "saving…" : "save"}
+            </button>
+            <button
+              type="button"
+              className="btn-quiet"
+              onClick={() => {
+                drop(slug ?? "");
+                setError(null);
+                if (!slug) onClose();
+              }}
+            >
+              cancel
+            </button>
+          </div>
+        </form>
+      ) : view ? (
+        <div className="grid gap-4">
+          {page ? (
+            <div>
+              {page.domain ? (
+                <p className="mb-1 text-xs font-medium" style={{ color: "var(--color-label)" }}>
+                  {page.domain}
+                </p>
+              ) : null}
+              <p className="mb-3" style={{ fontSize: 13, lineHeight: 1.5, color: "var(--color-body)" }}>
+                {page.summary}
+              </p>
+              <div style={{ fontSize: 15, lineHeight: 1.6, color: "var(--color-heading)" }}>
+                <Markdown onPage={onOpen} missing={view.missing}>
+                  {page.body}
+                </Markdown>
+              </div>
+            </div>
+          ) : (
+            <p className="text-sm" style={{ color: "var(--color-body)" }}>
+              This page was forgotten. Edit from one of its earlier versions to bring it back.
+            </p>
+          )}
+          {view.linked_from.length > 0 && (
+            <div className="text-sm">
+              <span style={{ color: "var(--color-label)" }}>linked from </span>
+              {view.linked_from.map((s, i) => (
+                <span key={s}>
+                  {i > 0 ? ", " : ""}
+                  <button
+                    type="button"
+                    className="underline"
+                    style={{ color: "var(--color-purple)" }}
+                    onClick={() => onOpen(s)}
+                  >
+                    {s}
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+          {versions.length > 0 && (
+            <details className="text-sm" open={!page}>
+              <summary style={{ color: "var(--color-label)" }}>earlier versions ({versions.length})</summary>
+              <ul className="mt-3 grid gap-3">
+                {versions.map((v) => (
+                  <li key={v.id} className="card px-3 py-2">
+                    <div className="flex flex-wrap items-center gap-2 text-xs" style={{ color: "var(--color-body)" }}>
+                      <span>
+                        written {when(v.written_at)}
+                        {v.set_by_owner ? " by you" : " by the agent"}, {v.ended_by} {when(v.ended_at)}
+                      </span>
+                      <button
+                        type="button"
+                        className="ml-auto underline"
+                        style={{ color: "var(--color-purple)" }}
+                        onClick={() => edit(v)}
+                      >
+                        edit from this version
+                      </button>
+                    </div>
+                    <p className="mt-1 text-xs" style={{ whiteSpace: "pre-wrap", maxHeight: 160, overflow: "auto" }}>
+                      {v.body}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+          {page && (
+            <p className="text-[13px]" style={{ color: "var(--color-body)" }}>
+              [[{page.slug}]] · last written {when(page.updated_at)}
+              {page.set_by_owner ? " by you" : " by the agent"}
+            </p>
+          )}
+        </div>
+      ) : null}
+    </Sheet>
   );
 }
 
@@ -685,34 +1333,6 @@ function SourcePill({ source }: { source: MemoryEntry["source"] }) {
       }}
     >
       inferred
-    </span>
-  );
-}
-
-/**
- * Whether retrieval (memory **and** skills — they share the same embedding
- * provider per spec §13 Phase 3) is hybrid (vector + keyword) or
- * keyword-only: whether semantic-near queries work, or the words of the
- * saved fact or skill description are needed.
- */
-function RetrievalPill({ embedding }: { embedding: EmbeddingStatus | null }) {
-  if (!embedding) return null;
-  const hybrid = embedding.hybrid_enabled;
-  const LabelIcon = hybrid ? Layers : Search;
-  const tip = hybrid
-    ? `Hybrid retrieval (memory + skills): vector (${embedding.provider}) + BM25 keyword. Semantic-near queries work even with no shared words.`
-    : "FTS5 keyword-only (memory + skills). Set [embedding] in config.toml to enable hybrid retrieval.";
-  return (
-    <span
-      className="pill pill-stopped"
-      title={tip}
-      style={{
-        background: hybrid ? "rgba(83, 58, 253, 0.08)" : "var(--color-surface-muted)",
-        color: hybrid ? "var(--color-stripe-purple)" : "var(--color-body)",
-      }}
-    >
-      <LabelIcon size={12} className="shrink-0" aria-hidden="true" />
-      {hybrid ? `search: ${embedding.provider} + keywords` : "search: keywords only"}
     </span>
   );
 }
