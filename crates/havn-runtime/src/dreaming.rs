@@ -304,7 +304,7 @@ pub async fn pass(dreamer: &Dreamer) -> anyhow::Result<Report> {
         .collect();
     let known: HashSet<String> = ordered.iter().map(|(e, _)| e.id.clone()).collect();
     info!(facts = ordered.len(), "dreaming pass starting");
-    let state = State {
+    let mut state = State {
         last_ran_at: Some(report.ran_at),
         last_report: Some(file.clone()),
         checked: before.checked.clone(),
@@ -353,7 +353,7 @@ pub async fn pass(dreamer: &Dreamer) -> anyhow::Result<Report> {
             },
             Err(e) => report.errors.push(format!("checking: {e}")),
         }
-        save_report(workspace, &file, &report).await;
+        save(workspace, &file, &report, &mut state).await;
     }
 
     match memory::list_to_check(pool, CANDIDATES).await {
@@ -380,9 +380,18 @@ pub async fn pass(dreamer: &Dreamer) -> anyhow::Result<Report> {
         Err(e) => report.errors.push(format!("listing facts to merge: {e}")),
     }
 
-    // The entries written, searchable by meaning as by words.
+    save(workspace, &file, &report, &mut state).await;
+    // The entries written, searchable by meaning as by words; one a later
+    // change of the pass replaced is not.
+    let replaced: HashSet<&String> = report
+        .changes
+        .iter()
+        .filter_map(|c| c.before.as_ref())
+        .collect();
     for change in &report.changes {
-        if let (Action::Corrected | Action::MergedInto, Some(id)) = (change.what, &change.after) {
+        if let (Action::Corrected | Action::MergedInto, Some(id)) = (change.what, &change.after)
+            && !replaced.contains(id)
+        {
             crate::tools::memory::embed_entry(
                 pool,
                 &dreamer.embedder,
@@ -393,7 +402,6 @@ pub async fn pass(dreamer: &Dreamer) -> anyhow::Result<Report> {
             .await;
         }
     }
-    save_report(workspace, &file, &report).await;
     // Facts gone since are dropped from the record.
     let mut checked: BTreeMap<String, DateTime<Utc>> = before
         .checked
@@ -403,11 +411,7 @@ pub async fn pass(dreamer: &Dreamer) -> anyhow::Result<Report> {
     for case in &cases {
         checked.insert(case.entry.id.clone(), report.ran_at);
     }
-    let state = State {
-        checked,
-        changes: report.changes.clone(),
-        ..state
-    };
+    let state = State { checked, ..state };
     if let Err(e) = write_state(workspace, &state).await {
         warn!(error = %e, "writing the dreaming state failed");
     }
@@ -896,6 +900,24 @@ async fn save_report(workspace: &Path, file: &str, report: &Report) {
     .await;
     if let Err(e) = written {
         warn!(error = %e, "writing the dreaming report failed");
+    }
+}
+
+/// Write `report`, and its changes to `state` for the dashboard to undo,
+/// as the pass goes on: each value cut to a line, as only the ids undo.
+async fn save(workspace: &Path, file: &str, report: &Report, state: &mut State) {
+    save_report(workspace, file, report).await;
+    state.changes = report
+        .changes
+        .iter()
+        .map(|c| Change {
+            was: report_text(&c.was),
+            now: report_text(&c.now),
+            ..c.clone()
+        })
+        .collect();
+    if let Err(e) = write_state(workspace, state).await {
+        warn!(error = %e, "writing the dreaming state failed");
     }
 }
 
