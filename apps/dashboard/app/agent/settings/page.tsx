@@ -1,19 +1,35 @@
 "use client";
 
 /**
- * `/agent/settings?id=` — per-agent configuration.
+ * `/agent/settings?id=` — per-agent configuration, as widgets: one tile a
+ * question (which model, how often a heartbeat, what memory holds, what
+ * waits on the owner), each opening a sheet with its settings. The sheet
+ * in view is in the address (`#memory`), and the page's former groups
+ * (`#basics`, `#tools`, ...) still open theirs.
  *
- * Editable today: name, model, heartbeat interval and where its messages go. The PATCH endpoint
- * shallow-merges config keys, so saving "model" doesn't disturb
- * "heartbeat" or any per-agent policy override the user set elsewhere.
- *
- * Changes apply on the agent's NEXT spawn. Running runtime keeps its
- * frozen system prompt + Welcome-snapshot policy (spec §9.4 frozen-
- * prompt invariant). The page surfaces a small notice when the agent
- * is currently running so the user knows to expect that.
+ * The PATCH endpoint shallow-merges config keys, so saving "model" doesn't
+ * disturb "heartbeat" or any per-agent policy override set elsewhere.
+ * Changes apply on the agent's next start: a running runtime keeps its
+ * frozen system prompt and policy (spec §9.4).
  */
 
 import { cloneElement, isValidElement, useCallback, useEffect, useId, useRef, useState } from "react";
+import {
+  Activity,
+  ChevronRight,
+  Clock,
+  Cpu,
+  FileText,
+  Globe,
+  Layers,
+  Lock,
+  MessageSquare,
+  Search,
+  Shield,
+  X,
+  Zap,
+  type LucideIcon,
+} from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
@@ -90,6 +106,43 @@ function Settings({ id }: { id: string }) {
   const [heartbeatTo, setHeartbeatTo] = useState("last");
   const [linked, setLinked] = useState<string[]>([]);
   const [language, setLanguage] = useState<"en" | "zh">("en");
+  // The sheet open, as the address names it; the tiles read again when one
+  // closes, as its settings may have changed.
+  const [sheet, setSheet] = useState<SheetId | null>(null);
+  const [round, setRound] = useState(0);
+  const summary = useSummary(id, round);
+
+  useEffect(() => {
+    const look = () => setSheet(sheetOfHash(window.location.hash));
+    look();
+    window.addEventListener("hashchange", look);
+    return () => window.removeEventListener("hashchange", look);
+  }, []);
+
+  const open = (to: SheetId) => {
+    window.history.pushState(null, "", `#${to}`);
+    setSheet(to);
+  };
+  const close = useCallback(() => {
+    if (window.location.hash) {
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    }
+    setSheet(null);
+    setRound((r) => r + 1);
+  }, []);
+
+  async function toggleRunning() {
+    if (!agent) return;
+    setBusy(true);
+    setError(null);
+    try {
+      setAgent(agent.connected ? await api.agents.stop(id) : await api.agents.start(id));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   useEffect(() => {
     let cancelled = false;
@@ -226,11 +279,21 @@ function Settings({ id }: { id: string }) {
     );
   }
 
+  const running = agent.connected;
+  const basicsSave = (
+    <div className="flex items-center gap-3">
+      <button type="submit" className="btn-primary" disabled={busy}>
+        {busy ? "saving…" : "save"}
+      </button>
+      <span className="text-xs" style={{ color: "var(--color-success-text)" }} role="status">
+        {saved ? "saved · the agent uses it from its next start" : ""}
+      </span>
+    </div>
+  );
+
   return (
-    <div className="mx-auto max-w-5xl px-4 py-8 sm:px-8 sm:py-10 lg:grid lg:grid-cols-[11rem_minmax(0,1fr)] lg:gap-10">
-      <SettingsNav />
-      <div className="min-w-0 max-w-3xl">
-      <header className="mb-6">
+    <div className="mx-auto max-w-5xl px-4 py-8 sm:px-8 sm:py-10">
+      <header className="mb-7">
         <Link
           href={`/agent?id=${id}`}
           className="mb-2 inline-block text-sm"
@@ -238,318 +301,622 @@ function Settings({ id }: { id: string }) {
         >
           ← back to chat
         </Link>
-        <h1 className="display-h1">{agent.name} — settings</h1>
-        <p
-          className="mt-2 text-sm"
-          style={{ color: "var(--color-body)" }}
-        >
-          Changes apply on the agent&apos;s next start. A running agent keeps
-          the system prompt and policy it started with until it restarts.
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
+          <h1 className="display-h1">{agent.name}</h1>
+          <span className={`pill ${running ? "pill-running" : agent.status === "error" ? "pill-error" : "pill-stopped"}`}>
+            {running ? "running" : agent.status === "error" ? "failed" : "stopped"}
+          </span>
+          <div className="flex w-full gap-2 sm:ml-auto sm:w-auto">
+            <Link href={`/agent?id=${id}`} className="btn-ghost flex-1 text-center sm:flex-none">
+              open chat
+            </Link>
+            <button
+              type="button"
+              className="btn-quiet flex-1 sm:flex-none"
+              disabled={busy}
+              onClick={() => void toggleRunning()}
+            >
+              {running ? "stop" : "start"}
+            </button>
+          </div>
+        </div>
+        <p className="mt-2 text-sm" style={{ color: "var(--color-body)" }}>
+          Changes apply on the agent&apos;s next start: a running agent keeps the prompt and policy it
+          started with.
         </p>
       </header>
 
       {error && (
         <div
           className="card mb-4 px-4 py-3 text-sm"
-          style={{
-            color: "var(--color-ruby)",
-            borderColor: "rgba(234, 34, 97, 0.3)",
-          }}
+          role="alert"
+          style={{ color: "var(--color-ruby)", borderColor: "rgba(234, 34, 97, 0.3)" }}
         >
           {error}
         </div>
       )}
 
-      <Group id="basics">
-      <form onSubmit={onSave} className="grid gap-6">
-        <Field
-          label="Name"
-          hint="Shown in the sidebar and conversation header."
+      <div className="tile-grid">
+        <ToolsTile summary={summary} onOpen={() => open("tools")} />
+        <Tile size="s" icon={Cpu} label="Model" onOpen={() => open("model")}>
+          <span className="datum datum-words font-mono" style={{ fontSize: 16 }}>
+            {model || models?.effective_default || "gateway default"}
+          </span>
+          <span className="caption">{model ? "chosen for this agent" : "the gateway's default"}</span>
+        </Tile>
+        <Tile size="s" icon={Activity} label="Heartbeat" onOpen={() => open("heartbeat")}>
+          <span className="datum">
+            {heartbeatMin.trim() || "30"}
+            <span className="datum-unit">min</span>
+          </span>
+          <span className="caption">{deliverLabel(heartbeatTo)}</span>
+        </Tile>
+        <Tile size="m" icon={Layers} label="Memory" onOpen={() => open("memory")}>
+          <span className="datum">
+            {summary.facts ?? "—"}
+            <span className="datum-unit">facts</span>
+          </span>
+          <span className="caption">
+            {summary.dreaming?.last_ran_at
+              ? `dreaming ${ago(summary.dreaming.last_ran_at)}${changesNote(summary.dreaming)}`
+              : "dreaming has not run yet"}
+          </span>
+        </Tile>
+        <Tile size="m" icon={MessageSquare} label="Chat apps" onOpen={() => open("chat-apps")}>
+          {linked.length > 0 ? (
+            <>
+              <span className="datum">
+                {linked.length}
+                <span className="datum-unit">linked</span>
+              </span>
+              <span className="tile-apps">
+                {linked.map((c) => (
+                  <span key={c} className="tile-app">
+                    {c}
+                  </span>
+                ))}
+              </span>
+            </>
+          ) : (
+            <>
+              <span className="datum datum-words">None linked</span>
+              <span className="caption">Pair a chat app to talk to the agent there.</span>
+            </>
+          )}
+        </Tile>
+        <ScheduleTile jobs={summary.cron} onOpen={() => open("schedule")} />
+        <Tile size="m" icon={FileText} label="Soul" onOpen={() => open("soul")}>
+          {summary.soul ? (
+            <>
+              <span className="datum datum-quote">“{summary.soul}”</span>
+              <span className="caption">SOUL.md, in the prompt of every chat</span>
+            </>
+          ) : (
+            <>
+              <span className="datum datum-words">Empty</span>
+              <span className="caption">SOUL.md: who the agent is, in the prompt of every chat</span>
+            </>
+          )}
+        </Tile>
+        <Tile
+          size="s"
+          icon={Lock}
+          label="Secrets"
+          pill={secretsAsked(summary.secrets) > 0 ? <span className="pill pill-attention">needs you</span> : undefined}
+          onOpen={() => open("secrets")}
         >
-          <input
-            type="text"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            className="input"
-            placeholder="e.g. dev assistant"
-            required
-          />
-        </Field>
+          <span className="datum">{summary.secrets?.secrets.filter((s) => s.set).length ?? "—"}</span>
+          <span className="caption">
+            {secretsAsked(summary.secrets) > 0
+              ? `${secretsAsked(summary.secrets)} asked for, not set`
+              : "for shell commands and MCP"}
+          </span>
+        </Tile>
+        <Tile size="s" icon={Globe} label="General" onOpen={() => open("general")}>
+          <span className="datum datum-words">{language === "zh" ? "中文" : "English"}</span>
+          <span className="caption">
+            {[summary.timezone?.timezone, summary.titles ? `titles ${summary.titles.enabled ? "on" : "off"}` : null]
+              .filter(Boolean)
+              .join(" · ")}
+          </span>
+        </Tile>
+      </div>
 
-        <Field
-          label="Model"
-          hint="Used for every LLM call of this agent. The list is the gateway's [[llm.models]]; your role's policy may allow only some of them."
-        >
-          <select
-            value={model}
-            onChange={(e) => setModel(e.target.value)}
-            className="input font-mono"
+      <h2 className="mb-2.5 mt-8 text-sm font-medium" style={{ color: "var(--color-label)" }}>
+        More
+      </h2>
+      <div className="row-list">
+        <button type="button" className="row-link" aria-haspopup="dialog" onClick={() => open("webhooks")}>
+          <Zap aria-hidden="true" />
+          <span className="row-link-label">Webhooks</span>
+          <span className="row-link-value">{summary.webhooks ?? ""}</span>
+          <ChevronRight aria-hidden="true" />
+        </button>
+        <button type="button" className="row-link" aria-haspopup="dialog" onClick={() => open("retrieval")}>
+          <Search aria-hidden="true" />
+          <span className="row-link-label">Memory search</span>
+          <span className="row-link-value">
+            {embedding ? (embedding.hybrid_enabled ? "words and meaning" : "words") : ""}
+          </span>
+          <ChevronRight aria-hidden="true" />
+        </button>
+      </div>
+
+      <div
+        className="mt-8 flex flex-wrap items-center gap-x-6 gap-y-3 border-t pt-5 text-sm"
+        style={{ borderColor: "var(--color-border-default)" }}
+      >
+        <p className="m-0 min-w-0 flex-1 basis-64">
+          <span className="block font-medium" style={{ color: "var(--color-heading)" }}>
+            Delete this agent
+          </span>
+          Its workspace, chats, memory, skills and scheduled tasks go with it. It cannot be undone.
+        </p>
+        <button type="button" className="btn-danger" onClick={onDelete}>
+          delete agent
+        </button>
+      </div>
+
+      <Sheet id="general" title="General" icon={Globe} open={sheet === "general"} onClose={close}>
+        <form onSubmit={onSave} className="grid gap-6">
+          <Field label="Name" hint="Shown in the sidebar and conversation header.">
+            <input
+              type="text"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              className="input"
+              placeholder="e.g. dev assistant"
+              required
+            />
+          </Field>
+          <Field
+            label="Language"
+            hint="What Havn writes for this agent: the parts of the prompt it adds, and its own messages, such as replies to /model or /new and approval notices. The agent answers people in their own language either way; tool descriptions stay English."
           >
-            <option value="">
-              {models?.effective_default
-                ? `gateway default (${models.effective_default})`
-                : "gateway default"}
-            </option>
-            {(models?.models ?? []).map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.label ? `${m.label} (${m.id})` : m.id}
+            <select
+              value={language}
+              onChange={(e) => setLanguage(e.target.value === "zh" ? "zh" : "en")}
+              className="input"
+              style={{ maxWidth: 200 }}
+            >
+              <option value="en">English</option>
+              <option value="zh">中文</option>
+            </select>
+          </Field>
+          {basicsSave}
+        </form>
+        <TimezoneEditor />
+        <TitlesEditor agentId={id} />
+      </Sheet>
+
+      <Sheet id="model" title="Model" icon={Cpu} open={sheet === "model"} onClose={close}>
+        <form onSubmit={onSave} className="grid gap-6">
+          <Field
+            label="Model"
+            hint="Used for every LLM call of this agent. The list is the gateway's [[llm.models]]; your role's policy may allow only some of them."
+          >
+            <select value={model} onChange={(e) => setModel(e.target.value)} className="input font-mono">
+              <option value="">
+                {models?.effective_default ? `gateway default (${models.effective_default})` : "gateway default"}
               </option>
-            ))}
-            {model && !models?.models.some((m) => m.id === model) && (
-              <option value={model}>{model} (not in the model list)</option>
-            )}
-          </select>
-          <p className="mt-1.5 text-xs" style={{ color: "var(--color-body)" }}>
-            <Link href="/models" className="underline">
-              Manage the model list
-            </Link>
-          </p>
-        </Field>
+              {(models?.models ?? []).map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.label ? `${m.label} (${m.id})` : m.id}
+                </option>
+              ))}
+              {model && !models?.models.some((m) => m.id === model) && (
+                <option value={model}>{model} (not in the model list)</option>
+              )}
+            </select>
+            <p className="mt-1.5 text-xs" style={{ color: "var(--color-body)" }}>
+              <Link href="/models" className="underline">
+                Manage the model list
+              </Link>
+            </p>
+          </Field>
+          {basicsSave}
+        </form>
+      </Sheet>
 
-        <Field
-          label="Language"
-          hint="What Havn writes for this agent: the parts of the prompt it adds, and its own messages, such as replies to /model or /new and approval notices. The agent answers people in their own language either way; tool descriptions stay English."
-        >
-          <select
-            value={language}
-            onChange={(e) => setLanguage(e.target.value === "zh" ? "zh" : "en")}
-            className="input"
-            style={{ maxWidth: 200 }}
+      <Sheet id="heartbeat" title="Heartbeat" icon={Activity} open={sheet === "heartbeat"} onClose={close}>
+        <form onSubmit={onSave} className="grid gap-6">
+          <Field
+            label="Interval (minutes)"
+            hint="How often the agent's heartbeat tick fires (a proactive tick that reads HEARTBEAT.md). Empty = use the default 30 min. Lower bound 1 min."
           >
-            <option value="en">English</option>
-            <option value="zh">中文</option>
-          </select>
-        </Field>
-
-        <Field
-          label="Heartbeat interval (minutes)"
-          hint="How often the agent's heartbeat tick fires (a proactive tick that reads HEARTBEAT.md). Empty = use the default 30 min. Lower bound 1 min."
-        >
-          <input
-            type="number"
-            value={heartbeatMin}
-            onChange={(e) => setHeartbeatMin(e.target.value)}
-            min={1}
-            placeholder="30"
-            className="input"
-            style={{ maxWidth: 160 }}
-          />
-        </Field>
-
-        <Field
-          label="Heartbeat messages go to"
-          hint="Where a heartbeat that has something to say sends it. Each one is also kept in the Heartbeat chat of your web chat. A chat app needs your account there connected (see chat apps below)."
-        >
-          <select
-            value={heartbeatTo}
-            onChange={(e) => setHeartbeatTo(e.target.value)}
-            className="input"
-            style={{ maxWidth: 280 }}
+            <input
+              type="number"
+              value={heartbeatMin}
+              onChange={(e) => setHeartbeatMin(e.target.value)}
+              min={1}
+              placeholder="30"
+              className="input"
+              style={{ maxWidth: 160 }}
+            />
+          </Field>
+          <Field
+            label="Messages go to"
+            hint="Where a heartbeat that has something to say sends it. Each one is also kept in the Heartbeat chat of your web chat. A chat app needs your account there connected (see chat apps)."
           >
-            <option value="last">Where you wrote last</option>
-            <option value="web">The web chat only</option>
-            {[...new Set([...linked, ...(["last", "web"].includes(heartbeatTo) ? [] : [heartbeatTo])])].map(
-              (c) => (
+            <select
+              value={heartbeatTo}
+              onChange={(e) => setHeartbeatTo(e.target.value)}
+              className="input"
+              style={{ maxWidth: 280 }}
+            >
+              <option value="last">Where you wrote last</option>
+              <option value="web">The web chat only</option>
+              {[...new Set([...linked, ...(["last", "web"].includes(heartbeatTo) ? [] : [heartbeatTo])])].map((c) => (
                 <option key={c} value={c}>
                   {c}
                 </option>
-              ),
-            )}
-          </select>
-        </Field>
+              ))}
+            </select>
+          </Field>
+          {basicsSave}
+        </form>
+        <BootstrapEditor agentId={id} only="heartbeat" />
+      </Sheet>
 
-        <div className="flex items-center gap-3">
-          <button
-            type="submit"
-            className="btn-primary"
-            disabled={busy}
-          >
-            {busy ? "saving…" : "save"}
-          </button>
-          <span className="text-xs" style={{ color: "var(--color-success-text)" }} role="status">
-            {saved ? "saved · the agent uses it from its next start" : ""}
-          </span>
+      <Sheet id="memory" title="Memory" icon={Layers} open={sheet === "memory"} onClose={close}>
+        <div className="row-list">
+          <Link href={`/agent/memory?id=${id}`} className="row-link">
+            <Layers aria-hidden="true" />
+            <span className="row-link-label">Open the memory page</span>
+            <span className="row-link-value">{summary.facts !== undefined ? `${summary.facts} facts` : ""}</span>
+            <ChevronRight aria-hidden="true" />
+          </Link>
         </div>
-      </form>
-      <TimezoneEditor />
-      <TitlesEditor agentId={id} />
-      <DreamingEditor agentId={id} />
-      </Group>
+        <DreamingEditor agentId={id} />
+      </Sheet>
 
-      <Group id="prompt">
-      <BootstrapEditor agentId={id} />
-      <ScheduledTasks agentId={id} />
-      <Webhooks agentId={id} />
-      </Group>
+      <Sheet id="soul" title="Soul" icon={FileText} open={sheet === "soul"} onClose={close}>
+        <BootstrapEditor agentId={id} only="system" />
+      </Sheet>
 
-      <Group id="chat-apps">
-      <ChannelPairing agentId={id} />
-      <BotAccess agentId={id} />
-      </Group>
+      <Sheet id="schedule" title="Scheduled tasks" icon={Clock} open={sheet === "schedule"} onClose={close}>
+        <ScheduledTasks agentId={id} />
+      </Sheet>
 
-      <Group id="tools">
-      <ApprovalsEditor agentId={id} />
-      <AccessEditor agentId={id} />
-      <WebAccessEditor agentId={id} />
-      <WorkspaceAccessEditor agentId={id} />
-      <CapabilitiesEditor agentId={id} />
-      <McpEditor agentId={id} />
-      </Group>
+      <Sheet id="chat-apps" title="Chat apps" icon={MessageSquare} open={sheet === "chat-apps"} onClose={close}>
+        <ChannelPairing agentId={id} />
+        <BotAccess agentId={id} />
+      </Sheet>
 
-      <Group id="secrets">
-      <SecretsEditor agentId={id} />
-      </Group>
+      <Sheet id="tools" title="Tools and permissions" icon={Shield} open={sheet === "tools"} onClose={close}>
+        <ApprovalsEditor agentId={id} />
+        <AccessEditor agentId={id} />
+        <WebAccessEditor agentId={id} />
+        <WorkspaceAccessEditor agentId={id} />
+        <CapabilitiesEditor agentId={id} />
+        <McpEditor agentId={id} />
+      </Sheet>
 
-      <Group id="advanced">
-      {embedding && (
-        <RetrievalEditor embedding={embedding} onChange={(next) => setEmbedding(next)} />
-      )}
+      <Sheet id="secrets" title="Secrets" icon={Lock} open={sheet === "secrets"} onClose={close}>
+        <SecretsEditor agentId={id} />
+      </Sheet>
 
+      <Sheet id="webhooks" title="Webhooks" icon={Zap} open={sheet === "webhooks"} onClose={close}>
+        <Webhooks agentId={id} />
+      </Sheet>
 
-      <section
-        className="mt-10 card px-4 py-4"
-        style={{ borderColor: "rgba(234, 34, 97, 0.3)" }}
-      >
-        <h3
-          className="display-h3 mb-2"
-          style={{ color: "var(--color-ruby)" }}
-        >
-          danger zone
-        </h3>
-        <p className="mb-3 text-sm" style={{ color: "var(--color-body)" }}>
-          Delete this agent and everything it owns: workspace files,
-          conversation history, typed memory, skills, cron jobs.
-          Unrecoverable.
-        </p>
-        <button
-          type="button"
-          onClick={onDelete}
-          className="btn-primary"
-          style={{
-            background: "var(--color-ruby)",
-            borderColor: "var(--color-ruby)",
-          }}
-        >
-          delete agent
-        </button>
-      </section>
-      </Group>
-      </div>
+      <Sheet id="retrieval" title="Memory search" icon={Search} open={sheet === "retrieval"} onClose={close}>
+        {embedding && <RetrievalEditor embedding={embedding} onChange={(next) => setEmbedding(next)} />}
+      </Sheet>
     </div>
   );
 }
 
-/** The page's groups of settings, in order, as its navigation lists them. */
-const GROUPS = [
-  { id: "basics", title: "Basics" },
-  { id: "prompt", title: "Prompt and schedule" },
-  { id: "chat-apps", title: "Chat apps" },
-  { id: "tools", title: "Tools and permissions" },
-  { id: "secrets", title: "Secrets" },
-  { id: "advanced", title: "Advanced" },
+/** The sheets a tile opens, as the address names them. */
+const SHEETS = [
+  "general",
+  "model",
+  "heartbeat",
+  "memory",
+  "soul",
+  "schedule",
+  "chat-apps",
+  "tools",
+  "secrets",
+  "webhooks",
+  "retrieval",
 ] as const;
+type SheetId = (typeof SHEETS)[number];
 
-/** One group of settings, under its heading, which the navigation links to. */
-function Group({ id, children }: { id: (typeof GROUPS)[number]["id"]; children: React.ReactNode }) {
-  const title = GROUPS.find((g) => g.id === id)?.title ?? id;
+/** The page's former groups, as links to them still name them. */
+const FORMER_GROUPS: Record<string, SheetId> = {
+  basics: "general",
+  prompt: "soul",
+  "chat-apps": "chat-apps",
+  tools: "tools",
+  secrets: "secrets",
+  advanced: "retrieval",
+};
+
+/** The sheet the address names, if any. */
+function sheetOfHash(hash: string): SheetId | null {
+  const name = hash.replace(/^#/, "");
+  if ((SHEETS as readonly string[]).includes(name)) return name as SheetId;
+  return FORMER_GROUPS[name] ?? null;
+}
+
+/** What the tiles show: each read on its own, and again when a sheet closes. */
+type Summary = {
+  facts?: number;
+  dreaming?: DreamingStatus;
+  cron?: CronJobView[];
+  approvals?: ApprovalsView;
+  access?: number;
+  web?: AgentWebView;
+  workspace?: WorkspaceAccess;
+  capabilities?: CapabilitiesView;
+  mcp?: McpView;
+  secrets?: SecretsView;
+  soul?: string | null;
+  titles?: TitlesView;
+  timezone?: TimezoneView;
+  webhooks?: number;
+};
+
+function useSummary(id: string, round: number): Summary {
+  const [summary, setSummary] = useState<Summary>({});
+  useEffect(() => {
+    let cancelled = false;
+    const take = <K extends keyof Summary>(key: K, value: Promise<Summary[K]>) =>
+      value.then(
+        (v) => {
+          if (!cancelled) setSummary((was) => ({ ...was, [key]: v }));
+        },
+        () => {},
+      );
+    void take(
+      "facts",
+      api.memory.list(id, undefined, 1000).then((r) => r.entries.length),
+    );
+    void take("dreaming", api.memory.dreaming(id));
+    void take("cron", api.cron.list(id));
+    void take("approvals", api.approvals.get(id));
+    void take(
+      "access",
+      api.access.get(id).then((r) => r.allowed.length),
+    );
+    void take("web", api.search.agent(id));
+    void take("workspace", api.workspace.access(id));
+    void take("capabilities", api.capabilities.get(id));
+    void take("mcp", api.mcp.get(id));
+    void take("secrets", api.secrets.list(id));
+    void take(
+      "soul",
+      api.bootstrap.get(id).then((b) => firstLine(b.system)),
+    );
+    void take("titles", api.titles.get(id));
+    void take("timezone", api.timezone());
+    void take(
+      "webhooks",
+      api.webhooks.list(id).then((w) => w.length),
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [id, round]);
+  return summary;
+}
+
+/** The first line of `text` with words in it, without Markdown's heading marks. */
+function firstLine(text: string | null): string | null {
+  const line = (text ?? "")
+    .split("\n")
+    .map((l) => l.replace(/^#+\s*/, "").trim())
+    .find((l) => l.length > 0);
+  return line ?? null;
+}
+
+/** How long ago `iso` was, as a tile says it. */
+function ago(iso: string): string {
+  const minutes = Math.round((Date.now() - new Date(iso).getTime()) / 60000);
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 48) return `${hours} h ago`;
+  return `${Math.round(hours / 24)} days ago`;
+}
+
+function changesNote(status: DreamingStatus): string {
+  const n = status.last_changes?.length ?? 0;
+  if (n === 0) return ", nothing changed";
+  return `, ${n} ${n === 1 ? "change" : "changes"}`;
+}
+
+function deliverLabel(to: string): string {
+  if (to === "last") return "to where you wrote last";
+  if (to === "web") return "to the web chat";
+  return `to ${to}`;
+}
+
+function secretsAsked(secrets: SecretsView | undefined): number {
+  return secrets?.secrets.filter((s) => !s.set && s.requested).length ?? 0;
+}
+
+/** One question, answered at a glance, opening the sheet with its settings. */
+function Tile({
+  size,
+  icon: Icon,
+  label,
+  pill,
+  onOpen,
+  children,
+}: {
+  size: "s" | "m" | "l";
+  icon: LucideIcon;
+  label: string;
+  pill?: React.ReactNode;
+  onOpen: () => void;
+  children: React.ReactNode;
+}) {
   return (
-    <section id={id} aria-labelledby={`${id}-title`} className="settings-group scroll-mt-28 pt-12 first-of-type:pt-0 md:scroll-mt-16 lg:scroll-mt-10">
-      <h2
-        id={`${id}-title`}
-        className="border-b pb-2 text-xs font-semibold uppercase tracking-wider"
-        style={{ color: "var(--color-body)", borderColor: "var(--color-border-default)" }}
-      >
-        {title}
-      </h2>
+    <button
+      type="button"
+      className={size === "s" ? "tile" : `tile tile-${size}`}
+      aria-haspopup="dialog"
+      onClick={onOpen}
+    >
+      <span className="tile-head">
+        <Icon aria-hidden="true" strokeWidth={1.6} />
+        <span className="tile-label">{label}</span>
+        {pill}
+      </span>
       {children}
-    </section>
+    </button>
+  );
+}
+
+/** What the agent may do without asking, and what it asks about. */
+function ToolsTile({ summary, onOpen }: { summary: Summary; onOpen: () => void }) {
+  const asking = summary.approvals?.tools.length;
+  const servers = summary.mcp ? Object.keys(summary.mcp.servers).length : undefined;
+  const connected = summary.mcp?.status?.filter((s) => s.connected).length;
+  const web = summary.web
+    ? [summary.web.can_search_web && "search", summary.web.can_fetch_web && "fetch"].filter(Boolean).join(", ") ||
+      "off"
+    : "—";
+  return (
+    <Tile size="l" icon={Shield} label="Tools and permissions" onOpen={onOpen}>
+      {asking === undefined ? (
+        <span className="datum">—</span>
+      ) : asking > 0 ? (
+        <span className="datum">
+          {asking}
+          <span className="datum-unit">{asking === 1 ? "tool asks you first" : "tools ask you first"}</span>
+        </span>
+      ) : (
+        <span className="datum datum-words">Nothing asks you first</span>
+      )}
+      <span className="caption">In other people&apos;s chats, what reads or runs waits for you.</span>
+      <span className="tile-facts">
+        <span className="tile-fact">
+          <span>Always allowed</span>
+          <span>{summary.access === undefined ? "—" : `${summary.access} ${summary.access === 1 ? "rule" : "rules"}`}</span>
+        </span>
+        <span className="tile-fact">
+          <span>Web</span>
+          <span>{web}</span>
+        </span>
+        <span className="tile-fact">
+          <span>MCP servers</span>
+          <span>
+            {servers === undefined
+              ? "—"
+              : servers === 0
+                ? "none"
+                : connected !== undefined
+                  ? `${connected} of ${servers} connected`
+                  : `${servers}`}
+          </span>
+        </span>
+        <span className="tile-fact">
+          <span>Subagents</span>
+          <span>{summary.capabilities ? (summary.capabilities.subagents.enabled ? "on" : "off") : "—"}</span>
+        </span>
+      </span>
+    </Tile>
+  );
+}
+
+/** When the next scheduled task runs. */
+function ScheduleTile({ jobs, onOpen }: { jobs: CronJobView[] | undefined; onOpen: () => void }) {
+  const next = (jobs ?? [])
+    .filter((j) => j.enabled)
+    .sort((a, b) => a.next_run_at.localeCompare(b.next_run_at))[0];
+  return (
+    <Tile size="m" icon={Clock} label="Scheduled tasks" onOpen={onOpen}>
+      {next ? (
+        <>
+          <span className="datum">
+            {new Date(next.next_run_at).toLocaleString(undefined, {
+              weekday: "short",
+              hour: "2-digit",
+              minute: "2-digit",
+            })}
+            <span className="datum-unit">next</span>
+          </span>
+          <span className="caption">
+            {next.name} · {jobs?.length} {jobs?.length === 1 ? "task" : "tasks"} in all
+          </span>
+        </>
+      ) : (
+        <>
+          <span className="datum datum-words">{jobs === undefined ? "—" : "None scheduled"}</span>
+          <span className="caption">The agent schedules tasks when you ask it to.</span>
+        </>
+      )}
+    </Tile>
   );
 }
 
 /**
- * The groups of the page as links: beside it on a wide screen, the one in
- * view marked; a row above it on a narrow one.
+ * A tile's settings: a modal dialog over the page, from the bottom on a
+ * phone. Its contents load when it opens. Escape, the close button and a
+ * click beside it close it, and focus goes back to the tile.
  */
-function SettingsNav() {
-  const [current, setCurrent] = useState<string>(GROUPS[0].id);
-  // The group in view: the last whose heading has reached the top part of
-  // the window; at the end of the page, the last group.
+function Sheet({
+  id,
+  title,
+  icon: Icon,
+  open,
+  onClose,
+  children,
+}: {
+  id: SheetId;
+  title: string;
+  icon: LucideIcon;
+  open: boolean;
+  onClose: () => void;
+  children: React.ReactNode;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
-    let frame = 0;
-    const look = () => {
-      frame = 0;
-      const line = window.innerHeight * 0.25;
-      let found: string = GROUPS[0].id;
-      for (const g of GROUPS) {
-        const el = document.getElementById(g.id);
-        if (el && el.getBoundingClientRect().top <= line) found = g.id;
-      }
-      const end = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2;
-      setCurrent(end ? GROUPS[GROUPS.length - 1].id : found);
-    };
-    const onScroll = () => {
-      if (!frame) frame = requestAnimationFrame(look);
-    };
-    onScroll();
-    window.addEventListener("scroll", onScroll, { passive: true });
-    window.addEventListener("resize", onScroll);
-    // A group the address names is shown, and kept in view while what is
-    // above it loads, until the reader moves the page or two seconds pass.
-    const asked = window.location.hash.slice(1);
-    let holding = GROUPS.some((g) => g.id === asked);
-    const hold = () => {
-      if (holding) document.getElementById(asked)?.scrollIntoView();
-    };
-    const release = () => {
-      holding = false;
-    };
-    hold();
-    const until = window.setTimeout(release, 2000);
-    for (const kind of ["wheel", "touchstart", "keydown"]) window.addEventListener(kind, release, { passive: true });
-    const grows = new ResizeObserver(() => {
-      hold();
-      onScroll();
-    });
-    grows.observe(document.body);
-    return () => {
-      cancelAnimationFrame(frame);
-      window.clearTimeout(until);
-      for (const kind of ["wheel", "touchstart", "keydown"]) window.removeEventListener(kind, release);
-      grows.disconnect();
-      window.removeEventListener("scroll", onScroll);
-      window.removeEventListener("resize", onScroll);
-    };
-  }, []);
-  const row = useRef<HTMLElement>(null);
-  useEffect(() => {
-    const nav = row.current;
-    const link = nav?.querySelector<HTMLElement>('[aria-current="location"]');
-    if (!nav || !link || nav.scrollWidth <= nav.clientWidth) return;
-    // Along the row only: the page does not move.
-    nav.scrollTo({ left: link.offsetLeft - nav.clientWidth / 2 + link.offsetWidth / 2 });
-  }, [current]);
+    const d = dialog.current;
+    if (!d) return;
+    if (open && !d.open) {
+      d.showModal();
+      heading.current?.focus();
+    } else if (!open && d.open) {
+      d.close();
+    }
+  }, [open]);
   return (
-    <nav
-      ref={row}
-      aria-label="Settings"
-      className="sticky top-15 z-10 -mx-4 md:top-0 mb-6 flex gap-1 overflow-x-auto border-b px-4 py-2 lg:top-10 lg:mx-0 lg:mb-0 lg:flex-col lg:self-start lg:overflow-visible lg:border-0 lg:px-0 lg:py-0"
-      style={{ backgroundColor: "var(--color-surface)", borderColor: "var(--color-border-default)" }}
+    <dialog
+      ref={dialog}
+      id={`sheet-${id}`}
+      className="sheet"
+      aria-labelledby={`sheet-${id}-title`}
+      // Closed by the page (another sheet opened, the address changed):
+      // nothing more to do; by Escape: as the close button.
+      onClose={() => {
+        if (open) onClose();
+      }}
+      onClick={(e) => {
+        if (e.target === dialog.current) onClose();
+      }}
     >
-      {GROUPS.map((g) => (
-        <a
-          key={g.id}
-          href={`#${g.id}`}
-          aria-current={current === g.id ? "location" : undefined}
-          className="shrink-0 rounded px-2 py-1.5 text-sm transition-colors hover:bg-[rgba(83,58,253,0.05)]"
-          style={{
-            backgroundColor: current === g.id ? "rgba(83, 58, 253, 0.07)" : undefined,
-            color: current === g.id ? "var(--color-stripe-purple)" : "var(--color-deep-navy)",
-          }}
-        >
-          {g.title}
-        </a>
-      ))}
-    </nav>
+      <div className="sheet-head">
+        <Icon aria-hidden="true" strokeWidth={1.6} />
+        <h2 id={`sheet-${id}-title`} ref={heading} tabIndex={-1} className="display-h3">
+          {title}
+        </h2>
+        <button type="button" className="sheet-close" aria-label="Close" onClick={onClose}>
+          <X aria-hidden="true" size={16} strokeWidth={1.8} />
+        </button>
+      </div>
+      <div className="sheet-body">{open && children}</div>
+      <div className="sheet-foot">
+        <span className="sheet-foot-note">Each part saves on its own; the agent uses it from its next start.</span>
+        <button type="button" className="btn-primary" onClick={onClose}>
+          Done
+        </button>
+      </div>
+    </dialog>
   );
 }
 
@@ -568,7 +935,7 @@ function SettingsNav() {
  * (≤ 30 min by default). What USER.md held is public memory now
  * (issue #309): the memory page edits it.
  */
-function BootstrapEditor({ agentId }: { agentId: string }) {
+function BootstrapEditor({ agentId, only }: { agentId: string; only: "system" | "heartbeat" }) {
   const [loaded, setLoaded] = useState<BootstrapView | null>(null);
   const [system, setSystem] = useState("");
   const [heartbeat, setHeartbeat] = useState("");
@@ -611,22 +978,11 @@ function BootstrapEditor({ agentId }: { agentId: string }) {
   }
 
   return (
-    <section className="mt-10 card px-4 py-4">
-      <h3 className="display-h3 mb-2">bootstrap files</h3>
-      <p className="mb-4 text-sm" style={{ color: "var(--color-body)" }}>
-        Two plain-text files in the agent&apos;s workspace that drive
-        persona and heartbeat behaviour.
-        Each saves independently. Empty
-        body deletes the file.
-      </p>
-      <p className="mb-4 text-sm" role="note" style={{ color: "var(--color-warning-text)" }}>
-        SOUL.md is in the agent&apos;s prompt in every chat: other people&apos;s it is open
-        to, and groups&apos;, as well as yours. Write in it only what anyone who can talk to
-        the bot may know.
-      </p>
+    <section>
       {error && (
         <div
           className="mb-3 px-3 py-2 text-sm"
+          role="alert"
           style={{
             background: "rgba(234, 34, 97, 0.05)",
             border: "1px solid rgba(234, 34, 97, 0.3)",
@@ -637,42 +993,48 @@ function BootstrapEditor({ agentId }: { agentId: string }) {
           {error}
         </div>
       )}
-      <BootstrapFileEditor
-        title="SOUL.md — persona + identity"
-        hint="Tone, values, name, purpose. Frozen into the system prompt at session start; edits take effect on the agent's next start."
-        value={system}
-        onChange={setSystem}
-        loaded={loaded?.system ?? ""}
-        onSave={() => save("system", system)}
-        saving={saving === "system"}
-        justSaved={savedSystem}
-      />
-      <div className="mb-5">
-        <div className="mb-1.5 text-sm" style={{ color: "var(--color-label)", fontWeight: 400 }}>
-          what the agent knows about you
-        </div>
-        <p className="text-xs" style={{ color: "var(--color-body)" }}>
-          Facts about you are in the agent&apos;s memory, each private (in your own private
-          chats only) or public (in every chat, other people&apos;s and groups&apos; too: your
-          name, how to address you, your language). If the agent had a USER.md, it became
-          a public memory under the key USER.md, and the old file is kept in its workspace as
-          USER.md.bak, where the agent&apos;s file tools can still read it in any chat: delete it
-          if what it says should not stay there.{" "}
-          <Link href={`/agent/memory?id=${agentId}`} className="underline" style={{ color: "var(--color-purple)" }}>
-            see and edit them on the memory page
-          </Link>
-        </p>
-      </div>
-      <BootstrapFileEditor
-        title="HEARTBEAT.md — periodic self-tick instructions"
-        hint="Re-read on every heartbeat tick (unlike the system prompt, which is fixed while the agent runs). Edits take effect on the next tick."
-        value={heartbeat}
-        onChange={setHeartbeat}
-        loaded={loaded?.heartbeat ?? ""}
-        onSave={() => save("heartbeat", heartbeat)}
-        saving={saving === "heartbeat"}
-        justSaved={savedHeartbeat}
-      />
+      {only === "system" && (
+        <>
+          <p className="mb-4 text-sm" role="note" style={{ color: "var(--color-warning-text)" }}>
+            SOUL.md is in the agent&apos;s prompt in every chat: other people&apos;s it is open to, and
+            groups&apos;, as well as yours. Write in it only what anyone who can talk to the bot may
+            know. An empty file is deleted.
+          </p>
+          <BootstrapFileEditor
+            title="SOUL.md — persona + identity"
+            hint="Tone, values, name, purpose. Frozen into the system prompt at session start; edits take effect on the agent's next start."
+            value={system}
+            onChange={setSystem}
+            loaded={loaded?.system ?? ""}
+            onSave={() => save("system", system)}
+            saving={saving === "system"}
+            justSaved={savedSystem}
+          />
+          <p className="text-xs" style={{ color: "var(--color-body)" }}>
+            Facts about you are in the agent&apos;s memory, each private (in your own private chats
+            only) or public (in every chat, other people&apos;s and groups&apos; too: your name, how
+            to address you, your language). If the agent had a USER.md, it became a public memory
+            under the key USER.md, and the old file is kept in its workspace as USER.md.bak, where
+            the agent&apos;s file tools can still read it in any chat: delete it if what it says
+            should not stay there.{" "}
+            <Link href={`/agent/memory?id=${agentId}`} className="underline" style={{ color: "var(--color-purple)" }}>
+              see and edit them on the memory page
+            </Link>
+          </p>
+        </>
+      )}
+      {only === "heartbeat" && (
+        <BootstrapFileEditor
+          title="HEARTBEAT.md — what a heartbeat does"
+          hint="Re-read on every heartbeat tick (unlike the system prompt, which is fixed while the agent runs). Edits take effect on the next tick. An empty file is deleted, and a heartbeat then does nothing."
+          value={heartbeat}
+          onChange={setHeartbeat}
+          loaded={loaded?.heartbeat ?? ""}
+          onSave={() => save("heartbeat", heartbeat)}
+          saving={saving === "heartbeat"}
+          justSaved={savedHeartbeat}
+        />
+      )}
     </section>
   );
 }

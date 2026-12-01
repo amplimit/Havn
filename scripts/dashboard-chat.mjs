@@ -164,6 +164,9 @@ try {
     ["teams", "/teams"],
     ["chat", `/agent?id=${agent}`],
     ["settings", `/agent/settings?id=${agent}`],
+    // A tile's sheet, as the address opens it.
+    ["settings-memory", `/agent/settings?id=${agent}#memory`],
+    ["settings-tools", `/agent/settings?id=${agent}#tools`],
   ]);
 } catch (e) {
   failure = e;
