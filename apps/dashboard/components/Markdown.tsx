@@ -37,6 +37,7 @@ function pageLinks() {
   const walk = (node: MdNode) => {
     if (!node.children) return;
     node.children = node.children.flatMap((child): MdNode[] => {
+      if (child.type === "link" || child.type === "linkReference") return [child];
       if (child.type !== "text" || !child.value) {
         walk(child);
         return [child];

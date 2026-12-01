@@ -15,6 +15,7 @@ export function Tile({
   icon: Icon,
   label,
   pill,
+  selected,
   onOpen,
   children,
 }: {
@@ -22,6 +23,8 @@ export function Tile({
   icon: LucideIcon;
   label: string;
   pill?: React.ReactNode;
+  /** Given, the tile picks what the page shows rather than opening a sheet. */
+  selected?: boolean;
   onOpen: () => void;
   children: React.ReactNode;
 }) {
@@ -29,7 +32,8 @@ export function Tile({
     <button
       type="button"
       className={size === "s" ? "tile" : `tile tile-${size}`}
-      aria-haspopup="dialog"
+      aria-haspopup={selected === undefined ? "dialog" : undefined}
+      aria-pressed={selected}
       onClick={onOpen}
     >
       <span className="tile-head">

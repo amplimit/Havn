@@ -645,6 +645,27 @@
   .btn-quiet:hover:not(:disabled) {
     background-color: rgba(100, 116, 141, 0.08);
   }
+  .btn-quiet,
+  .btn-danger {
+    font-size: 15px;
+    line-height: 1.5;
+  }
+  /* A destructive action beside a primary one: words, not a second box. */
+  .btn-word-danger {
+    padding: 8px 4px;
+    font-size: 15px;
+    line-height: 1.5;
+    font-weight: 500;
+    color: var(--color-ruby);
+    background: transparent;
+    border: 0;
+  }
+  .btn-word-danger:hover:not(:disabled) {
+    text-decoration: underline;
+  }
+  .btn-word-danger:disabled {
+    opacity: 0.4;
+  }
 
   .pill-attention {
     background-color: var(--color-attention-tint);
@@ -677,6 +698,18 @@
   }
   .tile:active {
     transform: scale(0.985);
+  }
+  /* A tile that picks what the page shows. */
+  .tile[aria-pressed="true"] {
+    border-color: var(--color-stripe-purple);
+    box-shadow: 0 0 0 1px var(--color-stripe-purple);
+  }
+  /* Tiles of a number and one line. */
+  .tile-grid[data-rows="short"] {
+    grid-auto-rows: 116px;
+  }
+  .tile-grid[data-rows="short"] .caption {
+    -webkit-line-clamp: 1;
   }
   .tile-m {
     grid-column: span 2;
@@ -820,6 +853,7 @@
     align-items: center;
     gap: 10px;
     width: 100%;
+    min-width: 0;
     min-height: 48px;
     padding: 10px 14px 10px 16px;
     background-color: var(--color-surface);
@@ -938,6 +972,9 @@
     }
     .tile {
       padding: 14px;
+    }
+    .tile-grid[data-rows="short"] {
+      grid-auto-rows: 108px;
     }
     .datum-words {
       font-size: 17px;

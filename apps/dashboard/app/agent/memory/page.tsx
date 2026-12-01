@@ -3,12 +3,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Eye, FileText, Layers, Moon, Search } from "lucide-react";
+import { ChevronRight, Eye, FileText, Layers, Moon } from "lucide-react";
 import {
   ApiError,
   api,
   type DreamingStatus,
-  type EmbeddingStatus,
   type MemoryEntry,
   type MemoryExpiry,
   type MemoryKind,
@@ -114,7 +113,6 @@ function Memory({ id }: { id: string }) {
   }, [id]);
 
   const [entries, setEntries] = useState<MemoryEntry[] | null>(null);
-  const [embedding, setEmbedding] = useState<EmbeddingStatus | null>(null);
   const [uninitialised, setUninitialised] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pendingForget, setPendingForget] = useState<string | null>(null);
@@ -140,19 +138,6 @@ function Memory({ id }: { id: string }) {
     }
   }
 
-  // How memory is searched (spec §9.4 v0.7), the same for every agent.
-  useEffect(() => {
-    let cancelled = false;
-    api.embedding().then(
-      (e) => {
-        if (!cancelled) setEmbedding(e);
-      },
-      () => {},
-    );
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -267,7 +252,7 @@ function Memory({ id }: { id: string }) {
 
   return (
     <div className="mx-auto max-w-5xl px-4 py-8 sm:px-8 sm:py-12">
-      <header className="mb-8">
+      <header className="mb-6 sm:mb-8">
         <Link
           href={`/agent?id=${id}`}
           className="mb-2 inline-block text-sm"
@@ -275,24 +260,21 @@ function Memory({ id }: { id: string }) {
         >
           ← back to chat
         </Link>
-        <div className="flex flex-wrap items-center gap-3">
-          <h1 className="display-h1">what the agent remembers about you</h1>
-          <RetrievalPill embedding={embedding} />
-        </div>
-        <p className="mt-2 max-w-2xl" style={{ color: "var(--color-body)", fontSize: 17, lineHeight: 1.45 }}>
+        <h1 className="display-h1">what the agent remembers about you</h1>
+        <p className="mt-1.5 text-sm" style={{ color: "var(--color-body)", maxWidth: "60ch", lineHeight: 1.5 }}>
           Exactly what the agent sees, as the agent or you wrote it. What you add or edit here counts
           as something you said.
         </p>
       </header>
 
-      <div className="tile-grid mb-8" style={{ gridAutoRows: 132 }}>
-        <Tile size="s" icon={Layers} label="facts" onOpen={() => show("facts")}>
+      <div className="tile-grid mb-6" data-rows="short">
+        <Tile size="s" icon={Layers} label="facts" selected={view === "facts"} onOpen={() => show("facts")}>
           <span className="datum">{entries?.length ?? "—"}</span>
           <span className="caption">
             {entries ? `${entries.filter((e) => e.source === "user_told").length} said by you` : ""}
           </span>
         </Tile>
-        <Tile size="s" icon={FileText} label="topic pages" onOpen={() => show("pages")}>
+        <Tile size="s" icon={FileText} label="topic pages" selected={view === "pages"} onOpen={() => show("pages")}>
           <span className="datum">{pages?.length ?? "—"}</span>
           <span className="caption">
             {pages ? `${new Set(pages.map((h) => h.domain)).size} ${new Set(pages.map((h) => h.domain)).size === 1 ? "domain" : "domains"}` : ""}
@@ -317,7 +299,7 @@ function Memory({ id }: { id: string }) {
           <span className="datum">{entries?.filter((e) => e.visibility === "public").length ?? "—"}</span>
           <span className="caption">
             {entries
-              ? `${entries.filter((e) => e.visibility === "private" && e.suggested_public).length} suggested to make public`
+              ? `${entries.filter((e) => e.visibility === "private" && e.suggested_public).length} suggested`
               : ""}
           </span>
         </Tile>
@@ -327,29 +309,10 @@ function Memory({ id }: { id: string }) {
           </span>
           <span className="caption">
             {dreaming?.last_ran_at && dreaming.last_changes
-              ? `${dreaming.last_changes.length} ${dreaming.last_changes.length === 1 ? "change" : "changes"} in the last pass`
-              : "checks memory against your chats"}
+              ? `${dreaming.last_changes.length} ${dreaming.last_changes.length === 1 ? "change" : "changes"}`
+              : ""}
           </span>
         </Tile>
-      </div>
-
-      <div role="tablist" aria-label="what to show" className="mb-6 flex gap-1 border-b" style={{ borderColor: "var(--color-border-default)" }}>
-        {(["facts", "pages"] as const).map((v) => (
-          <button
-            key={v}
-            type="button"
-            role="tab"
-            aria-selected={view === v}
-            onClick={() => show(v)}
-            className="-mb-px border-b-2 px-3 py-2 text-sm font-medium"
-            style={{
-              borderColor: view === v ? "var(--color-stripe-purple)" : "transparent",
-              color: view === v ? "var(--color-heading)" : "var(--color-body)",
-            }}
-          >
-            {v === "facts" ? "facts" : "topic pages"}
-          </button>
-        ))}
       </div>
 
       {view === "pages" && <PagesView agentId={id} heads={pages} headsError={pagesError} onChanged={loadPages} />}
@@ -357,7 +320,91 @@ function Memory({ id }: { id: string }) {
       {view === "facts" && (
       <>
 
-      <details className="mb-5 max-w-2xl text-sm" style={{ color: "var(--color-body)" }}>
+
+      {entries !== null && !uninitialised && entries.length === 0 && (
+        <div className="mb-6">
+          <button type="button" className="btn-primary" onClick={() => setAdding(true)} disabled={adding}>
+            add memory
+          </button>
+        </div>
+      )}
+      {entries !== null && !uninitialised && entries.length > 0 && (
+        <div className="mb-6 grid gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="search"
+              className="input min-w-0"
+              style={{ flex: "1 1 240px" }}
+              placeholder="search memory"
+              aria-label="search memory"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+            <button type="button" className="btn-primary" onClick={() => setAdding(true)} disabled={adding}>
+              add memory
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+          <select
+            className="input min-w-0 flex-1 sm:w-auto sm:flex-none"
+            aria-label="kind"
+            value={kindFilter}
+            onChange={(e) => setKindFilter(e.target.value as MemoryKind | "all")}
+          >
+            <option value="all">all kinds</option>
+            {KIND_ORDER.map((k) => (
+              <option key={k} value={k}>
+                {KIND_LABEL[k]}
+              </option>
+            ))}
+          </select>
+          <select
+            className="input min-w-0 flex-1 sm:w-auto sm:flex-none"
+            aria-label="source"
+            value={sourceFilter}
+            onChange={(e) => setSourceFilter(e.target.value as MemoryEntry["source"] | "all")}
+          >
+            <option value="all">anyone</option>
+            <option value="user_told">you said</option>
+            <option value="agent_inferred">inferred</option>
+          </select>
+          <select
+            className="input min-w-0 flex-1 sm:w-auto sm:flex-none"
+            aria-label="visibility"
+            value={visibilityFilter}
+            onChange={(e) =>
+              setVisibilityFilter(e.target.value as MemoryVisibility | "suggested" | "all")
+            }
+          >
+            <option value="all">private and public</option>
+            <option value="private">private</option>
+            <option value="suggested">suggested public</option>
+            <option value="public">public</option>
+          </select>
+          <span className="ml-auto text-[13px]" style={{ color: "var(--color-body)" }}>
+            export:{" "}
+            <button
+              type="button"
+              className="underline"
+              onClick={() => download(`memory-${id}.json`, "application/json", JSON.stringify(entries, null, 2))}
+              title="Every active memory, as JSON"
+            >
+              JSON
+            </button>
+            {" · "}
+            <button
+              type="button"
+              className="underline"
+              onClick={() => download(`memory-${id}.md`, "text/markdown", asMarkdown(entries))}
+              title="Every active memory, as Markdown"
+            >
+              Markdown
+            </button>
+          </span>
+          </div>
+        </div>
+      )}
+      <details className="mb-6 max-w-2xl text-sm" style={{ color: "var(--color-body)" }}>
         <summary className="cursor-pointer" style={{ color: "var(--color-label)" }}>
           who sees what: private and public
         </summary>
@@ -372,76 +419,6 @@ function Memory({ id }: { id: string }) {
           from then on; what others already read cannot be taken back.
         </p>
       </details>
-
-      {entries !== null && !uninitialised && (
-        <div className="mb-6 flex flex-wrap items-center gap-2">
-          <input
-            type="search"
-            className="input min-w-0 flex-1 basis-full sm:basis-0"
-            placeholder="search memory"
-            aria-label="search memory"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-          <select
-            className="input w-auto"
-            aria-label="kind"
-            value={kindFilter}
-            onChange={(e) => setKindFilter(e.target.value as MemoryKind | "all")}
-          >
-            <option value="all">all kinds</option>
-            {KIND_ORDER.map((k) => (
-              <option key={k} value={k}>
-                {KIND_LABEL[k]}
-              </option>
-            ))}
-          </select>
-          <select
-            className="input w-auto"
-            aria-label="source"
-            value={sourceFilter}
-            onChange={(e) => setSourceFilter(e.target.value as MemoryEntry["source"] | "all")}
-          >
-            <option value="all">anyone</option>
-            <option value="user_told">you said</option>
-            <option value="agent_inferred">inferred</option>
-          </select>
-          <select
-            className="input w-auto"
-            aria-label="visibility"
-            value={visibilityFilter}
-            onChange={(e) =>
-              setVisibilityFilter(e.target.value as MemoryVisibility | "suggested" | "all")
-            }
-          >
-            <option value="all">private and public</option>
-            <option value="private">private</option>
-            <option value="suggested">suggested public</option>
-            <option value="public">public</option>
-          </select>
-          <button type="button" className="btn-primary" onClick={() => setAdding(true)} disabled={adding}>
-            add memory
-          </button>
-          <button
-            type="button"
-            className="btn-quiet"
-            onClick={() => download(`memory-${id}.json`, "application/json", JSON.stringify(entries, null, 2))}
-            disabled={entries.length === 0}
-            title="Every active memory, as JSON"
-          >
-            export JSON
-          </button>
-          <button
-            type="button"
-            className="btn-quiet"
-            onClick={() => download(`memory-${id}.md`, "text/markdown", asMarkdown(entries))}
-            disabled={entries.length === 0}
-            title="Every active memory, as Markdown"
-          >
-            export Markdown
-          </button>
-        </div>
-      )}
 
       {adding && (
         <div className="card mb-6 px-4 py-4">
@@ -483,23 +460,19 @@ function Memory({ id }: { id: string }) {
       )}
 
       {entries !== null && uninitialised && (
-        <div className="card-elevated px-6 py-12 text-center sm:px-8">
-          <p className="display-h3 mb-2">no memory yet</p>
-          <p style={{ color: "var(--color-body)" }}>
-            The agent hasn&apos;t been started yet, so its database hasn&apos;t been
-            initialised. Start the agent and have a conversation; come back
-            here to see what it remembered.
+        <div className="card-elevated text-center" style={{ padding: "32px 24px" }}>
+          <p className="mb-1" style={{ fontSize: 15, fontWeight: 600 }}>no memory yet</p>
+          <p className="mx-auto text-sm" style={{ color: "var(--color-body)", maxWidth: "46ch", lineHeight: 1.5 }}>
+            Start the agent and talk to it; what it keeps shows here.
           </p>
         </div>
       )}
 
       {entries !== null && !uninitialised && entries.length === 0 && (
-        <div className="card-elevated px-6 py-12 text-center sm:px-8">
-          <p className="display-h3 mb-2">no memory yet</p>
-          <p style={{ color: "var(--color-body)" }}>
-            The agent has been running but hasn&apos;t written any memory yet.
-            Tell it something to remember, or have a conversation — it&apos;ll
-            infer what&apos;s worth keeping during the next heartbeat.
+        <div className="card-elevated text-center" style={{ padding: "32px 24px" }}>
+          <p className="mb-1" style={{ fontSize: 15, fontWeight: 600 }}>no memory yet</p>
+          <p className="mx-auto text-sm" style={{ color: "var(--color-body)", maxWidth: "46ch", lineHeight: 1.5 }}>
+            Tell the agent something to remember, or add one here.
           </p>
         </div>
       )}
@@ -620,7 +593,13 @@ function Memory({ id }: { id: string }) {
  * page (#page=slug), null for the facts. */
 function pageOfHash(hash: string): string | null {
   if (hash === "#pages") return "";
-  if (hash.startsWith("#page=")) return decodeURIComponent(hash.slice("#page=".length));
+  if (hash.startsWith("#page=")) {
+    try {
+      return decodeURIComponent(hash.slice("#page=".length));
+    } catch {
+      return "";
+    }
+  }
   return null;
 }
 
@@ -680,16 +659,11 @@ function PagesView({
   );
   return (
     <section aria-label="topic pages">
-      <p className="mb-4 max-w-2xl text-sm" style={{ color: "var(--color-body)" }}>
-        What needs more room than a fact: a project&apos;s state, how a setup works, what was decided
-        and why. One page a topic, linked with [[name]]. The index of them is in the agent&apos;s
-        prompt in your own private chats; a page itself is read when needed. What you write here
-        counts as yours, and a dreaming pass leaves it as it is.
-      </p>
-      <div className="mb-6 flex flex-wrap items-center gap-2">
+      <div className="mb-2 flex flex-wrap items-center gap-2">
         <input
           type="search"
-          className="input min-w-0 flex-1"
+          className="input min-w-0"
+          style={{ flex: "1 1 240px" }}
           placeholder="search pages"
           aria-label="search pages"
           value={query}
@@ -699,6 +673,17 @@ function PagesView({
           new page
         </button>
       </div>
+      <details className="mb-6 max-w-2xl text-sm" style={{ color: "var(--color-body)" }}>
+        <summary className="cursor-pointer" style={{ color: "var(--color-label)" }}>
+          what a topic page is
+        </summary>
+        <p className="mt-2">
+          What needs more room than a fact: a project&apos;s state, how a setup works, what was decided
+          and why. One page a topic, linked with [[name]]. The index of them is in the agent&apos;s
+          prompt in your own private chats; a page itself is read when needed. What you write here
+          counts as yours, and a dreaming pass leaves it as it is.
+        </p>
+      </details>
       {headsError && heads === null ? (
         <p className="text-sm" role="alert" style={{ color: "var(--color-body)" }}>
           {headsError}
@@ -720,10 +705,10 @@ function PagesView({
           Nothing matches.
         </p>
       ) : (
-        <div className="grid gap-6">
+        <div className="grid gap-5" style={{ gridTemplateColumns: "minmax(0, 1fr)" }}>
           {domains.map((domain) => (
-            <div key={domain || "-"}>
-              <h2 className="mb-2.5 text-sm font-medium" style={{ color: "var(--color-label)" }}>
+            <div key={domain || "-"} className="min-w-0">
+              <h2 className="mb-2 text-[13px] font-medium" style={{ color: "var(--color-label)" }}>
                 {domain || "other"}
               </h2>
               <div className="row-list">
@@ -740,13 +725,14 @@ function PagesView({
                       <FileText aria-hidden="true" />
                       <span className="min-w-0 flex-1">
                         <span className="row-link-label block truncate">{h.title}</span>
-                        <span className="block truncate text-xs" style={{ color: "var(--color-body)" }}>
+                        <span className="block truncate text-[13px]" style={{ color: "var(--color-body)", lineHeight: 1.4 }}>
                           {h.summary}
                         </span>
                       </span>
-                      <span className="row-link-value hidden text-xs sm:block">
-                        {new Date(h.updated_at).toLocaleDateString()}
+                      <span className="row-link-value flex-none text-xs">
+                        {new Date(h.updated_at).toLocaleDateString(undefined, { day: "numeric", month: "short" })}
                       </span>
+                      <ChevronRight aria-hidden="true" />
                     </button>
                   ))}
               </div>
@@ -768,6 +754,11 @@ function PagesView({
   );
 }
 
+/** A time, to the minute. */
+function when(iso: string): string {
+  return new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+}
+
 /** Why a read of pages failed, in words. */
 function unreadable(e: unknown): string {
   if (e instanceof ApiError && e.status === 409) return "Start the agent to read or write its pages.";
@@ -775,9 +766,18 @@ function unreadable(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
-type Draft = { slug: string; title: string; summary: string; domain: string; body: string };
+type Draft = {
+  slug: string;
+  title: string;
+  summary: string;
+  domain: string;
+  body: string;
+  /** The page's version the draft was started from: a save goes over
+   * that one only. null for a page there is none of. */
+  version: string | null;
+};
 
-const EMPTY_DRAFT: Draft = { slug: "", title: "", summary: "", domain: "", body: "" };
+const EMPTY_DRAFT: Draft = { slug: "", title: "", summary: "", domain: "", body: "", version: null };
 
 /** One topic page: read it, follow its links, see its history, edit it. */
 function PageSheet({
@@ -854,7 +854,14 @@ function PageSheet({
   function edit(from?: { title: string; summary: string; domain: string; body: string }) {
     const source = from ?? page;
     if (!source || !slug) return;
-    keep(slug, { slug, title: source.title, summary: source.summary, domain: source.domain, body: source.body });
+    keep(slug, {
+      slug,
+      title: source.title,
+      summary: source.summary,
+      domain: source.domain,
+      body: source.body,
+      version: view?.version ?? null,
+    });
     setError(null);
   }
 
@@ -870,10 +877,11 @@ function PageSheet({
         summary: d.summary,
         domain: d.domain,
         body: d.body,
-        version: which ? (view?.version ?? null) : null,
+        version: which ? d.version : null,
       });
       onChanged();
       drop(which);
+      if (current.current !== which) return;
       if (!which) {
         onOpen(name);
       } else {
@@ -881,6 +889,7 @@ function PageSheet({
         if (v && current.current === name) setView(v);
       }
     } catch (e) {
+      if (current.current !== which) return;
       if (!(e instanceof ApiError && e.status === 409)) {
         setError(e instanceof Error ? e.message : String(e));
       } else if (!which) {
@@ -891,6 +900,8 @@ function PageSheet({
         if (current.current !== which) return;
         if (v) {
           setView(v);
+          // Warned: the next save goes over the agent's version.
+          keep(which, { ...d, version: v.version });
           setError(
             "The agent wrote this page while you edited it. Your text is still here: save again to put it over the agent's, which is kept with the earlier versions, or cancel to read the agent's.",
           );
@@ -927,11 +938,18 @@ function PageSheet({
       open={slug !== null}
       onClose={onClose}
       note={
-        page && !draft
-          ? `[[${page.slug}]] · last written ${new Date(page.updated_at).toLocaleString()}${page.set_by_owner ? " by you" : " by the agent"}`
-          : draft
-            ? "your draft stays here until you save or cancel it"
-            : undefined
+        page && !draft ? (
+          <span className="flex items-center gap-2">
+            <button type="button" className="btn-quiet" onClick={() => edit()} disabled={busy}>
+              edit
+            </button>
+            <button type="button" className="btn-word-danger" onClick={() => void forget()} disabled={busy}>
+              forget
+            </button>
+          </span>
+        ) : draft ? (
+          "your draft stays here until you save or cancel it"
+        ) : undefined
       }
     >
       {error && (
@@ -1030,23 +1048,22 @@ function PageSheet({
           </div>
         </form>
       ) : view ? (
-        <>
+        <div className="grid gap-4">
           {page ? (
             <div>
-              <p className="mb-3 text-sm" style={{ color: "var(--color-body)" }}>
+              {page.domain ? (
+                <p className="mb-1 text-xs font-medium" style={{ color: "var(--color-label)" }}>
+                  {page.domain}
+                </p>
+              ) : null}
+              <p className="mb-3" style={{ fontSize: 13, lineHeight: 1.5, color: "var(--color-body)" }}>
                 {page.summary}
-                {page.domain ? (
-                  <span
-                    className="pill ml-2"
-                    style={{ background: "rgba(100, 116, 141, 0.1)", color: "var(--color-label)" }}
-                  >
-                    {page.domain}
-                  </span>
-                ) : null}
               </p>
-              <Markdown onPage={onOpen} missing={view.missing}>
-                {page.body}
-              </Markdown>
+              <div style={{ fontSize: 15, lineHeight: 1.6, color: "var(--color-heading)" }}>
+                <Markdown onPage={onOpen} missing={view.missing}>
+                  {page.body}
+                </Markdown>
+              </div>
             </div>
           ) : (
             <p className="text-sm" style={{ color: "var(--color-body)" }}>
@@ -1079,9 +1096,8 @@ function PageSheet({
                   <li key={v.id} className="card px-3 py-2">
                     <div className="flex flex-wrap items-center gap-2 text-xs" style={{ color: "var(--color-body)" }}>
                       <span>
-                        written {new Date(v.written_at).toLocaleString()}
-                        {v.set_by_owner ? " by you" : " by the agent"}, {v.ended_by}{" "}
-                        {new Date(v.ended_at).toLocaleString()}
+                        written {when(v.written_at)}
+                        {v.set_by_owner ? " by you" : " by the agent"}, {v.ended_by} {when(v.ended_at)}
                       </span>
                       <button
                         type="button"
@@ -1101,16 +1117,12 @@ function PageSheet({
             </details>
           )}
           {page && (
-            <div className="flex flex-wrap items-center gap-3">
-              <button type="button" className="btn-primary" onClick={() => edit()} disabled={busy}>
-                edit
-              </button>
-              <button type="button" className="btn-danger" onClick={() => void forget()} disabled={busy}>
-                forget
-              </button>
-            </div>
+            <p className="text-[13px]" style={{ color: "var(--color-body)" }}>
+              [[{page.slug}]] · last written {when(page.updated_at)}
+              {page.set_by_owner ? " by you" : " by the agent"}
+            </p>
           )}
-        </>
+        </div>
       ) : null}
     </Sheet>
   );
@@ -1312,34 +1324,6 @@ function SourcePill({ source }: { source: MemoryEntry["source"] }) {
       }}
     >
       inferred
-    </span>
-  );
-}
-
-/**
- * Whether retrieval (memory **and** skills — they share the same embedding
- * provider per spec §13 Phase 3) is hybrid (vector + keyword) or
- * keyword-only: whether semantic-near queries work, or the words of the
- * saved fact or skill description are needed.
- */
-function RetrievalPill({ embedding }: { embedding: EmbeddingStatus | null }) {
-  if (!embedding) return null;
-  const hybrid = embedding.hybrid_enabled;
-  const LabelIcon = hybrid ? Layers : Search;
-  const tip = hybrid
-    ? `Hybrid retrieval (memory + skills): vector (${embedding.provider}) + BM25 keyword. Semantic-near queries work even with no shared words.`
-    : "FTS5 keyword-only (memory + skills). Set [embedding] in config.toml to enable hybrid retrieval.";
-  return (
-    <span
-      className="pill pill-stopped"
-      title={tip}
-      style={{
-        background: hybrid ? "rgba(83, 58, 253, 0.08)" : "var(--color-surface-muted)",
-        color: hybrid ? "var(--color-stripe-purple)" : "var(--color-body)",
-      }}
-    >
-      <LabelIcon size={12} className="shrink-0" aria-hidden="true" />
-      {hybrid ? `search: ${embedding.provider} + keywords` : "search: keywords only"}
     </span>
   );
 }
