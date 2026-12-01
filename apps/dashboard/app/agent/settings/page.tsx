@@ -4353,7 +4353,7 @@ function SecretsEditor({ agentId }: { agentId: string }) {
           <span className="font-mono">[secret:&lt;name&gt;]</span> in place of a value (values under{" "}
           {view.min_redacted_chars} characters are not replaced; spaces around a value are dropped).{" "}
           {protection.on
-            ? "Protected, the agent holds a placeholder for each secret, never the value: the egress proxy puts the value in only in HTTPS requests to the hosts you bind the secret to (named in full), and only where a credential goes: the Authorization header, a header or a key-named query parameter that is all placeholder. Never in the path or in what a request sends."
+            ? "Protected, the agent holds a placeholder for each secret, never the value: the egress proxy puts the value in only in HTTPS requests to the hosts you bind the secret to (named in full), and only where a credential goes: the Authorization header, a header that carries keys (such as X-Api-Key) or a query parameter such as api_key, as all of its value. A request with the placeholder anywhere else is refused, and a body is never touched."
             : "The agent can still use the value it is given, and send it where it can reach: give a secret only to an agent you trust with it, or protect them."}
         </p>
         <label className="mb-1 inline-flex items-center gap-2 text-sm">
