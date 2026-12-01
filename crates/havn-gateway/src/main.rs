@@ -922,6 +922,10 @@ async fn serve() -> anyhow::Result<()> {
             "/agents/{id}/memory/{key}/visibility",
             axum::routing::put(api::memory::set_visibility),
         )
+        .route(
+            "/agents/{id}/dreaming",
+            get(api::memory::dreaming).post(api::memory::dream),
+        )
         .route("/agents/{id}/skills", get(api::skills::list))
         .route("/agents/{id}/skills/{name}/pin", post(api::skills::pin))
         .route("/agents/{id}/skills/{name}/unpin", post(api::skills::unpin))

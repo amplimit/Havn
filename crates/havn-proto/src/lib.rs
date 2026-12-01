@@ -781,6 +781,13 @@ pub enum DataQuery {
         input: String,
         rule: Option<String>,
     },
+    /// The dreaming pass (issue #336), started first with `start` unless
+    /// one runs: `{"started": bool, "running": bool, "last_ran_at": time
+    /// | null, "last_report": markdown | null}`.
+    Dreaming {
+        #[serde(default)]
+        start: bool,
+    },
 }
 
 /// Longest memory key the dashboard can save.
