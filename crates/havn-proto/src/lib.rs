@@ -782,12 +782,24 @@ pub enum DataQuery {
         rule: Option<String>,
     },
     /// The dreaming pass (issue #336), started first with `start` unless
-    /// one runs: `{"started": bool, "running": bool, "last_ran_at": time
-    /// | null, "last_report": markdown | null}`.
+    /// one runs, and with `when_due` only if it is due: `{"started": bool,
+    /// "running": bool, "last_ran_at": time | null, "last_report": markdown
+    /// | null}`.
     Dreaming {
         #[serde(default)]
         start: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        when_due: Option<DreamingDue>,
     },
+}
+
+/// When a scheduled dreaming pass is due (issue #336): none ran in the
+/// last `every_hours`, the agent has had no message for `idle_minutes`,
+/// and the owner wrote since the last pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DreamingDue {
+    pub every_hours: u32,
+    pub idle_minutes: u32,
 }
 
 /// Longest memory key the dashboard can save.

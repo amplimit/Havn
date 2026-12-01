@@ -126,6 +126,10 @@ pub struct GatewayConfig {
     /// What the dashboard may show of agents' workspaces (issue #177).
     #[serde(default)]
     pub workspace: WorkspaceConfig,
+    /// Dreaming passes' defaults for agents that set none (issue #336),
+    /// hot-reloaded.
+    #[serde(default)]
+    pub dreaming: crate::dreaming::Defaults,
     /// What channel bots tell senders who are not paired yet, per channel
     /// and account (issue #183), hot-reloaded.
     #[serde(default)]
@@ -687,6 +691,41 @@ pub fn write_workspace_browse(path: &std::path::Path, browse: bool) -> anyhow::R
     crate::model_catalog::replace_file(&target, doc.to_string().as_bytes())
 }
 
+/// Write `[dreaming]` `every_hours` and `idle_minutes` to the config
+/// file at `path`, keeping the rest of the file as it is.
+pub fn write_dreaming(
+    path: &std::path::Path,
+    defaults: crate::dreaming::Defaults,
+) -> anyhow::Result<()> {
+    use anyhow::Context as _;
+    let target = match std::fs::canonicalize(path) {
+        Ok(p) => p,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => path.to_path_buf(),
+        Err(e) => return Err(e).with_context(|| format!("resolving {}", path.display())),
+    };
+    let raw = match std::fs::read_to_string(&target) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", target.display())),
+    };
+    let mut doc: toml_edit::DocumentMut = raw
+        .parse()
+        .with_context(|| format!("parsing {}", target.display()))?;
+    let item = doc
+        .entry("dreaming")
+        .or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()));
+    if let Some(inline) = item.as_inline_table_mut() {
+        let table = std::mem::replace(inline, toml_edit::InlineTable::new()).into_table();
+        *item = toml_edit::Item::Table(table);
+    }
+    let table = item
+        .as_table_mut()
+        .ok_or_else(|| anyhow::anyhow!("dreaming in {} is not a table", target.display()))?;
+    table["every_hours"] = toml_edit::value(i64::from(defaults.every_hours));
+    table["idle_minutes"] = toml_edit::value(i64::from(defaults.idle_minutes));
+    crate::model_catalog::replace_file(&target, doc.to_string().as_bytes())
+}
+
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 #[serde(default)]
 pub struct LlmConfig {
@@ -973,6 +1012,7 @@ impl Default for GatewayConfig {
             network: NetworkConfig::default(),
             llm: LlmConfig::default(),
             workspace: WorkspaceConfig::default(),
+            dreaming: crate::dreaming::Defaults::default(),
             channel_texts: ChannelTexts::default(),
             transcription: None,
             video: None,

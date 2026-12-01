@@ -171,6 +171,15 @@ export type SentFile = {
 /** How long a memory the user saves is kept once unused. */
 export type MemoryExpiry = "kind_default" | "never" | { days: number };
 
+/** A dreaming pass's status (issue #336). */
+export interface DreamingStatus {
+  running: boolean;
+  last_ran_at: string | null;
+  /** The last pass's report, Markdown. */
+  last_report: string | null;
+  started?: boolean;
+}
+
 export type MemoryListResponse = {
   agent_id: string;
   entries: MemoryEntry[];
@@ -857,6 +866,28 @@ export type WorkspaceListing = {
   truncated: boolean;
 };
 
+/** Dreaming passes' defaults for agents that set none (issue #336). */
+export type DreamingDefaultsView = {
+  every_hours: number;
+  idle_minutes: number;
+  /** The dashboard may change them (not with trust_header). */
+  editable: boolean;
+};
+
+/** How often a dreaming pass may run, in hours: `0` never. */
+export const DREAMING_EVERY: { hours: number; label: string }[] = [
+  { hours: 0, label: "never" },
+  { hours: 6, label: "every 6 hours" },
+  { hours: 24, label: "every day" },
+  { hours: 72, label: "every 3 days" },
+  { hours: 168, label: "every week" },
+];
+
+/** What `hours` between dreaming passes reads as. */
+export function dreamingEvery(hours: number): string {
+  return DREAMING_EVERY.find((c) => c.hours === hours)?.label ?? `every ${hours} hours`;
+}
+
 /** The gateway's workspace browsing switch. */
 export type BrowseView = {
   browse: boolean;
@@ -932,6 +963,13 @@ export const api = {
       }),
     list: (agentId: string, path: string) =>
       request<WorkspaceListing>(`/agents/${agentId}/workspace?path=${encodeURIComponent(path)}`),
+    /** Dreaming passes' defaults for agents that set none. */
+    dreamingDefaults: () => request<DreamingDefaultsView>("/settings/dreaming"),
+    setDreamingDefaults: (every_hours: number, idle_minutes: number) =>
+      request<DreamingDefaultsView>("/settings/dreaming", {
+        method: "PUT",
+        body: JSON.stringify({ every_hours, idle_minutes }),
+      }),
     browse: () => request<BrowseView>("/settings/workspace"),
     setBrowse: (browse: boolean) =>
       request<BrowseView>("/settings/workspace", { method: "PUT", body: JSON.stringify({ browse }) }),
@@ -1248,6 +1286,11 @@ export const api = {
         `/agents/${agentId}/memory/${encodeURIComponent(key)}`,
         { method: "DELETE" },
       ),
+    /** The dreaming pass (issue #336): whether one runs, when the last ran, and its report. 409 while the agent is stopped. */
+    dreaming: (agentId: string) => request<DreamingStatus>(`/agents/${agentId}/dreaming`),
+    /** Start a dreaming pass now, unless one runs (`started` says). */
+    dream: (agentId: string) =>
+      request<DreamingStatus>(`/agents/${agentId}/dreaming`, { method: "POST" }),
     /** Undo a change a chat showed: take entry `after` out and bring
      * entry `before` back. 409 when the memory changed since. */
     undo: (agentId: string, key: string, before?: string, after?: string) =>

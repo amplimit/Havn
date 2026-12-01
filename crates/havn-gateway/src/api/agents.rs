@@ -150,6 +150,8 @@ pub async fn create(
     check_model(&state, req.config.as_ref().and_then(|c| c.get("model")))?;
     check_language(req.config.as_ref().and_then(|c| c.get("language")))?;
     check_heartbeat(req.config.as_ref().and_then(|c| c.get("heartbeat")))?;
+    crate::dreaming::check(req.config.as_ref().and_then(|c| c.get("dreaming")))
+        .map_err(ApiError::BadRequest)?;
     check_shell_env(req.config.as_ref().and_then(|c| c.get("shell_env")))?;
 
     // Spec §6.3 enforcement: max_agents is checked here, before INSERT.
@@ -258,6 +260,8 @@ pub async fn patch(
     check_model(&state, req.config.as_ref().and_then(|c| c.get("model")))?;
     check_language(req.config.as_ref().and_then(|c| c.get("language")))?;
     check_heartbeat(req.config.as_ref().and_then(|c| c.get("heartbeat")))?;
+    crate::dreaming::check(req.config.as_ref().and_then(|c| c.get("dreaming")))
+        .map_err(ApiError::BadRequest)?;
     check_shell_env(req.config.as_ref().and_then(|c| c.get("shell_env")))?;
 
     let name = req.name.as_deref().map(str::trim);
@@ -851,6 +855,29 @@ pub(crate) async fn agent_data<T: serde::de::DeserializeOwned>(
     query: havn_proto::DataQuery,
     start_if_stopped: bool,
 ) -> Result<T, ApiError> {
+    // A freshly started runtime reads its first frame only after loading
+    // embeddings and starting MCP servers; the request waits in the socket
+    // until then.
+    agent_data_within(
+        state,
+        by_user,
+        id,
+        query,
+        start_if_stopped,
+        std::time::Duration::from_secs(60),
+    )
+    .await
+}
+
+/// [`agent_data`], waiting at most `wait` for the agent's answer.
+pub(crate) async fn agent_data_within<T: serde::de::DeserializeOwned>(
+    state: &AppState,
+    by_user: havn_core::UserId,
+    id: AgentId,
+    query: havn_proto::DataQuery,
+    start_if_stopped: bool,
+    wait: std::time::Duration,
+) -> Result<T, ApiError> {
     use havn_proto::{AdminOutcome, DataRequest, GatewayToAgent};
     if start_if_stopped {
         ensure_running(state, by_user, id).await?;
@@ -876,10 +903,7 @@ pub(crate) async fn agent_data<T: serde::de::DeserializeOwned>(
                     .await
                     .map_err(|e| format!("send: {e}"))
             },
-            // A freshly started runtime reads its first frame only after
-            // loading embeddings and starting MCP servers; the request
-            // waits in the socket until then.
-            std::time::Duration::from_secs(60),
+            wait,
         )
         .await
         .map_err(|e| ApiError::Internal(format!("agent did not answer: {e}")))?;

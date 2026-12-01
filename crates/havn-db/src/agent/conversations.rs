@@ -780,6 +780,20 @@ pub async fn last_written(pool: &SqlitePool, scopes: &[String]) -> Result<Option
     Ok(found.map(|(scope,)| scope))
 }
 
+/// When the owner last wrote in a chat of theirs, groups and webhooks
+/// aside: what a dreaming pass has new to read since (issue #336). `None`
+/// before they have.
+pub async fn owner_wrote_at(pool: &SqlitePool) -> Result<Option<DateTime<Utc>>> {
+    let at: Option<DateTime<Utc>> = sqlx::query_scalar(
+        "SELECT MAX(t.created_at) FROM conversations t JOIN chats h ON h.id = t.channel_id \
+         WHERE t.role = 'user' AND h.scope IN (SELECT scope FROM owner_scopes) \
+         AND h.id NOT IN (SELECT chat_id FROM webhook_chats)",
+    )
+    .fetch_one(pool)
+    .await?;
+    Ok(at)
+}
+
 /// Note that the owner writes from `scope` (issue #218): their search
 /// covers its chats from then on.
 pub async fn note_owner_scope(pool: &SqlitePool, scope: &str) -> Result<()> {

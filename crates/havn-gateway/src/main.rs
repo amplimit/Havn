@@ -16,6 +16,7 @@ mod config;
 mod credential_resolver;
 mod cron;
 mod dashboard;
+mod dreaming;
 mod egress_proxy;
 mod heartbeat;
 mod keyring;
@@ -191,6 +192,8 @@ struct AppState {
     /// `[workspace] browse`, hot-reloaded: whether owners may browse their
     /// agents' workspaces (issue #177).
     pub workspace_browse: Arc<std::sync::atomic::AtomicBool>,
+    /// `[dreaming]`, hot-reloaded: passes' defaults (issue #336).
+    pub dreaming: Arc<ArcSwap<dreaming::Defaults>>,
     /// `[channel_texts]`, hot-reloaded: what channel bots tell senders
     /// who are not paired (issue #183).
     pub channel_texts: Arc<ArcSwap<config::ChannelTexts>>,
@@ -517,6 +520,7 @@ async fn serve() -> anyhow::Result<()> {
     let allowed_origins = reload_handles.allowed_origins.clone();
     let models = reload_handles.models.clone();
     let workspace_browse = reload_handles.workspace_browse.clone();
+    let dreaming_defaults = reload_handles.dreaming.clone();
     let channel_texts = reload_handles.channel_texts.clone();
     let transcription = reload_handles.transcription.clone();
     let video = reload_handles.video.clone();
@@ -615,6 +619,7 @@ async fn serve() -> anyhow::Result<()> {
         llm: Arc::clone(&llm),
         models: models.clone(),
         workspace_browse,
+        dreaming: dreaming_defaults,
         channel_texts,
         transcription,
         video,
@@ -720,6 +725,9 @@ async fn serve() -> anyhow::Result<()> {
     let heartbeat_task = tokio::spawn(async move {
         heartbeat.run().await;
     });
+
+    // Background task: the dreaming schedule (issue #336).
+    let dreaming_task = tokio::spawn(dreaming::run(state.clone()));
 
     // Background task: refreshing remote MCP servers' OAuth tokens (issue #234).
     let oauth_task = tokio::spawn(mcp_oauth::refresh_loop(
@@ -907,6 +915,10 @@ async fn serve() -> anyhow::Result<()> {
         .route(
             "/settings/workspace",
             get(api::files::browse_get).put(api::files::browse_put),
+        )
+        .route(
+            "/settings/dreaming",
+            get(api::memory::dreaming_defaults_get).put(api::memory::dreaming_defaults_put),
         )
         .route("/agents/{id}/outbox/{file}", get(api::files::download))
         .route("/agents/{id}/memory", get(api::memory::list))
@@ -1099,7 +1111,13 @@ async fn serve() -> anyhow::Result<()> {
         }
     }
     // No new ticks, and no liveness verdicts on agents that are leaving.
-    for task in [liveness_task, heartbeat_task, cron_task, oauth_task] {
+    for task in [
+        liveness_task,
+        heartbeat_task,
+        dreaming_task,
+        cron_task,
+        oauth_task,
+    ] {
         task.abort();
         let _ = task.await;
     }

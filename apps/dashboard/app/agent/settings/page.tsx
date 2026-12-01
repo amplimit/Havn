@@ -23,6 +23,10 @@ import {
   type AgentWebPatch,
   type AgentWebView,
   type BootstrapView,
+  type DreamingDefaultsView,
+  type DreamingStatus,
+  DREAMING_EVERY,
+  dreamingEvery,
   type EmbeddingStatus,
   type McpAuth,
   type McpServerConfig,
@@ -368,6 +372,7 @@ function Settings({ id }: { id: string }) {
       </form>
       <TimezoneEditor />
       <TitlesEditor agentId={id} />
+      <DreamingEditor agentId={id} />
       </Group>
 
       <Group id="prompt">
@@ -1449,6 +1454,242 @@ function TitlesEditor({ agentId }: { agentId: string }) {
         <p className="mt-1 text-xs" style={{ color: "var(--color-body)" }}>
           Your role has chat titles off; a team admin can turn them on.
         </p>
+      )}
+    </section>
+  );
+}
+
+/**
+ * Dreaming (issue #336): how often the agent checks what it saved about you
+ * against your own chats, correcting what you said differently since and
+ * merging what is saved twice; each setting the gateway's unless set here.
+ * Start one now, and read the last report.
+ */
+function DreamingEditor({ agentId }: { agentId: string }) {
+  // null: the gateway's.
+  const [every, setEvery] = useState<number | null>(null);
+  const [savedEvery, setSavedEvery] = useState<number | null>(null);
+  const [idle, setIdle] = useState("");
+  const [defaults, setDefaults] = useState<DreamingDefaultsView | null>(null);
+  const [loaded, setLoaded] = useState(false);
+  const [status, setStatus] = useState<DreamingStatus | null>(null);
+  const [statusError, setStatusError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [saved, flashSaved] = useFlash();
+
+  // The status as it is now, or why it cannot be read.
+  const readStatus = useCallback(
+    (): Promise<[DreamingStatus | null, string | null]> =>
+      api.memory.dreaming(agentId).then(
+        (s): [DreamingStatus | null, string | null] => [s, null],
+        (e: unknown): [DreamingStatus | null, string | null] => [
+          null,
+          e instanceof ApiError && e.status === 409
+            ? "Start the agent to run a pass or read the last report."
+            : e instanceof Error
+              ? e.message
+              : String(e),
+        ],
+      ),
+    [agentId],
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    api.agents.get(agentId).then(
+      (a) => {
+        if (cancelled) return;
+        const d = ((a.config as Record<string, unknown>).dreaming ?? {}) as Record<string, unknown>;
+        const hours = typeof d.every_hours === "number" ? d.every_hours : null;
+        setEvery(hours);
+        setSavedEvery(hours);
+        setIdle(typeof d.idle_minutes === "number" ? String(d.idle_minutes) : "");
+        setLoaded(true);
+      },
+      (e: unknown) => {
+        if (!cancelled) setError(e instanceof Error ? e.message : String(e));
+      },
+    );
+    api.workspace.dreamingDefaults().then(
+      (v) => {
+        if (!cancelled) setDefaults(v);
+      },
+      () => {},
+    );
+    readStatus().then(([s, why]) => {
+      if (cancelled) return;
+      setStatus(s);
+      setStatusError(why);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [agentId, readStatus]);
+
+  // While a pass runs, look again every few seconds; a look that fails
+  // stops looking, and run now can be pressed again.
+  useEffect(() => {
+    if (!status?.running) return;
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      readStatus().then(([s, why]) => {
+        if (cancelled) return;
+        setStatus((was) => s ?? (was ? { ...was, running: false } : was));
+        setStatusError(why);
+      });
+    }, 5000);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [status, readStatus]);
+
+  async function save() {
+    const setting: Record<string, number> = {};
+    if (every !== null) setting.every_hours = every;
+    if (idle.trim()) {
+      const minutes = Number(idle);
+      if (!Number.isInteger(minutes) || minutes < 0) {
+        setError("The wait is a whole number of minutes, or empty for the gateway's.");
+        return;
+      }
+      setting.idle_minutes = minutes;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await api.agents.patch(agentId, {
+        config: { dreaming: Object.keys(setting).length > 0 ? setting : null },
+      });
+      setSavedEvery(every);
+      flashSaved();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function runNow() {
+    setError(null);
+    try {
+      const s = await api.memory.dream(agentId);
+      setStatus(s);
+      if (!s.started) setError("A pass is already running.");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  // The listed choices, and the one saved if it is not listed.
+  const choices = [...DREAMING_EVERY];
+  for (const hours of [every, savedEvery]) {
+    if (hours !== null && !choices.some((c) => c.hours === hours)) {
+      choices.push({ hours, label: dreamingEvery(hours) });
+    }
+  }
+  const off = (every ?? defaults?.every_hours) === 0;
+  return (
+    <section className="mt-10 card px-4 py-4" aria-labelledby="dreaming-title">
+      <h3 id="dreaming-title" className="display-h3 mb-2">
+        dreaming
+      </h3>
+      <p className="mb-3 text-sm" style={{ color: "var(--color-body)" }}>
+        The agent reads what it saved about you against your own chats with it: it corrects what
+        you have since said differently, marks what you only guessed, and merges what it saved
+        twice. What you saved or edited on the memory page is never changed; a contradiction of it
+        is listed in the report for you. It runs on the agent&apos;s model, when you wrote since the
+        last pass and the agent has had no message for a while. Left to the gateway, a setting
+        follows the gateway settings page.
+      </p>
+      {error && (
+        <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-ruby)" }}>
+          {error}
+        </p>
+      )}
+      <div className="flex flex-wrap items-end gap-4">
+        <label className="grid gap-1 text-sm">
+          how often
+          <select
+            value={every === null ? "gateway" : String(every)}
+            onChange={(e) => setEvery(e.target.value === "gateway" ? null : Number(e.target.value))}
+            className="input"
+            style={{ maxWidth: 240 }}
+            disabled={!loaded}
+          >
+            <option value="gateway">
+              the gateway&apos;s{defaults ? ` (${dreamingEvery(defaults.every_hours)})` : ""}
+            </option>
+            {choices.map((c) => (
+              <option key={c.hours} value={c.hours}>
+                {c.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="grid gap-1 text-sm">
+          after no message for (minutes)
+          <input
+            type="number"
+            min={0}
+            max={10080}
+            value={idle}
+            onChange={(e) => setIdle(e.target.value)}
+            placeholder={defaults ? String(defaults.idle_minutes) : "the gateway's"}
+            className="input"
+            style={{ maxWidth: 160 }}
+            disabled={!loaded || off}
+          />
+        </label>
+        <button
+          type="button"
+          className="btn-primary"
+          disabled={busy || !loaded}
+          onClick={() => void save()}
+        >
+          {busy ? "saving…" : "save"}
+        </button>
+        <button
+          type="button"
+          className="btn-ghost"
+          disabled={!status || status.running}
+          onClick={() => void runNow()}
+        >
+          {status?.running ? "running…" : "run now"}
+        </button>
+        <span className="text-xs" style={{ color: "var(--color-success-text)" }} role="status">
+          {saved ? "saved" : ""}
+        </span>
+      </div>
+      {statusError && (
+        <p className="mt-3 text-xs" style={{ color: "var(--color-body)" }}>
+          {statusError}
+        </p>
+      )}
+      {status && (
+        <div className="mt-3 text-sm">
+          <p style={{ color: "var(--color-body)" }}>
+            {status.last_ran_at
+              ? `Last pass: ${new Date(status.last_ran_at).toLocaleString()}`
+              : "No pass has run yet."}
+          </p>
+          {status.last_report && (
+            <details className="mt-2">
+              <summary className="cursor-pointer">last report</summary>
+              <pre
+                className="mt-2 overflow-x-auto whitespace-pre-wrap text-xs leading-relaxed"
+                style={{
+                  background: "rgba(100, 116, 141, 0.05)",
+                  padding: "12px",
+                  borderRadius: "4px",
+                }}
+              >
+                {status.last_report}
+              </pre>
+            </details>
+          )}
+        </div>
       )}
     </section>
   );

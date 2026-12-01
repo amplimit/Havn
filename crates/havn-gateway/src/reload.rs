@@ -100,6 +100,10 @@ pub const RULES: &[ReloadRule] = &[
         kind: ReloadKind::Hot,
     },
     ReloadRule {
+        prefix: "dreaming",
+        kind: ReloadKind::Hot,
+    },
+    ReloadRule {
         prefix: "channel_texts",
         kind: ReloadKind::Hot,
     },
@@ -222,6 +226,8 @@ pub struct ReloadHandles {
     pub models: Arc<ArcSwap<crate::model_catalog::ModelCatalog>>,
     /// `[workspace] browse`.
     pub workspace_browse: Arc<std::sync::atomic::AtomicBool>,
+    /// `[dreaming]`.
+    pub dreaming: Arc<ArcSwap<crate::dreaming::Defaults>>,
     /// `[channel_texts]`.
     pub channel_texts: Arc<ArcSwap<crate::config::ChannelTexts>>,
     /// `[transcription]`.
@@ -243,6 +249,7 @@ impl ReloadHandles {
             allowed_origins: Arc::new(ArcSwap::from_pointee(cfg.allowed_origins.clone())),
             models: Arc::new(ArcSwap::from_pointee(cfg.llm.catalog())),
             workspace_browse: Arc::new(std::sync::atomic::AtomicBool::new(cfg.workspace.browse)),
+            dreaming: Arc::new(ArcSwap::from_pointee(cfg.dreaming.clamped())),
             channel_texts: Arc::new(ArcSwap::from_pointee(cfg.channel_texts.clone())),
             transcription: Arc::new(ArcSwap::from_pointee(cfg.transcription.clone())),
             video: Arc::new(ArcSwap::from_pointee(cfg.video.clone())),
@@ -320,6 +327,14 @@ impl ReloadHandles {
                 self.channel_texts
                     .store(Arc::new(new.channel_texts.clone()));
                 info!("hot-reloaded the channel bots' texts");
+            } else if path.starts_with("dreaming") {
+                let defaults = new.dreaming.clamped();
+                self.dreaming.store(Arc::new(defaults));
+                info!(
+                    every_hours = defaults.every_hours,
+                    idle_minutes = defaults.idle_minutes,
+                    "hot-reloaded the dreaming defaults"
+                );
             } else if path.starts_with("workspace") {
                 self.workspace_browse
                     .store(new.workspace.browse, std::sync::atomic::Ordering::Relaxed);
