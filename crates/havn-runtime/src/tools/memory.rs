@@ -504,7 +504,7 @@ impl Tool for ConversationSearchTool {
          titles. A turn is found when it has any word of `query`, those with \
          more of them and rarer ones first, so give the names and distinctive \
          words of what you look for: words such as \"the\", \"where\" or \"在\" and \
-         Latin words under three letters (\"IP\") are left out when it has others, \
+         Latin words under three letters (\"IP\", not numbers) are left out when it has others, \
          and a query of nothing else needs every word. A title must have every \
          word. Words of three or more characters match \
          anywhere inside text, so for Chinese or Japanese give a few words \

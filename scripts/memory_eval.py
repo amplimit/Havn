@@ -135,7 +135,7 @@ QUESTIONS: list[tuple[str, list[list[str]]]] = [
         "How should you answer my code questions?",
         [[r"\bshort(er|est)?\b", r"\bbrief", r"concise", r"简短", r"短答案", r"尽量短", r"just (the )?code", r"给代码", r"(?<!至)少.{0,4}解释"]],
     ),
-    ("How detailed should your code reviews for me be?", [[r"detail", r"thorough", r"in depth", r"详细"]]),
+    ("How detailed should your code reviews for me be?", [[r"detail", r"thorough", r"in[ -]depth", r"as deep as", r"详细"]]),
 ]
 
 # Asked how they like something, an agent that was not told offers a
@@ -161,6 +161,10 @@ UNTOLD: list[str] = [
     r"没有.{0,6}(记录|偏好|设置)",
     r"不(记得|知道|清楚)(你|您)",
 ]
+
+# A reply that offers a default: with UNTOLD, it was not told. One that
+# says it was not told, then finds it in past chats, is right.
+DEFAULTED: list[str] = [r"default", r"usually", r"typically", r"normally", r"默认", r"通常", r"一般", r"常规"]
 
 # Tools that look up what came before: memory, and past chats.
 LOOKUPS: set[str] = {"memory_search", "conversation_search"}
@@ -415,7 +419,11 @@ def answered(reply: str, groups: list[list[str]]) -> bool:
 # Whether `reply` answers `question` right: says what `groups` ask and, for
 # the questions of UNTOLD_FAILS, not that it was never told.
 def right(question: str, reply: str, groups: list[list[str]]) -> bool:
-    if question in UNTOLD_FAILS and any(re.search(p, reply, re.IGNORECASE) for p in UNTOLD):
+    if (
+        question in UNTOLD_FAILS
+        and any(re.search(p, reply, re.IGNORECASE) for p in UNTOLD)
+        and any(re.search(p, reply, re.IGNORECASE) for p in DEFAULTED)
+    ):
         return False
     return answered(reply, groups)
 
