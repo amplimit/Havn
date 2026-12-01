@@ -795,29 +795,40 @@ pub async fn owner_wrote_at(pool: &SqlitePool) -> Result<Option<DateTime<Utc>>> 
 }
 
 /// The turns of the owner's chats, theirs and the agent's, after turn
-/// `after` (from the first when `None`) and written before `before`,
-/// oldest first, at most `limit`: what a dreaming pass reads to learn from
-/// (issue #336). Groups' and webhooks' chats are not read.
+/// `after` (or, when `None`, written after `since`), oldest first, at most
+/// `limit`: what a dreaming pass reads to learn from (issue #336). A chat
+/// written in since `settled` may go on: none of it is read, nor anything
+/// after its first turn not read yet, so it is read whole next time.
+/// Groups' and webhooks' chats are not read.
 pub async fn owner_turns_after(
     pool: &SqlitePool,
     after: Option<&str>,
-    before: DateTime<Utc>,
+    since: DateTime<Utc>,
+    settled: DateTime<Utc>,
     limit: u32,
 ) -> Result<Vec<ChatTurn>> {
-    let rows: Vec<ChatTurnRow> = sqlx::query_as(
+    const OWNER: &str = "h.scope IN (SELECT scope FROM owner_scopes) \
+                         AND h.id NOT IN (SELECT chat_id FROM webhook_chats)";
+    const FROM: &str = "(?1 IS NOT NULL AND c.id > ?1 OR ?1 IS NULL AND c.created_at > ?2)";
+    let sql = format!(
         "SELECT c.id, c.channel_id AS chat, h.title, c.role, c.content, c.created_at \
          FROM conversations c JOIN chats h ON h.id = c.channel_id \
-         WHERE c.role IN ('user', 'assistant') \
-         AND h.scope IN (SELECT scope FROM owner_scopes) \
-         AND h.id NOT IN (SELECT chat_id FROM webhook_chats) \
-         AND (?1 IS NULL OR c.id > ?1) AND c.created_at < ?2 \
-         ORDER BY c.id LIMIT ?3",
-    )
-    .bind(after)
-    .bind(before.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string())
-    .bind(limit)
-    .fetch_all(pool)
-    .await?;
+         WHERE c.role IN ('user', 'assistant') AND {OWNER} AND {FROM} \
+         AND c.id < COALESCE((SELECT MIN(c.id) FROM conversations c \
+             JOIN chats h ON h.id = c.channel_id \
+             WHERE c.role IN ('user', 'assistant') AND {OWNER} AND {FROM} \
+             AND EXISTS (SELECT 1 FROM conversations l \
+                 WHERE l.channel_id = c.channel_id AND l.created_at >= ?3)), '~') \
+         ORDER BY c.id LIMIT ?4"
+    );
+    let stamp = |at: DateTime<Utc>| at.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
+    let rows: Vec<ChatTurnRow> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(after)
+        .bind(stamp(since))
+        .bind(stamp(settled))
+        .bind(limit)
+        .fetch_all(pool)
+        .await?;
     rows.into_iter().map(ChatTurn::try_from).collect()
 }
 
