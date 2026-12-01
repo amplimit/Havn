@@ -461,7 +461,7 @@ pub async fn evidence(
                 "",
                 true,
                 &term,
-                conversations::Terms::Any,
+                conversations::Terms::All,
                 SEARCH_LIMIT,
             )
             .await?,

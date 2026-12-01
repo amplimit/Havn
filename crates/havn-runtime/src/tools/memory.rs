@@ -556,7 +556,10 @@ impl Tool for ConversationSearchTool {
             .get("query")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        let terms: Vec<&str> = query.split_whitespace().collect();
+        // The words looked for: an excerpt is cut around them, not around
+        // the little words of the question.
+        let (words, _) = conversations::query_terms(query, conversations::Terms::Any);
+        let terms: Vec<&str> = words.iter().map(String::as_str).collect();
         if terms.is_empty() {
             return ToolResult::Error("give `query` (words to look for) or `turn`".into());
         }
