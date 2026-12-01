@@ -198,14 +198,57 @@ pub fn links(body: &str) -> Vec<String> {
 /// of the one there, the version it replaces kept ([`MAX_VERSIONS`] of
 /// them). `by_owner`: written on the dashboard. A page written again as
 /// it is changes nothing. Refused past [`MAX_PAGES`]; the agent's write is
-/// also refused when it makes the pages hold more than the owner's chats
-/// they come from (and [`MIN_PAGES_BYTES`]), unless it shrinks the page:
-/// pages that outgrow their sources abstract nothing. The domain is kept
-/// lower-case, and title, summary and domain as one line each.
+/// also refused when it makes its pages hold more than the owner's chats
+/// they come from (and [`MIN_PAGES_BYTES`]), unless it does not grow the
+/// page: pages that outgrow their sources abstract nothing. The domain is
+/// kept lower-case, and title, summary and domain as one line each.
 pub async fn write(
     pool: &SqlitePool,
     page: NewPage<'_>,
     by_owner: bool,
+    over: Over<'_>,
+) -> Result<Written> {
+    write_as(pool, page, by_owner, !by_owner, over).await
+}
+
+/// Save a dreaming pass's correction of `page` (issue #336), as the agent
+/// over `over`, with no cap on how much the pages hold: it replaces what
+/// an owner's turn contradicts, a few edits of a page, and a page past the
+/// cap must still be made true.
+pub async fn correct(pool: &SqlitePool, page: NewPage<'_>, over: Over<'_>) -> Result<Written> {
+    write_as(pool, page, false, false, over).await
+}
+
+/// Bytes of the owner's chats: their turns and the agent's, groups and
+/// webhooks aside.
+async fn chat_bytes(conn: &mut sqlx::SqliteConnection) -> Result<i64> {
+    Ok(sqlx::query_scalar(
+        "SELECT COALESCE(SUM(length(CAST(c.content AS BLOB))), 0) FROM conversations c \
+         JOIN chats h ON h.id = c.channel_id \
+         WHERE c.role IN ('user', 'assistant') \
+         AND h.scope IN (SELECT scope FROM owner_scopes) \
+         AND h.id NOT IN (SELECT chat_id FROM webhook_chats)",
+    )
+    .fetch_one(conn)
+    .await?)
+}
+
+/// Bytes the agent's pages hold, but for the one under `slug`.
+async fn agent_page_bytes(conn: &mut sqlx::SqliteConnection, slug: &str) -> Result<i64> {
+    Ok(sqlx::query_scalar(
+        "SELECT COALESCE(SUM(length(CAST(body AS BLOB))), 0) FROM memory_pages \
+         WHERE slug != ?1 AND set_by_owner = 0",
+    )
+    .bind(slug)
+    .fetch_one(conn)
+    .await?)
+}
+
+async fn write_as(
+    pool: &SqlitePool,
+    page: NewPage<'_>,
+    by_owner: bool,
+    capped: bool,
     over: Over<'_>,
 ) -> Result<Written> {
     let title = one_line(page.title);
@@ -221,6 +264,18 @@ pub async fn write(
         column: "memory_pages",
         message,
     })?;
+    let chats = if capped {
+        let mut conn = pool.acquire().await?;
+        let pages = agent_page_bytes(&mut conn, page.slug).await?;
+        let body = i64::try_from(page.body.len()).unwrap_or(i64::MAX);
+        if pages.saturating_add(body) > MIN_PAGES_BYTES {
+            Some(chat_bytes(&mut conn).await?)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let current: Option<Page> = sqlx::query_as("SELECT * FROM memory_pages WHERE slug = ?1")
         .bind(page.slug)
@@ -233,32 +288,31 @@ pub async fn write(
             now: current.as_ref().map(Page::version),
         });
     }
-    if !by_owner {
+    if capped {
         let was = current.as_ref().map_or(0, |p| p.body.len());
+        let body = i64::try_from(page.body.len()).unwrap_or(i64::MAX);
         if page.body.len() > was {
-            let (others, chats): (i64, i64) = sqlx::query_as(
-                "SELECT \
-                 (SELECT COALESCE(SUM(length(CAST(body AS BLOB))), 0) FROM memory_pages \
-                  WHERE slug != ?1), \
-                 (SELECT COALESCE(SUM(length(CAST(c.content AS BLOB))), 0) FROM conversations c \
-                  JOIN chats h ON h.id = c.channel_id \
-                  WHERE c.role IN ('user', 'assistant') \
-                  AND h.scope IN (SELECT scope FROM owner_scopes) \
-                  AND h.id NOT IN (SELECT chat_id FROM webhook_chats))",
-            )
-            .bind(page.slug)
-            .fetch_one(&mut *tx)
-            .await?;
-            let allowed = chats.max(MIN_PAGES_BYTES);
-            let total = others.saturating_add(i64::try_from(page.body.len()).unwrap_or(i64::MAX));
+            let total = agent_page_bytes(&mut tx, page.slug)
+                .await?
+                .saturating_add(body);
+            // The chats are read only past the floor, from before the lock.
+            let allowed = if total <= MIN_PAGES_BYTES {
+                MIN_PAGES_BYTES
+            } else {
+                match chats {
+                    Some(chats) => chats,
+                    None => chat_bytes(&mut tx).await?,
+                }
+                .max(MIN_PAGES_BYTES)
+            };
             if total > allowed {
                 return Err(DbError::InvalidValue {
                     column: "memory_pages",
                     message: format!(
-                        "the pages would hold {} KB, more than the {} KB of the chats they \
+                        "your pages would hold {} KB, more than the {} KB of the chats they \
                          come from: fold this into a page there is, say it in fewer words, \
-                         or forget a page",
-                        total / 1024,
+                         or forget a page of yours",
+                        total.saturating_add(1023) / 1024,
                         allowed / 1024
                     ),
                 });
@@ -580,16 +634,42 @@ mod tests {
         write(&pool, page("kestrel-hosting", &big), false, Over::Any)
             .await
             .expect("within the floor");
+        // Another person's chat is not what the pages come from.
+        let theirs = conversations::heartbeat_chat(&pool, "tg:bob", "Bob")
+            .await
+            .expect("chat");
+        conversations::record_in_chat(
+            &pool,
+            &theirs,
+            conversations::Role::User,
+            &"b".repeat(100 * 1024),
+        )
+        .await
+        .expect("turn");
         let more = "n".repeat(30 * 1024);
         let refused = write(&pool, page("neon-db", &more), false, Over::Any).await;
         assert!(
-            matches!(refused, Err(DbError::InvalidValue { .. })),
+            matches!(&refused, Err(DbError::InvalidValue { message, .. }) if message.contains("70 KB")),
             "{refused:?}"
         );
-        // The owner's own page, and the agent's that shrinks one, are kept.
+        // A dreaming pass's correction is not held to it.
+        let corrected = format!("{big} Now on Neon.");
+        correct(&pool, page("kestrel-hosting", &corrected), Over::Any)
+            .await
+            .expect("a correction");
+        // The owner's own page, and the agent's that shrinks one, are kept;
+        // the owner's do not count against the agent's.
         write(&pool, page("neon-db", &more), true, Over::Any)
             .await
             .expect("the owner's");
+        write(
+            &pool,
+            page("saltmarsh", "Rust and SQLite."),
+            false,
+            Over::Any,
+        )
+        .await
+        .expect("beside the owner's");
         let less = "k".repeat(30 * 1024);
         write(&pool, page("kestrel-hosting", &less), false, Over::Any)
             .await
