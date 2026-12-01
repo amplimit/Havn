@@ -4964,10 +4964,16 @@ async fn answer_data_request(req: DataRequest, ctx: &Ctx) -> DataResponse {
                         .await
                         .map_err(|e| e.to_string())?;
                 let terms: Vec<&str> = query.split_whitespace().collect();
-                let hits =
-                    conversations::search_chats(&ctx.pool, &channel_id, false, &query, limit)
-                        .await
-                        .map_err(|e| e.to_string())?;
+                let hits = conversations::search_chats(
+                    &ctx.pool,
+                    &channel_id,
+                    false,
+                    &query,
+                    conversations::Terms::All,
+                    limit,
+                )
+                .await
+                .map_err(|e| e.to_string())?;
                 let mut turns = Vec::with_capacity(hits.len());
                 // Each chat's branch, read once.
                 let mut branches: HashMap<String, std::collections::HashSet<String>> =

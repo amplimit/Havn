@@ -501,9 +501,12 @@ impl Tool for ConversationSearchTool {
     fn description(&self) -> &'static str {
         "Search the earlier chats of the person you are talking to, \
          including turns no longer in the conversation you see, and their \
-         titles. Every word of `query` must appear in a turn or a title; words of three or more \
-         characters match anywhere inside text, so for Chinese or \
-         Japanese give a few words rather than a whole sentence. Returns up \
+         titles. A turn is found when it has any word of `query` (words such as \
+         \"the\" or \"where\" aside), those with more of them and rarer ones \
+         first, so give the names and distinctive words of what you look for; \
+         a title must have every word. Words of three or more characters match \
+         anywhere inside text, so for Chinese or Japanese give a few words \
+         rather than a whole sentence. Returns up \
          to 10 turns with their chat title, date and turn id. Pass `turn` \
          (an id from a result) instead to read the turns around it."
     }
@@ -557,13 +560,19 @@ impl Tool for ConversationSearchTool {
         if terms.is_empty() {
             return ToolResult::Error("give `query` (words to look for) or `turn`".into());
         }
-        let hits =
-            match conversations::search_chats(&ctx.agent_db, &scope, owner, query, SEARCH_LIMIT)
-                .await
-            {
-                Ok(hits) => hits,
-                Err(e) => return ToolResult::Error(format!("conversation_search failed: {e}")),
-            };
+        let hits = match conversations::search_chats(
+            &ctx.agent_db,
+            &scope,
+            owner,
+            query,
+            conversations::Terms::Any,
+            SEARCH_LIMIT,
+        )
+        .await
+        {
+            Ok(hits) => hits,
+            Err(e) => return ToolResult::Error(format!("conversation_search failed: {e}")),
+        };
         let titled =
             match conversations::chats_titled(&ctx.agent_db, &scope, owner, query, SEARCH_LIMIT)
                 .await

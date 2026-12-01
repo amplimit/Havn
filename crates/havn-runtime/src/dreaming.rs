@@ -455,7 +455,17 @@ pub async fn evidence(
         }
     }
     for term in terms(&entry.key) {
-        found.extend(conversations::search_chats(pool, "", true, &term, SEARCH_LIMIT).await?);
+        found.extend(
+            conversations::search_chats(
+                pool,
+                "",
+                true,
+                &term,
+                conversations::Terms::Any,
+                SEARCH_LIMIT,
+            )
+            .await?,
+        );
     }
     let mut seen = HashSet::new();
     let mut kept = Vec::new();

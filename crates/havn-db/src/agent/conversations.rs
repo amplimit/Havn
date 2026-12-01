@@ -804,10 +804,38 @@ pub async fn note_owner_scope(pool: &SqlitePool, scope: &str) -> Result<()> {
     Ok(())
 }
 
+/// Whether `word` is an English word that says nothing of what a turn is
+/// about: one a question is phrased with.
+fn little(word: &str) -> bool {
+    const LITTLE: &[&str] = &[
+        "a", "about", "all", "an", "and", "any", "are", "as", "at", "be", "been", "but", "by",
+        "can", "could", "did", "do", "does", "for", "from", "had", "has", "have", "how", "i", "in",
+        "is", "it", "its", "me", "my", "now", "of", "on", "or", "our", "should", "so", "that",
+        "the", "their", "there", "these", "this", "those", "to", "was", "we", "were", "what",
+        "when", "where", "which", "who", "why", "will", "with", "would", "you", "your",
+    ];
+    let word = word
+        .trim_matches(|c: char| !c.is_alphanumeric())
+        .to_lowercase();
+    word.is_empty() || LITTLE.contains(&word.as_str())
+}
+
+/// Which turns a search finds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Terms {
+    /// Those with every term of the query, as a search box does.
+    All,
+    /// Those with any, those that match best first (issue #338): an agent
+    /// asks in words a turn need not all have.
+    Any,
+}
+
 /// The user and assistant turns of `scope`'s chats (with `owner`, of
-/// every scope the owner writes from) that contain every
-/// whitespace-separated term of `query`, best matches first (newest
-/// first when no term is long enough to rank by), at most `limit`.
+/// every scope the owner writes from) that have the whitespace-separated
+/// terms of `query` as `terms` says, at most `limit`. With every term:
+/// best matches first, newest first when no term is long enough to rank
+/// by. With any: those with more of the short terms first, then by how
+/// well the longer ones match (rarer words count more), then newest.
 /// Turns of every branch count. Other scopes' chats, scheduled runs and
 /// heartbeats are not searched.
 pub async fn search_chats(
@@ -815,54 +843,119 @@ pub async fn search_chats(
     scope: &str,
     owner: bool,
     query: &str,
+    terms: Terms,
     limit: u32,
 ) -> Result<Vec<ChatTurn>> {
-    let (long, short): (Vec<&str>, Vec<&str>) = query
-        .split_whitespace()
+    let words: Vec<&str> = query.split_whitespace().collect();
+    // Asked in a sentence, its little words would rank a turn that has
+    // only them first; all of them little, they are what is asked.
+    let words: Vec<&str> = match terms {
+        Terms::Any if words.iter().any(|w| !little(w)) => {
+            words.into_iter().filter(|w| !little(w)).collect()
+        }
+        _ => words,
+    };
+    let (long, short): (Vec<&str>, Vec<&str>) = words
+        .into_iter()
         .partition(|t| t.chars().count() >= TRIGRAM_CHARS);
     if long.is_empty() && short.is_empty() {
         return Ok(Vec::new());
     }
-    let mut sql = String::from(
-        "SELECT c.id, c.channel_id AS chat, h.title, c.role, c.content, c.created_at ",
-    );
-    if long.is_empty() {
-        sql.push_str(
-            "FROM conversations c JOIN chats h ON h.id = c.channel_id WHERE (h.scope = ? OR (? AND h.scope IN (SELECT scope FROM owner_scopes)))",
-        );
-    } else {
-        sql.push_str(
-            "FROM conversations_fts f JOIN conversations c ON c.rowid = f.rowid \
-             JOIN chats h ON h.id = c.channel_id \
-             WHERE conversations_fts MATCH ? AND (h.scope = ? OR (? AND h.scope IN (SELECT scope FROM owner_scopes)))",
-        );
+    let phrases: Vec<String> = long
+        .iter()
+        .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
+        .collect();
+    let likes: Vec<String> = short
+        .iter()
+        .map(|term| {
+            let escaped = term
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_");
+            format!("%{escaped}%")
+        })
+        .collect();
+    const IN_SCOPE: &str = "(h.scope = ? OR (? AND h.scope IN (SELECT scope FROM owner_scopes))) \
+         AND c.role IN ('user', 'assistant') \
+         AND h.id NOT IN (SELECT chat_id FROM webhook_chats)";
+    const SELECT: &str =
+        "SELECT c.id, c.channel_id AS chat, h.title, c.role, c.content, c.created_at ";
+    let mut sql = String::from(SELECT);
+    match terms {
+        Terms::All => {
+            if long.is_empty() {
+                sql.push_str("FROM conversations c JOIN chats h ON h.id = c.channel_id WHERE ");
+            } else {
+                sql.push_str(
+                    "FROM conversations_fts f JOIN conversations c ON c.rowid = f.rowid \
+                     JOIN chats h ON h.id = c.channel_id WHERE conversations_fts MATCH ? AND ",
+                );
+            }
+            // What webhooks brought is no one's to search (issue #236).
+            sql.push_str(IN_SCOPE);
+            for _ in &short {
+                sql.push_str(" AND c.content LIKE ? ESCAPE '\\'");
+            }
+            sql.push_str(if long.is_empty() {
+                " ORDER BY c.created_at DESC, c.rowid DESC LIMIT ?"
+            } else {
+                " ORDER BY rank LIMIT ?"
+            });
+        }
+        Terms::Any => {
+            sql.push_str("FROM conversations c JOIN chats h ON h.id = c.channel_id ");
+            if !long.is_empty() {
+                sql.push_str(
+                    "LEFT JOIN (SELECT rowid, rank FROM conversations_fts \
+                     WHERE conversations_fts MATCH ?) m ON m.rowid = c.rowid ",
+                );
+            }
+            sql.push_str("WHERE ");
+            sql.push_str(IN_SCOPE);
+            let mut any: Vec<&str> = Vec::new();
+            if !long.is_empty() {
+                any.push("m.rowid IS NOT NULL");
+            }
+            any.extend(short.iter().map(|_| "c.content LIKE ? ESCAPE '\\'"));
+            sql.push_str(" AND (");
+            sql.push_str(&any.join(" OR "));
+            sql.push_str(") ORDER BY ");
+            if !short.is_empty() {
+                let hits: Vec<&str> = short
+                    .iter()
+                    .map(|_| "(c.content LIKE ? ESCAPE '\\')")
+                    .collect();
+                sql.push('(');
+                sql.push_str(&hits.join(" + "));
+                sql.push_str(") DESC, ");
+            }
+            if !long.is_empty() {
+                sql.push_str("COALESCE(m.rank, 0), ");
+            }
+            sql.push_str("c.created_at DESC, c.rowid DESC LIMIT ?");
+        }
     }
-    sql.push_str(" AND c.role IN ('user', 'assistant')");
-    // What webhooks brought is no one's to search (issue #236).
-    sql.push_str(" AND h.id NOT IN (SELECT chat_id FROM webhook_chats)");
-    for _ in &short {
-        sql.push_str(" AND c.content LIKE ? ESCAPE '\\'");
-    }
-    sql.push_str(if long.is_empty() {
-        " ORDER BY c.created_at DESC, c.rowid DESC LIMIT ?"
-    } else {
-        " ORDER BY rank LIMIT ?"
-    });
     let mut q = sqlx::query_as::<_, ChatTurnRow>(sqlx::AssertSqlSafe(sql));
-    if !long.is_empty() {
-        let phrases: Vec<String> = long
-            .iter()
-            .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
-            .collect();
-        q = q.bind(phrases.join(" AND "));
-    }
-    q = q.bind(scope).bind(owner);
-    for term in &short {
-        let escaped = term
-            .replace('\\', "\\\\")
-            .replace('%', "\\%")
-            .replace('_', "\\_");
-        q = q.bind(format!("%{escaped}%"));
+    match terms {
+        Terms::All => {
+            if !long.is_empty() {
+                q = q.bind(phrases.join(" AND "));
+            }
+            q = q.bind(scope).bind(owner);
+            for like in &likes {
+                q = q.bind(like.clone());
+            }
+        }
+        Terms::Any => {
+            if !long.is_empty() {
+                q = q.bind(phrases.join(" OR "));
+            }
+            q = q.bind(scope).bind(owner);
+            // Once to find, once to rank.
+            for like in likes.iter().chain(likes.iter()) {
+                q = q.bind(like.clone());
+            }
+        }
     }
     let rows = q.bind(limit).fetch_all(pool).await?;
     rows.into_iter().map(ChatTurn::try_from).collect()
@@ -1709,7 +1802,7 @@ mod tests {
         record_in_chat(&pool, &talk, Role::User, "zebracorn party")
             .await
             .expect("turn");
-        let found = search_chats(&pool, "web", true, "zebracorn", 10)
+        let found = search_chats(&pool, "web", true, "zebracorn", Terms::All, 10)
             .await
             .expect("search");
         assert_eq!(found.len(), 1, "{found:?}");
@@ -2513,15 +2606,15 @@ mod tests {
         .await;
         say(&pool, "me", &chat(2), Role::User, "the quick brown fox").await;
 
-        let two = search_chats(&pool, "me", false, "颜色", 10)
+        let two = search_chats(&pool, "me", false, "颜色", Terms::All, 10)
             .await
             .expect("search");
         assert_eq!(contents(&two), vec!["我最喜欢的颜色是青绿色"]);
-        let three = search_chats(&pool, "me", false, "青绿色", 10)
+        let three = search_chats(&pool, "me", false, "青绿色", Terms::All, 10)
             .await
             .expect("search");
         assert_eq!(contents(&three), vec!["我最喜欢的颜色是青绿色"]);
-        let words = search_chats(&pool, "me", false, "Teal colour", 10)
+        let words = search_chats(&pool, "me", false, "Teal colour", Terms::All, 10)
             .await
             .expect("search");
         assert_eq!(
@@ -2530,11 +2623,79 @@ mod tests {
         );
         assert_eq!(words[0].chat, chat(1));
         assert_eq!(words[0].title, "我最喜欢的颜色是青绿色");
-        let mixed = search_chats(&pool, "me", false, "fox 色", 10)
+        let mixed = search_chats(&pool, "me", false, "fox 色", Terms::All, 10)
             .await
             .expect("search");
         assert!(mixed.is_empty(), "every term must match: {mixed:?}");
-        let wild = search_chats(&pool, "me", false, "%", 10)
+        let wild = search_chats(&pool, "me", false, "%", Terms::All, 10)
+            .await
+            .expect("search");
+        assert!(wild.is_empty(), "LIKE wildcards are literal: {wild:?}");
+    }
+
+    #[tokio::test]
+    async fn an_agent_s_search_finds_turns_with_any_term_the_best_first() {
+        let pool = connect_in_memory().await.expect("connect");
+        say(
+            &pool,
+            "me",
+            &chat(1),
+            Role::User,
+            "Saltmarsh runs on a Raspberry Pi 5 in our office closet",
+        )
+        .await;
+        say(
+            &pool,
+            "me",
+            &chat(1),
+            Role::User,
+            "where is the printer? the one by the door",
+        )
+        .await;
+        say(
+            &pool,
+            "me",
+            &chat(2),
+            Role::User,
+            "我 12 月 9 号到 12 号要去鹿特丹出差",
+        )
+        .await;
+        say(&pool, "me", &chat(2), Role::User, "周五要发周报").await;
+
+        let query = "where is the Saltmarsh server physically located";
+        let all = search_chats(&pool, "me", false, query, Terms::All, 10)
+            .await
+            .expect("search");
+        assert!(all.is_empty(), "no turn has every word: {all:?}");
+        let any = search_chats(&pool, "me", false, query, Terms::Any, 10)
+            .await
+            .expect("search");
+        assert_eq!(
+            any.first().map(|t| t.content.as_str()),
+            Some("Saltmarsh runs on a Raspberry Pi 5 in our office closet"),
+            "the rare word first: {:?}",
+            contents(&any)
+        );
+        // Short (Chinese) words: the turn with more of them first.
+        let trip = search_chats(
+            &pool,
+            "me",
+            false,
+            "出差 鹿特丹 周报 哪几天",
+            Terms::Any,
+            10,
+        )
+        .await
+        .expect("search");
+        assert_eq!(
+            contents(&trip),
+            vec!["我 12 月 9 号到 12 号要去鹿特丹出差", "周五要发周报"]
+        );
+        let none = search_chats(&pool, "me", false, "zebracorn 斑马", Terms::Any, 10)
+            .await
+            .expect("search");
+        assert!(none.is_empty(), "{none:?}");
+        let wild = search_chats(&pool, "me", false, "% _", Terms::Any, 10)
             .await
             .expect("search");
         assert!(wild.is_empty(), "LIKE wildcards are literal: {wild:?}");
@@ -2625,7 +2786,7 @@ mod tests {
         record(&pool, "cron:job", Role::User, "salary report task")
             .await
             .expect("record");
-        let hits = search_chats(&pool, "bob", false, "salary", 10)
+        let hits = search_chats(&pool, "bob", false, "salary", Terms::All, 10)
             .await
             .expect("search");
         assert_eq!(contents(&hits), vec!["what is the salary band"]);
@@ -2642,7 +2803,7 @@ mod tests {
             "my salary on Telegram",
         )
         .await;
-        let found = search_chats(&pool, "bob", true, "salary", 10)
+        let found = search_chats(&pool, "bob", true, "salary", Terms::All, 10)
             .await
             .expect("search");
         let mut owners = contents(&found);
@@ -2651,7 +2812,7 @@ mod tests {
             owners,
             vec!["my salary on Telegram", "what is the salary band"]
         );
-        let theirs = search_chats(&pool, "bob", false, "salary", 10)
+        let theirs = search_chats(&pool, "bob", false, "salary", Terms::All, 10)
             .await
             .expect("search");
         assert_eq!(contents(&theirs), vec!["what is the salary band"]);
