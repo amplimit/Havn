@@ -288,10 +288,14 @@ def pages(gateway: str, agent: str) -> dict[str, dict[str, object]]:
     for head in json.loads(text)["pages"]:
         slug = str(head["slug"])
         code, text = call(gateway, "GET", f"/agents/{agent}/pages/{slug}")
-        if code == 200:
-            view: dict[str, object] = json.loads(text)
-            if view.get("page"):
-                found[slug] = view
+        # 404: forgotten since it was listed.
+        if code == 404:
+            continue
+        if code != 200:
+            raise RuntimeError(f"reading page {slug} failed: {code} {text[:120]}")
+        view: dict[str, object] = json.loads(text)
+        if view.get("page"):
+            found[slug] = view
     return found
 
 
@@ -307,8 +311,20 @@ def page_lines(gateway: str, agent: str) -> list[str]:
     return lines
 
 
+PAGE_FIELDS: tuple[str, ...] = ("title", "summary", "domain", "body")
+
+
+# What a page says, its fields as `pages` reads them.
+def page_text(view: dict[str, object]) -> dict[str, object]:
+    page = view["page"]
+    assert isinstance(page, dict)
+    return {k: page[k] for k in PAGE_FIELDS}
+
+
 # Put the pages back as `start` had them: one made since is forgotten, one
-# changed is written back over what it is now.
+# changed or forgotten is written back. Written back through the dashboard's
+# API, a page reads as the owner's from then on (no other way writes one):
+# `start` takes its new version, so it is not written back again.
 def pages_left_behind(gateway: str, agent: str, start: dict[str, dict[str, object]]) -> None:
     try:
         now = pages(gateway, agent)
@@ -319,15 +335,18 @@ def pages_left_behind(gateway: str, agent: str, start: dict[str, dict[str, objec
         if slug not in start:
             code, text = call(gateway, "DELETE", f"/agents/{agent}/pages/{slug}")
             print(f"    forgot page {slug}, written by the question" + ("" if code == 204 else f": {code} {text[:80]}"), flush=True)
-        elif view["version"] != start[slug]["version"]:
-            was = start[slug]["page"]
-            assert isinstance(was, dict)
-            body = {k: was[k] for k in ("title", "summary", "domain", "body")}
-            body["version"] = view["version"]
-            code, text = call(gateway, "PUT", f"/agents/{agent}/pages/{slug}", body)
-            print(f"    put page {slug} back, changed by the question" + ("" if code == 200 else f": {code} {text[:80]}"), flush=True)
-    for slug in start.keys() - now.keys():
-        print(f"    page {slug} was forgotten: later answers lack it", flush=True)
+    for slug, was in start.items():
+        view = now.get(slug)
+        if view is not None and page_text(view) == page_text(was):
+            continue
+        body: dict[str, object] = page_text(was)
+        body["version"] = view["version"] if view is not None else None
+        code, text = call(gateway, "PUT", f"/agents/{agent}/pages/{slug}", body)
+        how = "changed" if view is not None else "forgotten"
+        print(f"    put page {slug} back, {how} by the question" + ("" if code == 200 else f": {code} {text[:80]}"), flush=True)
+        if code == 200:
+            put: dict[str, object] = json.loads(text)
+            start[slug] = {**was, "page": put["page"], "version": put["version"]}
 
 
 # The agent's dreaming status, or None when it could not be read: the
@@ -518,6 +537,7 @@ def left_behind(gateway: str, agent: str, start: dict[str, object]) -> None:
 def recall(gateway: str, agent: str, rounds: int) -> None:
     # Whether each answer was in memory as the questions start: saved facts
     # are in every prompt, so those test saving; the rest, finding past chats.
+    # Topic pages are not counted in: only their index is in the prompt.
     assert UNTOLD_FAILS <= {q for q, _ in QUESTIONS}, "UNTOLD_FAILS names a question not asked"
     start = {str(e["key"]): e["id"] for e in memory_entries(gateway, agent)}
     start_pages = pages(gateway, agent)
