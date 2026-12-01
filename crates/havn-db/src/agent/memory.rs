@@ -15,8 +15,8 @@ use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 use uuid::Uuid;
 
-use crate::Result;
 use crate::agent::hybrid_common::{EmbeddedCandidate, FtsHit, bytes_to_f32};
+use crate::{DbError, Result};
 
 /// What flavour of fact a memory row holds. Spec §9.4 — see the docstring
 /// on each variant for default lifetime and use case.
@@ -614,11 +614,12 @@ pub async fn list_to_check(pool: &SqlitePool, limit: u32) -> Result<Vec<Entry>> 
 }
 
 /// Mark active entry `id` as inferred, not told (issue #336): the chats
-/// show less certainty than it states. False when `id` is not active or
-/// already inferred.
+/// show less certainty than it states. False when `id` is not active,
+/// already inferred, public, or set by the owner.
 pub async fn mark_inferred(pool: &SqlitePool, id: &str) -> Result<bool> {
     let res = sqlx::query(
-        "UPDATE memory SET source = ?1 WHERE id = ?2 AND archived_at IS NULL AND source != ?1",
+        "UPDATE memory SET source = ?1 WHERE id = ?2 AND archived_at IS NULL AND source != ?1 \
+         AND visibility = 'private' AND id NOT IN (SELECT memory_id FROM memory_owner_set)",
     )
     .bind(Source::AgentInferred.as_str())
     .bind(id)
@@ -645,6 +646,178 @@ pub async fn owner_set(pool: &SqlitePool, id: &str) -> Result<bool> {
             .fetch_optional(pool)
             .await?;
     Ok(found.is_some())
+}
+
+/// What a pass may rewrite of an entry, read in its transaction: active,
+/// private and not set by the owner, or `None`.
+#[derive(sqlx::FromRow)]
+struct Open {
+    id: String,
+    key: String,
+    kind: String,
+    source: String,
+    ttl_days: Option<i64>,
+    suggested_public: bool,
+}
+
+async fn open_entry(tx: &mut sqlx::SqliteConnection, id: &str) -> Result<Option<Open>> {
+    Ok(sqlx::query_as::<_, Open>(
+        "SELECT id, key, kind, source, ttl_days, suggested_public FROM memory \
+         WHERE id = ?1 AND archived_at IS NULL AND visibility = 'private' \
+         AND id NOT IN (SELECT memory_id FROM memory_owner_set)",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?)
+}
+
+/// Archive `old` and put `value` under its key, `supersedes_id` linking
+/// them: the new row's id. In the caller's transaction.
+async fn replace_open(
+    tx: &mut sqlx::SqliteConnection,
+    old: &Open,
+    value: &str,
+    kind: Kind,
+    source: Source,
+    ttl_days: Option<i64>,
+) -> Result<String> {
+    sqlx::query(
+        "UPDATE memory SET archived_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), \
+         key = key || '@archived:' || strftime('%Y-%m-%dT%H:%M:%fZ', 'now') || ':' || id \
+         WHERE id = ?1",
+    )
+    .bind(&old.id)
+    .execute(&mut *tx)
+    .await?;
+    let new = NewEntry {
+        key: &old.key,
+        value,
+        kind,
+        source,
+        ttl_days,
+        visibility: VisibilityRule::Keep,
+    };
+    insert_new(
+        &mut *tx,
+        &new,
+        ttl_days,
+        (Visibility::Private, old.suggested_public),
+        Some(&old.id),
+    )
+    .await?;
+    Ok(
+        sqlx::query_scalar("SELECT id FROM memory WHERE key = ?1 AND archived_at IS NULL")
+            .bind(&old.key)
+            .fetch_one(&mut *tx)
+            .await?,
+    )
+}
+
+/// Note `turns` as sources of entry `id`, those still there. In the
+/// caller's transaction.
+async fn note_sources(tx: &mut sqlx::SqliteConnection, id: &str, turns: &[String]) -> Result<()> {
+    for turn in turns {
+        sqlx::query(
+            "INSERT OR IGNORE INTO memory_sources (memory_id, turn_id) \
+             SELECT ?1, id FROM conversations WHERE id = ?2",
+        )
+        .bind(id)
+        .bind(turn)
+        .execute(&mut *tx)
+        .await?;
+    }
+    Ok(())
+}
+
+/// Correct entry `id` to `value`, said in `turns` (issue #336), in one
+/// transaction: its kind, source and lifetime kept, the old entry kept
+/// as history. The new entry's id, or `None` when `id` is no longer the
+/// active entry of its key, is public, or was set by the owner.
+pub async fn revise(
+    pool: &SqlitePool,
+    id: &str,
+    value: &str,
+    turns: &[String],
+) -> Result<Option<String>> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let Some(old) = open_entry(&mut tx, id).await? else {
+        return Ok(None);
+    };
+    let kind = Kind::parse(&old.kind).ok_or_else(|| DbError::InvalidValue {
+        column: "memory.kind",
+        message: old.kind.clone(),
+    })?;
+    let source = Source::parse(&old.source).unwrap_or(Source::AgentInferred);
+    let new = replace_open(&mut tx, &old, value, kind, source, old.ttl_days).await?;
+    note_sources(&mut tx, &new, turns).await?;
+    tx.commit().await?;
+    Ok(Some(new))
+}
+
+/// Merge entries `others` into entry `keep` (issue #336), in one
+/// transaction: `value` under `keep`'s key with the sources of all, told
+/// only if every one was, kept as long as the longest-lived; `others`
+/// forgotten. The new entry's id, or `None` when any is no longer active,
+/// is public, was set by the owner, or is of another kind.
+pub async fn merge(
+    pool: &SqlitePool,
+    keep: &str,
+    others: &[String],
+    value: &str,
+) -> Result<Option<String>> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let Some(kept) = open_entry(&mut tx, keep).await? else {
+        return Ok(None);
+    };
+    let mut group = Vec::with_capacity(others.len());
+    for id in others {
+        match open_entry(&mut tx, id).await? {
+            Some(other) if other.kind == kept.kind && other.id != kept.id => group.push(other),
+            _ => return Ok(None),
+        }
+    }
+    if group.is_empty() {
+        return Ok(None);
+    }
+    let kind = Kind::parse(&kept.kind).ok_or_else(|| DbError::InvalidValue {
+        column: "memory.kind",
+        message: kept.kind.clone(),
+    })?;
+    let all: Vec<&Open> = std::iter::once(&kept).chain(group.iter()).collect();
+    let told = all.iter().all(|e| e.source == Source::UserTold.as_str());
+    let ttl = if all.iter().any(|e| e.ttl_days.is_none()) {
+        None
+    } else {
+        all.iter().filter_map(|e| e.ttl_days).max()
+    };
+    let mut turns: Vec<String> = Vec::new();
+    for e in &all {
+        let rows: Vec<(String,)> =
+            sqlx::query_as("SELECT turn_id FROM memory_sources WHERE memory_id = ?1")
+                .bind(&e.id)
+                .fetch_all(&mut *tx)
+                .await?;
+        turns.extend(rows.into_iter().map(|(t,)| t));
+    }
+    let source = if told {
+        Source::UserTold
+    } else {
+        Source::AgentInferred
+    };
+    let new = replace_open(&mut tx, &kept, value, kind, source, ttl).await?;
+    note_sources(&mut tx, &new, &turns).await?;
+    for other in &group {
+        sqlx::query(
+            "UPDATE memory SET archived_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), \
+             key = key || '@forgotten:' || strftime('%Y-%m-%dT%H:%M:%fZ', 'now') || ':' || id \
+             WHERE id = ?1",
+        )
+        .bind(&other.id)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(Some(new))
 }
 
 /// Bump `recall_count` and `last_recalled_at` for every active row whose
@@ -1154,6 +1327,107 @@ mod tests {
             ttl_days: None,
             visibility: VisibilityRule::Keep,
         }
+    }
+
+    #[tokio::test]
+    async fn a_pass_revises_and_merges_only_what_is_still_open() {
+        use crate::agent::conversations::{self, Role};
+        let pool = connect_in_memory().await.expect("connect");
+        let chat = conversations::heartbeat_chat(&pool, "webchat:1", "notes")
+            .await
+            .expect("chat");
+        let turn = conversations::record_in_chat(&pool, &chat, Role::User, "moved to Fly.io")
+            .await
+            .expect("record")
+            .expect("turn");
+        let new = |key: &'static str, value: &'static str, source: Source| NewEntry {
+            key,
+            value,
+            kind: Kind::Project,
+            source,
+            ttl_days: Some(30),
+            visibility: VisibilityRule::Keep,
+        };
+        let hosting = remember(&pool, new("p.hosting", "Hetzner", Source::UserTold))
+            .await
+            .expect("remember");
+        let revised = revise(&pool, &hosting, "Fly.io", &[turn.clone(), "gone".into()])
+            .await
+            .expect("revise")
+            .expect("open");
+        let now = get(&pool, "p.hosting").await.expect("get").expect("entry");
+        assert_eq!(
+            (now.id.as_str(), now.value.as_str()),
+            (revised.as_str(), "Fly.io")
+        );
+        assert_eq!(now.source, Source::UserTold);
+        assert_eq!(now.ttl_days, Some(30));
+        assert_eq!(now.supersedes_id.as_deref(), Some(hosting.as_str()));
+        assert_eq!(
+            sources(&pool, &revised).await.expect("sources"),
+            std::slice::from_ref(&turn)
+        );
+        // The old entry is history: not revised again.
+        assert!(
+            revise(&pool, &hosting, "Render", &[])
+                .await
+                .expect("revise")
+                .is_none()
+        );
+        // Set by the owner, or public: left.
+        note_owner_set(&pool, &revised).await.expect("owner set");
+        assert!(
+            revise(&pool, &revised, "Render", &[])
+                .await
+                .expect("revise")
+                .is_none()
+        );
+        assert!(!mark_inferred(&pool, &revised).await.expect("mark"));
+
+        let region = remember(&pool, new("p.region", "Amsterdam", Source::AgentInferred))
+            .await
+            .expect("remember");
+        let city = remember(&pool, new("p.city", "in Amsterdam", Source::UserTold))
+            .await
+            .expect("remember");
+        let other = remember(
+            &pool,
+            NewEntry {
+                kind: Kind::Event,
+                ..new("e.trip", "Rotterdam", Source::UserTold)
+            },
+        )
+        .await
+        .expect("remember");
+        assert!(
+            merge(&pool, &region, std::slice::from_ref(&other), "x")
+                .await
+                .expect("merge")
+                .is_none(),
+            "kinds differ"
+        );
+        assert!(
+            merge(&pool, &region, std::slice::from_ref(&revised), "x")
+                .await
+                .expect("merge")
+                .is_none(),
+            "set by the owner"
+        );
+        let merged = merge(&pool, &region, std::slice::from_ref(&city), "Amsterdam")
+            .await
+            .expect("merge")
+            .expect("open");
+        let kept = get(&pool, "p.region").await.expect("get").expect("entry");
+        assert_eq!(kept.id, merged);
+        assert_eq!(kept.source, Source::AgentInferred, "told only if all were");
+        assert!(get(&pool, "p.city").await.expect("get").is_none());
+        // Undone as the chat's note would: the forgotten one comes back.
+        assert!(
+            undo(&pool, "p.city", None, Some(&city))
+                .await
+                .expect("undo")
+        );
+        assert!(get(&pool, "p.city").await.expect("get").is_some());
     }
 
     #[tokio::test]

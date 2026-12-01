@@ -932,8 +932,8 @@ async fn main() -> anyhow::Result<()> {
     }
 
     // 7a. Dreaming (issue #336): the facts saved checked against the
-    //     owner's chats while the agent is idle, on the agent's model as
-    //     `/agent_model` leaves it.
+    //     owner's chats when the owner starts a pass, on the agent's model
+    //     as `/agent_model` leaves it.
     let model = Arc::new(std::sync::RwLock::new(session_model));
     let dreamer = dreaming::Dreamer {
         pool: pool.clone(),
@@ -943,7 +943,6 @@ async fn main() -> anyhow::Result<()> {
         model: Arc::clone(&model),
         running: Arc::default(),
     };
-    let _dreaming_task = tokio::spawn(dreaming::run(dreamer.clone(), Arc::clone(&last_inbound)));
 
     // 7. Reader loop dispatches gateway → agent frames.
     let ctx = Ctx {
@@ -5136,7 +5135,8 @@ async fn answer_data_request(req: DataRequest, ctx: &Ctx) -> DataResponse {
             }
             DataQuery::Dreaming { start } => {
                 let started = start && dreaming::start(&ctx.dreamer);
-                let mut status = dreaming::status(&ctx.dreamer).await;
+                let running = started || dreaming::running(&ctx.dreamer);
+                let mut status = dreaming::status(&ctx.dreamer, running).await;
                 status["started"] = serde_json::Value::Bool(started);
                 Ok(status)
             }
