@@ -2887,6 +2887,23 @@ mod tests {
         assert!(read(Some(second.clone()), week, later).await.is_empty());
     }
 
+    #[tokio::test]
+    async fn the_agent_s_own_turns_do_not_hold_a_chat_back() {
+        let pool = connect_in_memory().await.expect("db");
+        let chat = owner_chat(&pool).await;
+        // A heartbeat's or a task's result, every half hour.
+        let result = said(&pool, &chat, Role::Assistant, "Disk at 91%.").await;
+        let week = Utc::now() - chrono::Duration::days(7);
+        let earlier = Utc::now() - chrono::Duration::minutes(SETTLE_MINUTES);
+        let read = conversations::owner_turns_after(&pool, None, week, earlier, 10)
+            .await
+            .expect("turns");
+        assert_eq!(
+            read.into_iter().map(|t| t.id).collect::<Vec<_>>(),
+            vec![result]
+        );
+    }
+
     #[test]
     fn an_add_prompt_shows_what_is_saved_and_turns_as_data() {
         let entry = Entry {

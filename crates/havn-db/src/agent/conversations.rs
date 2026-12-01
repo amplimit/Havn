@@ -797,8 +797,10 @@ pub async fn owner_wrote_at(pool: &SqlitePool) -> Result<Option<DateTime<Utc>>> 
 /// The turns of the owner's chats, theirs and the agent's, after turn
 /// `after` (or, when `None`, written after `since`), oldest first, at most
 /// `limit`: what a dreaming pass reads to learn from (issue #336). A chat
-/// written in since `settled` may go on: none of it is read, nor anything
-/// after its first turn not read yet, so it is read whole next time.
+/// the owner wrote in since `settled` may go on: none of it is read, nor
+/// anything after its first turn not read yet, so it is read whole next
+/// time. The agent's own turns (a heartbeat's, a task's result) do not
+/// hold a chat back.
 /// Groups' and webhooks' chats are not read.
 pub async fn owner_turns_after(
     pool: &SqlitePool,
@@ -818,7 +820,8 @@ pub async fn owner_turns_after(
              JOIN chats h ON h.id = c.channel_id \
              WHERE c.role IN ('user', 'assistant') AND {OWNER} AND {FROM} \
              AND EXISTS (SELECT 1 FROM conversations l \
-                 WHERE l.channel_id = c.channel_id AND l.created_at >= ?3)), '~') \
+                 WHERE l.channel_id = c.channel_id AND l.role = 'user' \
+                 AND l.created_at >= ?3)), '~') \
          ORDER BY c.id LIMIT ?4"
     );
     let stamp = |at: DateTime<Utc>| at.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
