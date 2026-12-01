@@ -53,6 +53,8 @@ const SOURCE_CONTEXT: u32 = 2;
 const SEARCH_LIMIT: u32 = 6;
 /// Terms of a fact's key searched for.
 const MAX_TERMS: usize = 2;
+/// Words of a fact's value searched for together, at most.
+const VALUE_WORDS: usize = 12;
 /// Characters of one turn that are read.
 const TURN_CHARS: usize = 1_200;
 /// Characters of chats read for one fact.
@@ -462,6 +464,32 @@ pub async fn evidence(
                 true,
                 &term,
                 conversations::Terms::All,
+                SEARCH_LIMIT,
+            )
+            .await?,
+        );
+    }
+    // And the turns that share most of what the value says: a fact may
+    // name other subjects than its key's ("unlike Kestrel, on Postgres
+    // 16"), whose turns say whether it still holds.
+    let (words, _) = conversations::query_terms(&entry.value, conversations::Terms::Any);
+    let mut value_query: Vec<String> = Vec::new();
+    for word in words {
+        if !value_query.iter().any(|w| w.eq_ignore_ascii_case(&word)) {
+            value_query.push(word);
+        }
+        if value_query.len() == VALUE_WORDS {
+            break;
+        }
+    }
+    if !value_query.is_empty() {
+        found.extend(
+            conversations::search_chats(
+                pool,
+                "",
+                true,
+                &value_query.join(" "),
+                conversations::Terms::Any,
                 SEARCH_LIMIT,
             )
             .await?,
@@ -1181,6 +1209,53 @@ mod tests {
         let few = evidence(&pool, &entry, 30).await.expect("evidence");
         assert!(few.iter().map(|t| t.content.chars().count()).sum::<usize>() <= 30);
         assert!(!few.is_empty(), "shorter turns still fit");
+    }
+
+    #[tokio::test]
+    async fn a_fact_is_read_with_the_turns_about_what_its_value_names() {
+        let pool = connect_in_memory().await.expect("db");
+        let chat = owner_chat(&pool).await;
+        let first = said(
+            &pool,
+            &chat,
+            Role::User,
+            "Saltmarsh, our billing tool, uses SQLite, unlike Kestrel on Postgres 16",
+        )
+        .await;
+        // Another chat of the owner's.
+        conversations::note_owner_scope(&pool, "telegram:1")
+            .await
+            .expect("owner");
+        let other = conversations::heartbeat_chat(&pool, "telegram:1", "infra")
+            .await
+            .expect("chat");
+        said(
+            &pool,
+            &other,
+            Role::User,
+            "We switched Kestrel's database to Neon",
+        )
+        .await;
+        said(&pool, &other, Role::User, "Unrelated: the weather is nice").await;
+        let entry = fact(
+            &pool,
+            "project.saltmarsh",
+            "Saltmarsh uses SQLite, unlike Kestrel, which is on Postgres 16",
+            Kind::Project,
+            Source::UserTold,
+            Some(&first),
+        )
+        .await;
+        let turns = evidence(&pool, &entry, PASS_CHARS).await.expect("evidence");
+        let texts: Vec<&str> = turns.iter().map(|t| t.content.as_str()).collect();
+        assert!(
+            texts.contains(&"We switched Kestrel's database to Neon"),
+            "the turn about the other subject the value names: {texts:?}"
+        );
+        assert!(
+            !texts.contains(&"Unrelated: the weather is nice"),
+            "{texts:?}"
+        );
     }
 
     #[tokio::test]
