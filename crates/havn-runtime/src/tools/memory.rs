@@ -501,10 +501,12 @@ impl Tool for ConversationSearchTool {
     fn description(&self) -> &'static str {
         "Search the earlier chats of the person you are talking to, \
          including turns no longer in the conversation you see, and their \
-         titles. A turn is found when it has any word of `query` (words such as \
-         \"the\" or \"where\" aside), those with more of them and rarer ones \
-         first, so give the names and distinctive words of what you look for; \
-         a title must have every word. Words of three or more characters match \
+         titles. A turn is found when it has any word of `query`, those with \
+         more of them and rarer ones first, so give the names and distinctive \
+         words of what you look for: words such as \"the\", \"where\" or \"在\" and \
+         Latin words under three letters (\"IP\") are left out when it has others, \
+         and a query of nothing else needs every word. A title must have every \
+         word. Words of three or more characters match \
          anywhere inside text, so for Chinese or Japanese give a few words \
          rather than a whole sentence. Returns up \
          to 10 turns with their chat title, date and turn id. Pass `turn` \

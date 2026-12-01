@@ -817,13 +817,24 @@ fn little(word: &str) -> bool {
         "哪里", "哪儿", "什么", "怎么", "怎样", "这", "那", "和", "与", "或", "有", "没", "不",
         "也", "都", "就", "要", "会", "能", "请", "一下",
     ];
-    // "it's", "where's", "I'm": the word they are made of.
+    LITTLE.contains(&word)
+}
+
+/// `word` without the ending a contraction or possessive adds:
+/// "Saltmarsh's" and "Saltmarsh’s" are "Saltmarsh", "can't" is "can".
+fn stem(word: &str) -> String {
     let word = word.replace('\u{2019}', "'");
-    let word = ["'s", "'m", "'re", "'ll", "'d", "'ve", "n't"]
+    let lower = word.to_lowercase();
+    match lower.as_str() {
+        "can't" => return "can".into(),
+        "won't" => return "will".into(),
+        _ => {}
+    }
+    ["'s", "'m", "'re", "'ll", "'d", "'ve", "n't"]
         .iter()
         .find_map(|end| word.strip_suffix(end))
-        .unwrap_or(&word);
-    LITTLE.contains(&word)
+        .unwrap_or(&word)
+        .to_string()
 }
 
 /// A word with no punctuation at either end: `Saltmarsh?` is `Saltmarsh`.
@@ -844,7 +855,7 @@ pub fn query_terms(query: &str, terms: Terms) -> (Vec<String>, Terms) {
     }
     let words: Vec<String> = given
         .iter()
-        .map(|w| bare(w).to_string())
+        .map(|w| stem(bare(w)))
         .filter(|w| !w.is_empty())
         .collect();
     let telling: Vec<String> = words
@@ -2776,10 +2787,17 @@ mod tests {
             .await
             .expect("search");
         assert!(none.is_empty(), "{none:?}");
-        let wild = search_chats(&pool, "me", false, "%% __", Terms::Any, 10)
+        let wild = search_chats(&pool, "me", false, "a%b 50%_off", Terms::Any, 10)
             .await
             .expect("search");
         assert!(wild.is_empty(), "LIKE wildcards are literal: {wild:?}");
+        let possessive = search_chats(&pool, "me", false, "Saltmarsh\u{2019}s IP?", Terms::Any, 10)
+            .await
+            .expect("search");
+        assert_eq!(
+            contents(&possessive),
+            vec!["Saltmarsh runs on a Raspberry Pi 5 in our office closet"]
+        );
     }
 
     #[test]
@@ -2799,6 +2817,11 @@ mod tests {
             query_terms("it’s IP 5 我在哪里", Terms::Any).1,
             Terms::Any,
             "我在哪里 is one word"
+        );
+        assert_eq!(
+            query_terms("can't I? won't it", Terms::Any).1,
+            Terms::All,
+            "can't and won't are little words"
         );
         assert_eq!(
             query_terms("where is it?", Terms::Any),
