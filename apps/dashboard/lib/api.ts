@@ -219,7 +219,7 @@ export type PageView = {
 /** What a dreaming pass did to one memory entry (issue #336). */
 export interface DreamingChange {
   key: string;
-  what: "corrected" | "marked_inferred" | "merged_into" | "merged_away";
+  what: "corrected" | "marked_inferred" | "merged_into" | "merged_away" | "added";
   /** The entry it replaced or forgot, and the one it wrote: what undoing it takes. */
   before: string | null;
   after: string | null;
