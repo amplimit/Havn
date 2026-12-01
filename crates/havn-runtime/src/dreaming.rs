@@ -1225,7 +1225,7 @@ async fn soul_is_persona(workspace: &Path) -> bool {
             .is_some_and(|text| text.trim().is_empty())
     };
     let soul = read_text(&workspace.join("SOUL.md")).await;
-    soul.is_some_and(|text| !text.trim().is_empty())
+    soul.as_deref().is_some_and(|text| !text.trim().is_empty())
         || (soul.is_some() && empty("SYSTEM.md").await && empty("IDENTITY.md").await)
 }
 
