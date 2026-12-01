@@ -236,6 +236,8 @@ export interface DreamingStatus {
   last_report: string | null;
   /** What the last pass changed. */
   last_changes?: DreamingChange[];
+  /** What it changed in topic pages (issue #337): undone from a page's earlier version. */
+  last_page_changes?: { slug: string; was: string; now: string; why: string }[];
   started?: boolean;
 }
 

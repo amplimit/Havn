@@ -309,8 +309,8 @@ function Memory({ id }: { id: string }) {
             {dreaming?.last_ran_at ? dreamingAgo(dreaming.last_ran_at) : dreaming ? "not yet" : "—"}
           </span>
           <span className="caption">
-            {dreaming?.last_ran_at && dreaming.last_changes
-              ? `${dreaming.last_changes.length} ${dreaming.last_changes.length === 1 ? "change" : "changes"}`
+            {dreaming?.last_ran_at
+              ? changeCount((dreaming.last_changes?.length ?? 0) + (dreaming.last_page_changes?.length ?? 0))
               : "\u00a0"}
           </span>
         </Tile>
@@ -602,6 +602,11 @@ function pageOfHash(hash: string): string | null {
     }
   }
   return null;
+}
+
+/** A pass's changes, in words. */
+function changeCount(n: number): string {
+  return n === 0 ? "nothing changed" : `${n} ${n === 1 ? "change" : "changes"}`;
 }
 
 /** How long ago `iso` was, for the dreaming tile. */
