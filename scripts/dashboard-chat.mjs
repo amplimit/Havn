@@ -84,6 +84,8 @@ async function screenshots(browser, pages) {
         for (const [name, path] of pages) {
           try {
             await page.goto(`${DASHBOARD}${path}`, { waitUntil: "networkidle" });
+            // A sheet the address opens slides in: shown once it is there.
+            if (path.includes("#")) await page.waitForTimeout(1000);
             await page.screenshot({ path: `${SCREENS}/${name}-${viewport.name}.png`, fullPage: true });
           } catch (e) {
             console.error(`screenshot ${name} (${viewport.name}): ${e}`);
@@ -164,6 +166,9 @@ try {
     ["teams", "/teams"],
     ["chat", `/agent?id=${agent}`],
     ["settings", `/agent/settings?id=${agent}`],
+    // A tile's sheet, as the address opens it.
+    ["settings-memory", `/agent/settings?id=${agent}#memory`],
+    ["settings-tools", `/agent/settings?id=${agent}#tools`],
   ]);
 } catch (e) {
   failure = e;
