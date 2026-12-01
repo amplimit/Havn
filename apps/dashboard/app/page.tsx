@@ -9,17 +9,7 @@ import { SkeletonList } from "@/components/SkeletonList";
 export default function HomePage() {
   const [agents, setAgents] = useState<AgentView[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
   const [checklistShown, setChecklistShown] = useState<boolean | null>(null);
-
-  async function reload() {
-    try {
-      setAgents(await api.agents.list());
-      setError(null);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
-  }
 
   useEffect(() => {
     let cancelled = false;
@@ -38,25 +28,6 @@ export default function HomePage() {
     };
   }, []);
 
-  async function deleteAgent(id: string) {
-    if (
-      !confirm(
-        "Delete this agent? Its workspace, conversations, memory, and skills are all removed. Unrecoverable.",
-      )
-    ) {
-      return;
-    }
-    setBusy(id);
-    try {
-      await api.agents.delete(id);
-      await reload();
-    } catch (e) {
-      setError(`could not delete the agent: ${e instanceof Error ? e.message : String(e)}`);
-    } finally {
-      setBusy(null);
-    }
-  }
-
   return (
     <div className="mx-auto max-w-5xl px-4 py-8 sm:px-8 sm:py-12">
       <header className="mb-8 flex flex-wrap items-end justify-between gap-4">
@@ -66,8 +37,8 @@ export default function HomePage() {
             className="mt-2 max-w-2xl"
             style={{ color: "var(--color-body)", fontSize: 18, lineHeight: 1.4 }}
           >
-            Click an agent to chat. The runtime starts on first use and stays
-            warm — you don&apos;t manage start/stop yourself.
+            Pick an agent to chat with it. Each keeps its own memory, files and
+            skills; its settings say what it may do.
           </p>
         </div>
         <Link href="/agents/new" className="btn-primary">
@@ -111,25 +82,14 @@ export default function HomePage() {
                   </Link>
                   <StatusPill status={a.status} connected={a.connected} failure={a.failure} />
                 </div>
-                <p
-                  className="mt-1 font-mono text-xs"
-                  style={{ color: "var(--color-body)" }}
-                >
-                  {a.id}
-                </p>
               </div>
               <div className="flex shrink-0 gap-2">
+                <Link href={`/agent/settings?id=${a.id}`} className="btn-ghost">
+                  settings
+                </Link>
                 <Link href={`/agent?id=${a.id}`} className="btn-primary">
                   chat
                 </Link>
-                <button
-                  type="button"
-                  className="btn-danger"
-                  disabled={busy === a.id}
-                  onClick={() => deleteAgent(a.id)}
-                >
-                  delete
-                </button>
               </div>
             </div>
           </li>

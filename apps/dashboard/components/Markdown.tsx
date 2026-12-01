@@ -18,7 +18,7 @@
  * preview) keeps style + features consistent.
  */
 
-import { memo } from "react";
+import { memo, useId } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
@@ -71,11 +71,15 @@ export const Markdown = memo(function Markdown({
   /** Pages linked to that there are none of. */
   missing?: string[];
 }) {
+  // Footnotes' ids are each message's own: every reply numbers its notes
+  // from 1, and a reference goes to the note of its own message.
+  const prefix = `md${useId().replace(/[^a-zA-Z0-9]/g, "")}-`;
   return (
     <div className="markdown">
       <ReactMarkdown
         remarkPlugins={onPage ? [remarkGfm, remarkMath, pageLinks] : [remarkGfm, remarkMath]}
         rehypePlugins={[rehypeKatex]}
+        remarkRehypeOptions={{ clobberPrefix: prefix }}
         components={{
           a: ({ href, children, ...props }) => {
             if (onPage && href?.startsWith(PAGE_LINK)) {
@@ -91,6 +95,29 @@ export const Markdown = memo(function Markdown({
                   aria-disabled={absent || undefined}
                   title={absent ? "no page of that name yet" : undefined}
                   style={absent ? { color: "var(--color-body)", textDecorationStyle: "dashed" } : undefined}
+                >
+                  {children}
+                </a>
+              );
+            }
+            // A link within the message (a footnote and the way back to
+            // its reference) scrolls to it here, leaving the address as
+            // it is: pages read their own state from it.
+            if (href?.startsWith(`#${prefix}`)) {
+              return (
+                <a
+                  href={href}
+                  {...props}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    const target = document.getElementById(decodeURIComponent(href.slice(1)));
+                    if (!target) return;
+                    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+                    target.scrollIntoView({ block: "center", behavior: reduce ? "auto" : "smooth" });
+                    target.classList.remove("md-target");
+                    void target.offsetWidth;
+                    target.classList.add("md-target");
+                  }}
                 >
                   {children}
                 </a>

@@ -1218,6 +1218,8 @@ function Chat({ id }: { id: string }) {
     );
   }
   if (!agent) return null;
+  // A web chat with no message yet, nor one being answered.
+  const fresh = bubbles.length === 0 && waiting === 0 && !scope;
 
   return (
     <div className="flex h-[calc(100dvh-(--spacing(15)))] md:h-dvh">
@@ -1372,17 +1374,19 @@ function Chat({ id }: { id: string }) {
           className="relative flex-1 overflow-y-auto px-4 py-6 sm:px-8"
           style={{ backgroundColor: "var(--color-surface)" }}
         >
-          <div className="mx-auto flex max-w-3xl flex-col gap-4">
-            {bubbles.length === 0 && (
-              <div
-                className="card px-5 py-12 text-center"
-                style={{ color: "var(--color-body)" }}
-              >
-                {wsState === "connecting"
-                  ? "starting agent…"
-                  : wsState === "error" || wsState === "closed"
-                    ? "reconnecting…"
-                    : "send a message to start the conversation"}
+          <div className={`mx-auto flex max-w-3xl flex-col gap-4 ${fresh ? "min-h-full" : ""}`}>
+            {fresh && (
+              <div className="greeting mt-auto pb-2 text-center">
+                <h2 className="display-h3" style={{ color: "var(--color-heading)" }}>
+                  {agent.name}
+                </h2>
+                <p className="mt-1" style={{ color: "var(--color-body)" }}>
+                  {wsState === "connecting"
+                    ? "starting…"
+                    : wsState === "error" || wsState === "closed"
+                      ? "reconnecting…"
+                      : "What would you like to work on?"}
+                </p>
               </div>
             )}
             {bubbles.map((b, idx) =>
@@ -1515,11 +1519,12 @@ function Chat({ id }: { id: string }) {
             )}
             {pending && <TypingBubble step={step} />}
           </div>
+        </div>
           {away && (
-            <div className="pointer-events-none sticky bottom-0 flex justify-center pt-2">
+            <div className="flex justify-center px-4 pt-2" style={{ backgroundColor: "var(--color-surface)" }}>
               <button
                 type="button"
-                className="tool-button enter pointer-events-auto text-sm"
+                className="tool-button enter text-sm"
                 style={{
                   backgroundColor: "var(--color-surface)",
                   border: "1px solid var(--color-border-default)",
@@ -1537,11 +1542,10 @@ function Chat({ id }: { id: string }) {
                 }}
               >
                 <ArrowDown size={14} className="shrink-0" aria-hidden="true" />
-                latest
+                jump to latest
               </button>
             </div>
           )}
-        </div>
 
         {/* Composer; a channel chat continues in its app, or moves here */}
         {scope ? (
@@ -1567,8 +1571,12 @@ function Chat({ id }: { id: string }) {
           chatModel={chatModel}
           chatThinking={chatThinking}
           onSettings={(s) => void setChatSettings(s)}
+          agentName={agent.name}
         />
         )}
+        {/* Below the composer: room that closes once the chat has a
+            message, so the composer moves from the middle to the foot. */}
+        <div aria-hidden="true" className="composer-room" style={{ flexGrow: fresh ? 1.3 : 0 }} />
       </div>
     </div>
   );
@@ -1683,6 +1691,7 @@ function ChatList({
           <MessageSquarePlus size={16} className="shrink-0" aria-hidden="true" />
           new chat
         </button>
+        {(chats.length > 0 || query !== "") && (
         <input
           type="search"
           className="input mt-2 w-full text-sm"
@@ -1700,6 +1709,7 @@ function ChatList({
             if (e.key === "Escape") setQuery("");
           }}
         />
+        )}
       </div>
       {searching ? (
         <SearchResults
@@ -2780,7 +2790,7 @@ function ChatModelMenus({
         disabled={disabled}
         onChange={(e) => onSettings({ model: e.target.value || null })}
       >
-        <option value="">{name(agentModel)} (agent&apos;s)</option>
+        <option value="">{name(agentModel)}</option>
         {models.models.map((m) => (
           <option key={m.id} value={m.id} title={m.id}>
             {short(m)}
@@ -2788,26 +2798,24 @@ function ChatModelMenus({
           </option>
         ))}
       </select>
-      <select
-        className="composer-select min-w-0"
-        style={{ maxWidth: 180 }}
-        aria-label="thinking of this chat"
-        title={spec ? "How much this chat's model thinks" : "This model is not set up to think"}
-        value={spec ? thinking : "off"}
-        disabled={disabled || !spec}
-        onChange={(e) => onSettings({ thinking: e.target.value })}
-      >
-        {spec ? (
-          choices.map((c) => (
+      {spec && (
+        <select
+          className="composer-select min-w-0"
+          style={{ maxWidth: 180 }}
+          aria-label="thinking of this chat"
+          title="How much this chat's model thinks"
+          value={thinking}
+          disabled={disabled}
+          onChange={(e) => onSettings({ thinking: e.target.value })}
+        >
+          {choices.map((c) => (
             <option key={c} value={c}>
               {thinkingName(c)}
               {c === fallback && !chatThinking ? " (default)" : ""}
             </option>
-          ))
-        ) : (
-          <option value="off">no thinking</option>
-        )}
-      </select>
+          ))}
+        </select>
+      )}
     </>
   );
 }
@@ -2817,22 +2825,26 @@ function ChatModelMenus({
 // still thinks, a highlight runs over it; a click folds the rest away.
 function LiveThinking({ text, active }: { text: string; active: boolean }) {
   const box = useRef<HTMLDivElement>(null);
+  const [started] = useState(() => Date.now());
+  const [took, setTook] = useState<number | null>(null);
+  useEffect(() => {
+    if (active) return;
+    const seconds = Math.max(1, Math.round((Date.now() - started) / 1000));
+    const timer = setTimeout(() => setTook((was) => was ?? seconds), 0);
+    return () => clearTimeout(timer);
+  }, [active, started]);
   useEffect(() => {
     const el = box.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [text]);
-  const lines = text.split("\n").filter((line) => line.trim() !== "");
-  const now = oneLine(lines[lines.length - 1] ?? "");
   return (
     <div className="enter w-full text-[13px]" style={{ color: "var(--color-body)" }} aria-live="off">
       <Fold
-        opened
         head={
           <>
             <Brain size={14} className="shrink-0" aria-hidden="true" style={{ color: "var(--color-stripe-purple-mid)" }} />
-            <span className={`min-w-0 truncate ${active ? "shimmer" : ""}`}>
-              <span className="font-medium">Thinking</span>
-              {now && <> · {now}</>}
+            <span className={`min-w-0 truncate font-medium ${active ? "shimmer" : ""}`}>
+              {active || took === null ? "Thinking…" : `Thought for ${took} s`}
             </span>
           </>
         }
@@ -2840,7 +2852,12 @@ function LiveThinking({ text, active }: { text: string; active: boolean }) {
         <div
           ref={box}
           className="mb-1 ml-5 mt-1 overflow-y-auto border-l-2 pl-3"
-          style={{ maxHeight: 160, whiteSpace: "pre-wrap", borderColor: "var(--color-border-default)" }}
+          style={{
+            maxHeight: 240,
+            whiteSpace: "pre-wrap",
+            borderColor: "var(--color-border-default)",
+            color: "var(--color-label)",
+          }}
         >
           {text}
         </div>
@@ -3016,24 +3033,38 @@ function TraceList({ items, leftOut }: { items: TraceItem[]; leftOut: number }) 
 
 /** The model's reasoning: its first words, and opened, all of it. */
 function ThinkingStep({ text }: { text: string }) {
+  const [all, setAll] = useState(false);
+  const long = text.length > THINKING_SHOWN_CHARS;
   return (
     <Fold
       head={
         <>
           <Brain size={14} className="shrink-0" aria-hidden="true" style={{ color: "var(--color-stripe-purple-mid)" }} />
           <span className="shrink-0 font-medium" style={{ color: "var(--color-deep-navy)" }}>
-            Thinking
+            Thought
           </span>
-          <span className="min-w-0 truncate">{oneLine(text)}</span>
         </>
       }
     >
-      <div className="mb-2 ml-5 mt-1 overflow-y-auto" style={{ maxHeight: 320, whiteSpace: "pre-wrap" }}>
-        {text}
+      <div
+        className="mb-2 ml-5 mt-1 border-l-2 pl-3"
+        style={{ whiteSpace: "pre-wrap", borderColor: "var(--color-border-default)", color: "var(--color-label)" }}
+      >
+        {long && !all ? `${text.slice(0, THINKING_SHOWN_CHARS).trimEnd()}…` : text}
+        {long && (
+          <div className="mt-1">
+            <button type="button" className="btn-quiet text-xs" onClick={() => setAll(!all)}>
+              {all ? "show less" : "show all"}
+            </button>
+          </div>
+        )}
       </div>
     </Fold>
   );
 }
+
+/** Characters of kept thinking shown before "show all". */
+const THINKING_SHOWN_CHARS = 1200;
 
 /** A tool call: its name and what it was given, and opened, its input and result. */
 function ToolStep({ step }: { step: Extract<TraceItem, { kind: "step" }> }) {
@@ -3411,8 +3442,10 @@ function Composer({
   chatModel,
   chatThinking,
   onSettings,
+  agentName,
 }: {
   agentId: string;
+  agentName: string;
   wsState: "idle" | "connecting" | "open" | "closed" | "error";
   waiting: number;
   onStop: () => void;
@@ -3512,8 +3545,8 @@ function Composer({
               bare
               placeholder={
                 ready
-                  ? "Message the agent: Enter sends, Shift+Enter starts a new line, files can be pasted or dropped"
-                  : "Waiting for agent connection…"
+                  ? `Message ${agentName}`
+                  : "Waiting for the agent…"
               }
               value={draft}
               onChange={setDraft}
