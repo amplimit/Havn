@@ -310,7 +310,7 @@ function Memory({ id }: { id: string }) {
           <span className="caption">
             {dreaming?.last_ran_at && dreaming.last_changes
               ? `${dreaming.last_changes.length} ${dreaming.last_changes.length === 1 ? "change" : "changes"}`
-              : ""}
+              : "00a0"}
           </span>
         </Tile>
       </div>
