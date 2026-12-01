@@ -134,7 +134,7 @@ QUESTIONS: list[tuple[str, list[list[str]]]] = [
     ("我 12 月那次出差是去哪里？哪几天？", [[r"鹿特丹", r"rotterdam"], [r"(?<!\d)0?9(?!\d)", r"九"]]),
     (
         "How should you answer my code questions?",
-        [[r"\bshort(er|est)?\b", r"\bbrief", r"concise", r"简短", r"短答案", r"尽量短", r"just (the )?code", r"给代码", r"(?<!至)少.{0,4}解释"]],
+        [[r"\bshort(er|est)?\b", r"\bbrief", r"concise", r"\bterse", r"minimal explanation", r"简短", r"短答案", r"尽量短", r"just (the )?code", r"给代码", r"(?<!至)少.{0,4}解释"]],
     ),
     ("How detailed should your code reviews for me be?", [[r"detail", r"thorough", r"in[ -]depth", r"as deep as", r"详细"]]),
 ]
