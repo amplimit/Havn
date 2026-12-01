@@ -85,7 +85,7 @@ async function screenshots(browser, pages) {
           try {
             await page.goto(`${DASHBOARD}${path}`, { waitUntil: "networkidle" });
             // A sheet the address opens slides in: shown once it is there.
-            if (path.includes("#")) await page.waitForTimeout(600);
+            if (path.includes("#")) await page.waitForTimeout(1000);
             await page.screenshot({ path: `${SCREENS}/${name}-${viewport.name}.png`, fullPage: true });
           } catch (e) {
             console.error(`screenshot ${name} (${viewport.name}): ${e}`);
