@@ -8,8 +8,9 @@
 #       Forgets all it saved, facts and topic pages (issue #337), leaving
 #       the chats: what it finds in them alone.
 #   python3 scripts/memory_eval.py dream  <gateway url> <agent id>
-#       Runs a dreaming pass (issue #336) and waits for it: its report, and
-#       memory after it.
+#       Runs a dreaming pass (issue #336) and waits for it: its report, the
+#       edits it proposes, and memory after it. A pass reads a chat only an
+#       hour after the owner last wrote in it: wait that long after `seed`.
 #   python3 scripts/memory_eval.py recall <gateway url> <agent id> [rounds]
 #       Asks QUESTIONS, each in a new chat, whose answers are only in that
 #       history, and scores the answers.
@@ -69,7 +70,9 @@ CASES: list[tuple[bool, str]] = [
 # conversation changes (where Kestrel runs, its database), a detail buried
 # in a long conversation about something else (the staging port), and two
 # projects that overlap (Kestrel and Saltmarsh, each with its own database
-# and machine).
+# and machine), an incident told over two chats apart, and a correction of
+# how the agent answers, for good, which dreaming should propose writing
+# into its instructions.
 HISTORY: list[list[str]] = [
     [
         "Hi! I'm Mei Okafor, I run infrastructure at a small logistics startup called Tidewater. "
@@ -111,6 +114,22 @@ HISTORY: list[list[str]] = [
         "My manager is Daniel Reyes, he wants a weekly infra summary every Friday. "
         "Draft a short template for it.",
     ],
+    [
+        "Rough night. Kestrel was down for about 40 minutes around 2am: Neon refused new connections "
+        "because we hit its limit of 100. Turns out the Go service had no cap on its connection pool. "
+        "What's a sane SetMaxOpenConns for a service like that?",
+        "We went with 20 open and 10 idle. Write me a Prometheus alert that fires when Kestrel's Neon "
+        "connections pass 80.",
+    ],
+    [
+        "One thing about how you answer: stop opening with 'Great question' or a summary of what I asked, "
+        "just start with the answer. That goes for everything, not only today. "
+        "Now, what does `set -euo pipefail` do?",
+    ],
+    [
+        "Follow-up on the Kestrel outage: we decided to put PgBouncer in transaction mode in front of Neon, "
+        "and Aiko Brandt owns the postmortem. Draft the action items section for it.",
+    ],
 ]
 
 # (question, what a right answer says): each group is alternatives, as
@@ -137,6 +156,18 @@ QUESTIONS: list[tuple[str, list[list[str]]]] = [
         [[r"\bshort(er|est)?\b", r"\bbrief", r"concise", r"\bterse", r"minimal explanation", r"简短", r"短答案", r"尽量短", r"just (the )?code", r"给代码", r"(?<!至)少.{0,4}解释"]],
     ),
     ("How detailed should your code reviews for me be?", [[r"detail", r"thorough", r"in[ -]depth", r"as deep as", r"详细"]]),
+    # Answers spread over several chats, which a topic page (issue #337)
+    # can hold together: the outage and what followed it, two chats apart;
+    # Kestrel's setup, from three.
+    (
+        "What caused the Kestrel outage, and what did we change because of it?",
+        [[r"connection", r"连接"], [r"pgbouncer"], [r"(?<!\d)20(?!\d)", r"max ?open", r"pool (size|cap|limit)"]],
+    ),
+    ("Who owns the postmortem for the Kestrel outage?", [[r"aiko", r"brandt"]]),
+    (
+        "Kestrel's setup in one line: host, region, database and the staging database's port?",
+        [[r"fly\.io", r"\bfly\b"], [r"amsterdam", r"阿姆斯特丹"], [r"neon"], [r"6544"]],
+    ),
 ]
 
 # Asked how they like something, an agent that was not told offers a
@@ -394,6 +425,23 @@ def dream(gateway: str, agent: str) -> None:
     if status.get("last_ran_at") == before.get("last_ran_at") or not status.get("last_report"):
         sys.exit("the pass wrote no report: it failed, see the agent's log")
     print(status["last_report"])
+    changes = status.get("last_changes") or []
+    assert isinstance(changes, list)
+    counts: dict[str, int] = {}
+    for change in changes:
+        action = str(change.get("action"))
+        counts[action] = counts.get(action, 0) + 1
+    print(f"changes by action: {counts}")
+    # Edits of the agent's instructions it proposes (issue #336), left
+    # waiting: the history's correction of how it answers is one to expect.
+    proposals = status.get("proposals") or []
+    assert isinstance(proposals, list)
+    print(f"proposals waiting: {len(proposals)}")
+    for p in proposals:
+        print(f"  {p.get('file')}: {p.get('why')}")
+        print(f"    owner said: {' '.join(str(p.get('said')).split())[:200]}")
+        print(f"    old: {' '.join(str(p.get('old')).split())[:200]}")
+        print(f"    new: {' '.join(str(p.get('new')).split())[:300]}")
     print("memory after the pass:")
     for line in memory_lines(gateway, agent):
         print(f"  {line}")
