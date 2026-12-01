@@ -375,6 +375,61 @@ pub async fn forget(
     }
 }
 
+#[derive(Debug, Serialize)]
+pub struct DreamingDefaultsView {
+    pub every_hours: u32,
+    pub idle_minutes: u32,
+    /// The dashboard may change them: not with `trust_header`, where
+    /// config.toml is the operator's.
+    pub editable: bool,
+}
+
+/// `GET /settings/dreaming`: dreaming passes' defaults for agents that
+/// set none (issue #336).
+pub async fn dreaming_defaults_get(
+    State(state): State<AppState>,
+    _user: AuthedUser,
+) -> Json<DreamingDefaultsView> {
+    let defaults = **state.dreaming.load();
+    Json(DreamingDefaultsView {
+        every_hours: defaults.every_hours,
+        idle_minutes: defaults.idle_minutes,
+        editable: state.trusted_proxies.is_none(),
+    })
+}
+
+/// `PUT /settings/dreaming`: change the defaults, written to
+/// config.toml's `[dreaming]`.
+pub async fn dreaming_defaults_put(
+    State(state): State<AppState>,
+    user: AuthedUser,
+    Json(req): Json<crate::dreaming::Defaults>,
+) -> Result<Json<DreamingDefaultsView>, ApiError> {
+    if state.trusted_proxies.is_some() {
+        return Err(ApiError::Forbidden(
+            "with trust_header enabled, the dreaming defaults are set in config.toml".into(),
+        ));
+    }
+    req.check().map_err(ApiError::BadRequest)?;
+    {
+        let _writing = state.models_write.lock().await;
+        let path = state.config_path.clone();
+        tokio::task::spawn_blocking(move || crate::config::write_dreaming(&path, req))
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?
+            .map_err(|e| ApiError::Internal(format!("{e:#}")))?;
+        state.dreaming.store(std::sync::Arc::new(req));
+    }
+    audit::record_user_action(
+        &state.db,
+        user.id,
+        "dreaming.defaults.changed",
+        serde_json::json!({ "every_hours": req.every_hours, "idle_minutes": req.idle_minutes }),
+    )
+    .await;
+    Ok(dreaming_defaults_get(State(state), user).await)
+}
+
 /// `GET /agents/:id/dreaming`: whether a dreaming pass runs (issue
 /// #336), when the last one ran, and its report.
 pub async fn dreaming(

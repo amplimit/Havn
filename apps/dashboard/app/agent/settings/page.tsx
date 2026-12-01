@@ -23,7 +23,10 @@ import {
   type AgentWebPatch,
   type AgentWebView,
   type BootstrapView,
+  type DreamingDefaultsView,
   type DreamingStatus,
+  DREAMING_EVERY,
+  dreamingEvery,
   type EmbeddingStatus,
   type McpAuth,
   type McpServerConfig,
@@ -1456,23 +1459,19 @@ function TitlesEditor({ agentId }: { agentId: string }) {
   );
 }
 
-/** How often a dreaming pass may run, in hours: `0` never (issue #336). */
-const DREAMING_EVERY: { hours: number; label: string }[] = [
-  { hours: 0, label: "never" },
-  { hours: 6, label: "every 6 hours" },
-  { hours: 24, label: "every day" },
-  { hours: 72, label: "every 3 days" },
-  { hours: 168, label: "every week" },
-];
-
 /**
  * Dreaming (issue #336): how often the agent checks what it saved about you
  * against your own chats, correcting what you said differently since and
- * merging what is saved twice; start one now, and read the last report.
+ * merging what is saved twice; each setting the gateway's unless set here.
+ * Start one now, and read the last report.
  */
 function DreamingEditor({ agentId }: { agentId: string }) {
-  const [every, setEvery] = useState(24);
-  const [idle, setIdle] = useState("60");
+  // null: the gateway's.
+  const [every, setEvery] = useState<number | null>(null);
+  const [savedEvery, setSavedEvery] = useState<number | null>(null);
+  const [idle, setIdle] = useState("");
+  const [defaults, setDefaults] = useState<DreamingDefaultsView | null>(null);
+  const [loaded, setLoaded] = useState(false);
   const [status, setStatus] = useState<DreamingStatus | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -1502,12 +1501,21 @@ function DreamingEditor({ agentId }: { agentId: string }) {
       (a) => {
         if (cancelled) return;
         const d = ((a.config as Record<string, unknown>).dreaming ?? {}) as Record<string, unknown>;
-        setEvery(typeof d.every_hours === "number" ? d.every_hours : 24);
-        setIdle(typeof d.idle_minutes === "number" ? String(d.idle_minutes) : "60");
+        const hours = typeof d.every_hours === "number" ? d.every_hours : null;
+        setEvery(hours);
+        setSavedEvery(hours);
+        setIdle(typeof d.idle_minutes === "number" ? String(d.idle_minutes) : "");
+        setLoaded(true);
       },
       (e: unknown) => {
         if (!cancelled) setError(e instanceof Error ? e.message : String(e));
       },
+    );
+    api.workspace.dreamingDefaults().then(
+      (v) => {
+        if (!cancelled) setDefaults(v);
+      },
+      () => {},
     );
     readStatus().then(([s, why]) => {
       if (cancelled) return;
@@ -1519,14 +1527,15 @@ function DreamingEditor({ agentId }: { agentId: string }) {
     };
   }, [agentId, readStatus]);
 
-  // While a pass runs, look again every few seconds.
+  // While a pass runs, look again every few seconds; a look that fails
+  // stops looking, and run now can be pressed again.
   useEffect(() => {
     if (!status?.running) return;
     let cancelled = false;
     const timer = setTimeout(() => {
       readStatus().then(([s, why]) => {
         if (cancelled) return;
-        if (s) setStatus(s);
+        setStatus((was) => s ?? (was ? { ...was, running: false } : was));
         setStatusError(why);
       });
     }, 5000);
@@ -1537,17 +1546,23 @@ function DreamingEditor({ agentId }: { agentId: string }) {
   }, [status, readStatus]);
 
   async function save() {
-    const minutes = Number(idle);
-    if (!Number.isInteger(minutes) || minutes < 0) {
-      setError("The wait is a whole number of minutes.");
-      return;
+    const setting: Record<string, number> = {};
+    if (every !== null) setting.every_hours = every;
+    if (idle.trim()) {
+      const minutes = Number(idle);
+      if (!Number.isInteger(minutes) || minutes < 0) {
+        setError("The wait is a whole number of minutes, or empty for the gateway's.");
+        return;
+      }
+      setting.idle_minutes = minutes;
     }
     setBusy(true);
     setError(null);
     try {
       await api.agents.patch(agentId, {
-        config: { dreaming: { every_hours: every, idle_minutes: minutes } },
+        config: { dreaming: Object.keys(setting).length > 0 ? setting : null },
       });
+      setSavedEvery(every);
       flashSaved();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -1567,9 +1582,14 @@ function DreamingEditor({ agentId }: { agentId: string }) {
     }
   }
 
-  const choices = DREAMING_EVERY.some((c) => c.hours === every)
-    ? DREAMING_EVERY
-    : [...DREAMING_EVERY, { hours: every, label: `every ${every} hours` }];
+  // The listed choices, and the one saved if it is not listed.
+  const choices = [...DREAMING_EVERY];
+  for (const hours of [every, savedEvery]) {
+    if (hours !== null && !choices.some((c) => c.hours === hours)) {
+      choices.push({ hours, label: dreamingEvery(hours) });
+    }
+  }
+  const off = (every ?? defaults?.every_hours) === 0;
   return (
     <section className="mt-10 card px-4 py-4" aria-labelledby="dreaming-title">
       <h3 id="dreaming-title" className="display-h3 mb-2">
@@ -1580,7 +1600,8 @@ function DreamingEditor({ agentId }: { agentId: string }) {
         you have since said differently, marks what you only guessed, and merges what it saved
         twice. What you saved or edited on the memory page is never changed; a contradiction of it
         is listed in the report for you. It runs on the agent&apos;s model, when you wrote since the
-        last pass and the agent has had no message for a while.
+        last pass and the agent has had no message for a while. Left to the gateway, a setting
+        follows the gateway settings page.
       </p>
       {error && (
         <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-ruby)" }}>
@@ -1591,11 +1612,15 @@ function DreamingEditor({ agentId }: { agentId: string }) {
         <label className="grid gap-1 text-sm">
           how often
           <select
-            value={every}
-            onChange={(e) => setEvery(Number(e.target.value))}
+            value={every === null ? "gateway" : String(every)}
+            onChange={(e) => setEvery(e.target.value === "gateway" ? null : Number(e.target.value))}
             className="input"
-            style={{ maxWidth: 200 }}
+            style={{ maxWidth: 240 }}
+            disabled={!loaded}
           >
+            <option value="gateway">
+              the gateway&apos;s{defaults ? ` (${dreamingEvery(defaults.every_hours)})` : ""}
+            </option>
             {choices.map((c) => (
               <option key={c.hours} value={c.hours}>
                 {c.label}
@@ -1608,19 +1633,26 @@ function DreamingEditor({ agentId }: { agentId: string }) {
           <input
             type="number"
             min={0}
+            max={10080}
             value={idle}
             onChange={(e) => setIdle(e.target.value)}
+            placeholder={defaults ? String(defaults.idle_minutes) : "the gateway's"}
             className="input"
             style={{ maxWidth: 160 }}
-            disabled={every === 0}
+            disabled={!loaded || off}
           />
         </label>
-        <button type="button" className="btn-primary" disabled={busy} onClick={() => void save()}>
+        <button
+          type="button"
+          className="btn-primary"
+          disabled={busy || !loaded}
+          onClick={() => void save()}
+        >
           {busy ? "saving…" : "save"}
         </button>
         <button
           type="button"
-          className="btn-secondary"
+          className="btn-ghost"
           disabled={!status || status.running}
           onClick={() => void runNow()}
         >

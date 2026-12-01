@@ -1,47 +1,97 @@
 //! The dreaming schedule (issue #336). Every [`TICK`], each running agent
-//! whose `config.dreaming` does not turn it off is asked to start a
-//! dreaming pass if one is due. The agent decides, as it knows when it last
-//! ran one, when it last had a message, and whether the owner wrote since.
+//! whose passes are not off is asked to start a dreaming pass if one is
+//! due. The agent decides, as it knows when it last ran one, when it last
+//! had a message, and whether the owner wrote since.
 //!
-//! `config.dreaming.every_hours`: how often at most, `0` for never;
-//! [`DEFAULT_EVERY_HOURS`] when absent. `config.dreaming.idle_minutes`: how
-//! long without a message first; [`DEFAULT_IDLE_MINUTES`] when absent.
+//! How often at most (`every_hours`, `0` for never) and after how long
+//! without a message (`idle_minutes`): the agent's `config.dreaming`, each
+//! one it sets, else the gateway's `[dreaming]`, which the dashboard's
+//! settings page changes ([`Defaults`]).
 
 use std::time::Duration;
 
 use havn_db::repo::agents;
 use havn_proto::{DataQuery, DreamingDue};
-use tracing::{debug, info};
+use serde::{Deserialize, Serialize};
+use tracing::{info, warn};
 
 use crate::AppState;
 
 /// How often running agents are asked.
 pub const TICK: Duration = Duration::from_secs(15 * 60);
-pub const DEFAULT_EVERY_HOURS: u32 = 24;
-pub const DEFAULT_IDLE_MINUTES: u32 = 60;
-/// The longest an owner may set either to: 30 days, and a week.
+/// Passes the schedule starts in one tick, at most.
+pub const MAX_STARTS_PER_TICK: usize = 4;
+/// How long one agent is waited for: a stuck one does not hold up the rest.
+const ASK_TIMEOUT: Duration = Duration::from_secs(15);
+/// The longest either may be set to: 30 days, and a week.
 pub const MAX_EVERY_HOURS: u32 = 30 * 24;
 pub const MAX_IDLE_MINUTES: u32 = 7 * 24 * 60;
 
-/// When an agent with `config` is due a pass, or `None` when its passes
-/// are turned off.
+/// `[dreaming]`: passes' defaults for agents that set none.
+///
+/// ```toml
+/// [dreaming]
+/// every_hours = 24   # 0: no passes unless an agent sets its own
+/// idle_minutes = 60
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Defaults {
+    pub every_hours: u32,
+    pub idle_minutes: u32,
+}
+
+impl Default for Defaults {
+    fn default() -> Self {
+        Self {
+            every_hours: 24,
+            idle_minutes: 60,
+        }
+    }
+}
+
+impl Defaults {
+    /// Within the longest allowed.
+    #[must_use]
+    pub fn clamped(self) -> Self {
+        Self {
+            every_hours: self.every_hours.min(MAX_EVERY_HOURS),
+            idle_minutes: self.idle_minutes.min(MAX_IDLE_MINUTES),
+        }
+    }
+
+    pub fn check(self) -> Result<(), String> {
+        if self.every_hours > MAX_EVERY_HOURS {
+            return Err(format!("every_hours is at most {MAX_EVERY_HOURS}"));
+        }
+        if self.idle_minutes > MAX_IDLE_MINUTES {
+            return Err(format!("idle_minutes is at most {MAX_IDLE_MINUTES}"));
+        }
+        Ok(())
+    }
+}
+
+/// When an agent with `config` is due a pass, each setting its own or
+/// `defaults`', or `None` when its passes are off.
 #[must_use]
-pub fn due_of(config: &serde_json::Value) -> Option<DreamingDue> {
+pub fn due_of(config: &serde_json::Value, defaults: Defaults) -> Option<DreamingDue> {
     let dreaming = config.get("dreaming");
     let number = |name: &str, default: u32, max: u32| {
         dreaming
             .and_then(|d| d.get(name))
             .and_then(serde_json::Value::as_u64)
-            .map_or(default, |n| u32::try_from(n).unwrap_or(max).min(max))
+            .map_or(default, |n| u32::try_from(n).unwrap_or(max))
+            .min(max)
     };
-    let every_hours = number("every_hours", DEFAULT_EVERY_HOURS, MAX_EVERY_HOURS);
+    let every_hours = number("every_hours", defaults.every_hours, MAX_EVERY_HOURS);
     (every_hours > 0).then(|| DreamingDue {
         every_hours,
-        idle_minutes: number("idle_minutes", DEFAULT_IDLE_MINUTES, MAX_IDLE_MINUTES),
+        idle_minutes: number("idle_minutes", defaults.idle_minutes, MAX_IDLE_MINUTES),
     })
 }
 
-/// Rejects a `config.dreaming` the schedule would not read as meant.
+/// Rejects an agent's `config.dreaming` the schedule would not read as
+/// meant. A setting left out is the gateway's.
 pub fn check(raw: Option<&serde_json::Value>) -> Result<(), String> {
     let Some(raw) = raw else {
         return Ok(());
@@ -78,6 +128,8 @@ pub async fn run(state: AppState) {
 }
 
 async fn tick_once(state: &AppState) {
+    let defaults = **state.dreaming.load();
+    let mut started = 0;
     let connected: Vec<_> = state
         .registry
         .list()
@@ -87,29 +139,47 @@ async fn tick_once(state: &AppState) {
         .map(|a| a.agent_id)
         .collect();
     for agent_id in connected {
+        // The others wait for the next tick, so that agents due at once
+        // (after an upgrade, say) do not all call their models together.
+        if started == MAX_STARTS_PER_TICK {
+            break;
+        }
         let Ok(Some(agent)) = agents::find_by_id(&state.db, agent_id).await else {
             continue;
         };
-        let Some(when) = due_of(&agent.config) else {
+        let Some(when) = due_of(&agent.config, defaults) else {
             continue;
         };
-        let asked: Result<serde_json::Value, _> = crate::api::agents::agent_data(
-            state,
-            agent.owner_id,
-            agent_id,
-            DataQuery::Dreaming {
-                start: true,
-                when_due: Some(when),
-            },
-            false,
+        let asked = tokio::time::timeout(
+            ASK_TIMEOUT,
+            crate::api::agents::agent_data::<serde_json::Value>(
+                state,
+                agent.owner_id,
+                agent_id,
+                DataQuery::Dreaming {
+                    start: true,
+                    when_due: Some(when),
+                },
+                false,
+            ),
         )
         .await;
         match asked {
-            Ok(status) if status.get("started") == Some(&serde_json::Value::Bool(true)) => {
+            Ok(Ok(status)) if status.get("started") == Some(&serde_json::Value::Bool(true)) => {
+                started += 1;
                 info!(%agent_id, "dreaming pass started on schedule");
+                crate::audit::record_agent_action(
+                    &state.db,
+                    agent.owner_id,
+                    agent_id,
+                    "memory.dreaming.started",
+                    serde_json::json!({ "by": "schedule" }),
+                )
+                .await;
             }
-            Ok(_) => {}
-            Err(e) => debug!(%agent_id, error = ?e, "could not ask the agent about dreaming"),
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => warn!(%agent_id, error = ?e, "could not ask the agent about dreaming"),
+            Err(_) => warn!(%agent_id, "the agent did not answer about dreaming in time"),
         }
     }
 }
@@ -122,24 +192,40 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn passes_are_daily_after_an_hour_unless_set() {
+    fn an_agent_s_settings_override_the_gateway_s_one_by_one() {
+        let daily = Defaults::default();
         assert_eq!(
-            due_of(&json!({})),
+            due_of(&json!({}), daily),
             Some(DreamingDue {
                 every_hours: 24,
                 idle_minutes: 60
             })
         );
-        assert_eq!(due_of(&json!({"dreaming": {"every_hours": 0}})), None);
         assert_eq!(
-            due_of(&json!({"dreaming": {"every_hours": 168, "idle_minutes": 0}})),
+            due_of(&json!({"dreaming": {"every_hours": 0}}), daily),
+            None
+        );
+        assert_eq!(
+            due_of(&json!({"dreaming": {"idle_minutes": 0}}), daily),
             Some(DreamingDue {
-                every_hours: 168,
+                every_hours: 24,
                 idle_minutes: 0
             })
         );
+        let off = Defaults {
+            every_hours: 0,
+            idle_minutes: 30,
+        };
+        assert_eq!(due_of(&json!({}), off), None);
         assert_eq!(
-            due_of(&json!({"dreaming": {"every_hours": 100_000}})).map(|d| d.every_hours),
+            due_of(&json!({"dreaming": {"every_hours": 168}}), off),
+            Some(DreamingDue {
+                every_hours: 168,
+                idle_minutes: 30
+            })
+        );
+        assert_eq!(
+            due_of(&json!({"dreaming": {"every_hours": 100_000}}), daily).map(|d| d.every_hours),
             Some(MAX_EVERY_HOURS)
         );
     }
@@ -150,10 +236,54 @@ mod tests {
         assert!(check(Some(&json!(null))).is_ok());
         assert!(check(Some(&json!({"every_hours": 72, "idle_minutes": 30}))).is_ok());
         assert!(check(Some(&json!({"every_hours": 0}))).is_ok());
+        assert!(check(Some(&json!({}))).is_ok());
         assert!(check(Some(&json!({"every_hours": -1}))).is_err());
         assert!(check(Some(&json!({"every_hours": 1.5}))).is_err());
         assert!(check(Some(&json!({"every_hours": MAX_EVERY_HOURS + 1}))).is_err());
         assert!(check(Some(&json!({"often": 1}))).is_err());
         assert!(check(Some(&json!("daily"))).is_err());
+        assert!(
+            Defaults {
+                every_hours: MAX_EVERY_HOURS + 1,
+                idle_minutes: 0
+            }
+            .check()
+            .is_err()
+        );
+        assert_eq!(
+            Defaults {
+                every_hours: MAX_EVERY_HOURS + 1,
+                idle_minutes: MAX_IDLE_MINUTES + 1
+            }
+            .clamped(),
+            Defaults {
+                every_hours: MAX_EVERY_HOURS,
+                idle_minutes: MAX_IDLE_MINUTES
+            }
+        );
+    }
+
+    #[test]
+    fn the_defaults_are_written_to_the_config_file_and_read_back() {
+        let dir = std::env::temp_dir().join(format!("havn-dreaming-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let path = dir.join("config.toml");
+        std::fs::write(&path, "listen = \"127.0.0.1:8080\"\n").expect("write");
+        let set = Defaults {
+            every_hours: 72,
+            idle_minutes: 30,
+        };
+        crate::config::write_dreaming(&path, set).expect("write dreaming");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains("listen = \"127.0.0.1:8080\""), "{text}");
+        let read: toml::Value = toml::from_str(&text).expect("toml");
+        let back: Defaults = read
+            .get("dreaming")
+            .cloned()
+            .expect("[dreaming]")
+            .try_into()
+            .expect("defaults");
+        assert_eq!(back, set);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

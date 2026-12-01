@@ -867,6 +867,28 @@ export type WorkspaceListing = {
 };
 
 /** The gateway's workspace browsing switch. */
+/** Dreaming passes' defaults for agents that set none (issue #336). */
+export type DreamingDefaultsView = {
+  every_hours: number;
+  idle_minutes: number;
+  /** The dashboard may change them (not with trust_header). */
+  editable: boolean;
+};
+
+/** How often a dreaming pass may run, in hours: `0` never. */
+export const DREAMING_EVERY: { hours: number; label: string }[] = [
+  { hours: 0, label: "never" },
+  { hours: 6, label: "every 6 hours" },
+  { hours: 24, label: "every day" },
+  { hours: 72, label: "every 3 days" },
+  { hours: 168, label: "every week" },
+];
+
+/** What `hours` between dreaming passes reads as. */
+export function dreamingEvery(hours: number): string {
+  return DREAMING_EVERY.find((c) => c.hours === hours)?.label ?? `every ${hours} hours`;
+}
+
 export type BrowseView = {
   browse: boolean;
   /** The dashboard may change it (not with trust_header). */
@@ -941,6 +963,13 @@ export const api = {
       }),
     list: (agentId: string, path: string) =>
       request<WorkspaceListing>(`/agents/${agentId}/workspace?path=${encodeURIComponent(path)}`),
+    /** Dreaming passes' defaults for agents that set none. */
+    dreamingDefaults: () => request<DreamingDefaultsView>("/settings/dreaming"),
+    setDreamingDefaults: (every_hours: number, idle_minutes: number) =>
+      request<DreamingDefaultsView>("/settings/dreaming", {
+        method: "PUT",
+        body: JSON.stringify({ every_hours, idle_minutes }),
+      }),
     browse: () => request<BrowseView>("/settings/workspace"),
     setBrowse: (browse: boolean) =>
       request<BrowseView>("/settings/workspace", { method: "PUT", body: JSON.stringify({ browse }) }),

@@ -79,6 +79,9 @@ pub struct Dreamer {
     /// gateway's default.
     pub model: Arc<std::sync::RwLock<Arc<String>>>,
     pub running: Arc<Mutex<()>>,
+    /// When this process last started a pass: when the state file cannot
+    /// be written, a pass is still not due again at once.
+    pub started_at: Arc<std::sync::Mutex<Option<DateTime<Utc>>>>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -182,6 +185,9 @@ pub fn start(dreamer: &Dreamer) -> bool {
     let Ok(running) = Arc::clone(&dreamer.running).try_lock_owned() else {
         return false;
     };
+    if let Ok(mut at) = dreamer.started_at.lock() {
+        *at = Some(Utc::now());
+    }
     let dreamer = dreamer.clone();
     tokio::spawn(async move {
         let _running = running;
@@ -222,7 +228,9 @@ pub async fn due(
     last_message: DateTime<Utc>,
     now: DateTime<Utc>,
 ) -> bool {
-    let state = read_state(&dreamer.workspace_dir).await;
+    let mut state = read_state(&dreamer.workspace_dir).await;
+    let started = dreamer.started_at.lock().ok().and_then(|at| *at);
+    state.last_ran_at = state.last_ran_at.max(started);
     due_from(&dreamer.pool, &state, when, last_message, now).await
 }
 
@@ -236,11 +244,14 @@ async fn due_from(
     if when.every_hours == 0 {
         return false;
     }
-    if now - last_message < chrono::Duration::minutes(i64::from(when.idle_minutes)) {
+    // The gateway sends at most 30 days and a week; never more than that.
+    let every = chrono::Duration::hours(i64::from(when.every_hours.min(30 * 24)));
+    let idle = chrono::Duration::minutes(i64::from(when.idle_minutes.min(7 * 24 * 60)));
+    if now - last_message < idle {
         return false;
     }
     if let Some(last) = state.last_ran_at
-        && now - last < chrono::Duration::hours(i64::from(when.every_hours))
+        && now - last < every
     {
         return false;
     }

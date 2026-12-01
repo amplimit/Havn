@@ -942,6 +942,7 @@ async fn main() -> anyhow::Result<()> {
         pending: Arc::clone(&pending),
         model: Arc::clone(&model),
         running: Arc::default(),
+        started_at: Arc::default(),
     };
 
     // 7. Reader loop dispatches gateway → agent frames.
@@ -5136,8 +5137,8 @@ async fn answer_data_request(req: DataRequest, ctx: &Ctx) -> DataResponse {
             DataQuery::Dreaming { start, when_due } => {
                 let due = match when_due {
                     Some(when) => {
-                        let idle = *ctx.last_inbound.read().await;
-                        dreaming::due(&ctx.dreamer, when, idle, chrono::Utc::now()).await
+                        let last_message = *ctx.last_inbound.read().await;
+                        dreaming::due(&ctx.dreamer, when, last_message, chrono::Utc::now()).await
                     }
                     None => true,
                 };

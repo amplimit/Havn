@@ -192,6 +192,8 @@ struct AppState {
     /// `[workspace] browse`, hot-reloaded: whether owners may browse their
     /// agents' workspaces (issue #177).
     pub workspace_browse: Arc<std::sync::atomic::AtomicBool>,
+    /// `[dreaming]`, hot-reloaded: passes' defaults (issue #336).
+    pub dreaming: Arc<ArcSwap<dreaming::Defaults>>,
     /// `[channel_texts]`, hot-reloaded: what channel bots tell senders
     /// who are not paired (issue #183).
     pub channel_texts: Arc<ArcSwap<config::ChannelTexts>>,
@@ -518,6 +520,7 @@ async fn serve() -> anyhow::Result<()> {
     let allowed_origins = reload_handles.allowed_origins.clone();
     let models = reload_handles.models.clone();
     let workspace_browse = reload_handles.workspace_browse.clone();
+    let dreaming_defaults = reload_handles.dreaming.clone();
     let channel_texts = reload_handles.channel_texts.clone();
     let transcription = reload_handles.transcription.clone();
     let video = reload_handles.video.clone();
@@ -616,6 +619,7 @@ async fn serve() -> anyhow::Result<()> {
         llm: Arc::clone(&llm),
         models: models.clone(),
         workspace_browse,
+        dreaming: dreaming_defaults,
         channel_texts,
         transcription,
         video,
@@ -911,6 +915,10 @@ async fn serve() -> anyhow::Result<()> {
         .route(
             "/settings/workspace",
             get(api::files::browse_get).put(api::files::browse_put),
+        )
+        .route(
+            "/settings/dreaming",
+            get(api::memory::dreaming_defaults_get).put(api::memory::dreaming_defaults_put),
         )
         .route("/agents/{id}/outbox/{file}", get(api::files::download))
         .route("/agents/{id}/memory", get(api::memory::list))

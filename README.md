@@ -500,9 +500,23 @@ A dreaming pass reads what the agent saved about its owner against the owner's o
 - A fact with no evidence is left as it is.
 
 **When it runs**
-- The gateway asks every 15 minutes. A pass starts when none ran in the last `config.dreaming.every_hours` (default 24; 0 for never), the agent has had no message for `config.dreaming.idle_minutes` (default 60), and the owner wrote since the last pass.
-- The agent's settings page sets both, as does `PATCH /agents/{id}` with `{"config": {"dreaming": {"every_hours": 72}}}`.
-- **run now** on the settings page, or `POST /agents/{id}/dreaming`, starts one while the agent runs (audited as `memory.dreaming.started`). `GET` gives whether one runs, when the last ran and its report.
+- The gateway asks every running agent every 15 minutes. A pass starts when all three hold:
+  - none ran in the last `every_hours`;
+  - the agent has had no message for `idle_minutes`;
+  - the owner wrote since the last pass.
+- At most 4 passes start in one round; the others wait for the next. A pass started this way is audited as `memory.dreaming.started` with `"by": "schedule"`.
+- **The gateway's defaults** are in config.toml:
+
+  ```toml
+  [dreaming]
+  every_hours = 24   # 0: no passes, unless an agent sets its own
+  idle_minutes = 60
+  ```
+
+  These are the defaults when the section is absent. The gateway settings page changes them, except with `trust_header`, and an edit to the file applies without a restart.
+- **Each agent's own:** an agent may set either one in `config.dreaming`, on its settings page or with `PATCH /agents/{id}`. Each one it sets replaces the gateway's, and each one it leaves out follows the gateway's. `PATCH` replaces the whole `dreaming` object, so send both fields to keep both, or `{"dreaming": null}` to follow the gateway's again.
+- `every_hours` is at most 720 and `idle_minutes` at most 10080.
+- **run now** on the agent's settings page, or `POST /agents/{id}/dreaming`, starts a pass while the agent runs (audited as `memory.dreaming.started`). `GET` gives whether one runs, when the last ran, and its report.
 
 **Cost and limits**
 - A pass runs on the agent's model.

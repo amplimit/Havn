@@ -446,6 +446,9 @@ pub(crate) mod tests {
             ),
             llm: Arc::new(crate::config::LlmConfig::default()),
             workspace_browse: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            dreaming: Arc::new(arc_swap::ArcSwap::from_pointee(
+                crate::dreaming::Defaults::default(),
+            )),
             channel_texts: Arc::new(arc_swap::ArcSwap::from_pointee(Default::default())),
             transcription: Arc::new(arc_swap::ArcSwap::from_pointee(None)),
             video: Arc::new(arc_swap::ArcSwap::from_pointee(None)),
