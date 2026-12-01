@@ -284,6 +284,7 @@ function Memory({ id }: { id: string }) {
           size="s"
           icon={Eye}
           label="public"
+          sheet={false}
           pill={
             (entries ?? []).some((e) => e.visibility === "private" && e.suggested_public) ? (
               <span className="pill pill-attention">needs you</span>
@@ -303,7 +304,7 @@ function Memory({ id }: { id: string }) {
               : ""}
           </span>
         </Tile>
-        <Tile size="s" icon={Moon} label="dreaming" onOpen={() => router.push(`/agent/settings?id=${id}#memory`)}>
+        <Tile size="s" icon={Moon} label="dreaming" sheet={false} onOpen={() => router.push(`/agent/settings?id=${id}#memory`)}>
           <span className="datum datum-words">
             {dreaming?.last_ran_at ? dreamingAgo(dreaming.last_ran_at) : dreaming ? "not yet" : "—"}
           </span>
@@ -880,7 +881,13 @@ function PageSheet({
         version: which ? d.version : null,
       });
       onChanged();
-      drop(which);
+      // Text typed while it saved stays a draft.
+      setDrafts((all) => {
+        if (all[which] !== d) return all;
+        const rest = { ...all };
+        delete rest[which];
+        return rest;
+      });
       if (current.current !== which) return;
       if (!which) {
         onOpen(name);
@@ -901,7 +908,9 @@ function PageSheet({
         if (v) {
           setView(v);
           // Warned: the next save goes over the agent's version.
-          keep(which, { ...d, version: v.version });
+          setDrafts((all) =>
+            all[which] ? { ...all, [which]: { ...all[which], version: v.version } } : all,
+          );
           setError(
             "The agent wrote this page while you edited it. Your text is still here: save again to put it over the agent's, which is kept with the earlier versions, or cancel to read the agent's.",
           );

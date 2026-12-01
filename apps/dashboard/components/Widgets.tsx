@@ -16,6 +16,7 @@ export function Tile({
   label,
   pill,
   selected,
+  sheet = true,
   onOpen,
   children,
 }: {
@@ -25,6 +26,8 @@ export function Tile({
   pill?: React.ReactNode;
   /** Given, the tile picks what the page shows rather than opening a sheet. */
   selected?: boolean;
+  /** Whether it opens a sheet (not a view of the page or another page). */
+  sheet?: boolean;
   onOpen: () => void;
   children: React.ReactNode;
 }) {
@@ -32,7 +35,7 @@ export function Tile({
     <button
       type="button"
       className={size === "s" ? "tile" : `tile tile-${size}`}
-      aria-haspopup={selected === undefined ? "dialog" : undefined}
+      aria-haspopup={sheet && selected === undefined ? "dialog" : undefined}
       aria-pressed={selected}
       onClick={onOpen}
     >
