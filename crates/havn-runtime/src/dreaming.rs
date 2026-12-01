@@ -53,6 +53,8 @@ const SOURCE_CONTEXT: u32 = 2;
 const SEARCH_LIMIT: u32 = 6;
 /// Terms of a fact's key searched for.
 const MAX_TERMS: usize = 2;
+/// Words of a fact's value searched for together, at most.
+const VALUE_WORDS: usize = 12;
 /// Characters of one turn that are read.
 const TURN_CHARS: usize = 1_200;
 /// Characters of chats read for one fact.
@@ -441,7 +443,9 @@ async fn settled(pool: &SqlitePool, entry: &Entry) -> bool {
 
 /// The owner's chat turns about `entry`, oldest first, within `budget`
 /// characters and [`FACT_CHARS`]: those around where it was saved, then
-/// those naming its subject. Groups' chats and webhooks' are not read.
+/// those naming its subject, then those that share two or more words of
+/// its value, or a name written in it (the other subjects it names). Groups' chats and webhooks'
+/// are not read.
 pub async fn evidence(
     pool: &SqlitePool,
     entry: &Entry,
@@ -465,6 +469,62 @@ pub async fn evidence(
                 SEARCH_LIMIT,
             )
             .await?,
+        );
+    }
+    // And the turns that share most of what the value says: a fact may
+    // name other subjects than its key's ("unlike Kestrel, on Postgres
+    // 16"), whose turns say whether it still holds.
+    // A value of little words alone says nothing to look for.
+    let (words, how) = conversations::query_terms(&entry.value, conversations::Terms::Any);
+    let mut value_query: Vec<String> = Vec::new();
+    for word in words {
+        if !value_query.iter().any(|w| w.eq_ignore_ascii_case(&word)) {
+            value_query.push(word);
+        }
+        if value_query.len() == VALUE_WORDS {
+            break;
+        }
+    }
+    if how == conversations::Terms::Any && !value_query.is_empty() {
+        // A turn sharing one common word ("uses") is not about the fact:
+        // it must have two of its words, or one name, written capitalised
+        // inside the value ("unlike Kestrel").
+        let first = entry.value.split_whitespace().next().unwrap_or_default();
+        let weighed: Vec<(String, usize)> = value_query
+            .iter()
+            .map(|w| {
+                let named = w.chars().next().is_some_and(char::is_uppercase)
+                    && !first.starts_with(w.as_str());
+                (w.to_lowercase(), if named { 2 } else { 1 })
+            })
+            .collect();
+        let needed = weighed
+            .iter()
+            .map(|(_, weight)| weight)
+            .sum::<usize>()
+            .min(2);
+        let hits = conversations::search_chats(
+            pool,
+            "",
+            true,
+            &value_query.join(" "),
+            conversations::Terms::Any,
+            // More than kept: those with one common word alone are left.
+            SEARCH_LIMIT * 4,
+        )
+        .await?;
+        found.extend(
+            hits.into_iter()
+                .filter(|turn| {
+                    let text = turn.content.to_lowercase();
+                    weighed
+                        .iter()
+                        .filter(|(w, _)| text.contains(w.as_str()))
+                        .map(|(_, weight)| weight)
+                        .sum::<usize>()
+                        >= needed
+                })
+                .take(SEARCH_LIMIT as usize),
         );
     }
     let mut seen = HashSet::new();
@@ -1181,6 +1241,69 @@ mod tests {
         let few = evidence(&pool, &entry, 30).await.expect("evidence");
         assert!(few.iter().map(|t| t.content.chars().count()).sum::<usize>() <= 30);
         assert!(!few.is_empty(), "shorter turns still fit");
+    }
+
+    #[tokio::test]
+    async fn a_fact_is_read_with_the_turns_about_what_its_value_names() {
+        let pool = connect_in_memory().await.expect("db");
+        let chat = owner_chat(&pool).await;
+        let first = said(
+            &pool,
+            &chat,
+            Role::User,
+            "Saltmarsh, our billing tool, uses SQLite, unlike Kestrel on Postgres 16",
+        )
+        .await;
+        // Another chat of the owner's.
+        conversations::note_owner_scope(&pool, "telegram:1")
+            .await
+            .expect("owner");
+        let other = conversations::heartbeat_chat(&pool, "telegram:1", "infra")
+            .await
+            .expect("chat");
+        said(
+            &pool,
+            &other,
+            Role::User,
+            "We switched Kestrel's database to Neon",
+        )
+        .await;
+        said(&pool, &other, Role::User, "Unrelated: the weather is nice").await;
+        let entry = fact(
+            &pool,
+            "project.saltmarsh",
+            "Saltmarsh uses SQLite, unlike Kestrel, which is on Postgres 16",
+            Kind::Project,
+            Source::UserTold,
+            Some(&first),
+        )
+        .await;
+        let turns = evidence(&pool, &entry, PASS_CHARS).await.expect("evidence");
+        let texts: Vec<&str> = turns.iter().map(|t| t.content.as_str()).collect();
+        assert!(
+            texts.contains(&"We switched Kestrel's database to Neon"),
+            "the turn about the other subject the value names: {texts:?}"
+        );
+        assert!(
+            !texts.contains(&"Unrelated: the weather is nice"),
+            "{texts:?}"
+        );
+
+        // A fact sharing one common word with a turn is not read with it.
+        said(&pool, &other, Role::User, "Which mode uses less battery?").await;
+        let lonely = fact(
+            &pool,
+            "preference.theme",
+            "Prefers dark mode in every editor",
+            Kind::Preference,
+            Source::UserTold,
+            None,
+        )
+        .await;
+        let none = evidence(&pool, &lonely, PASS_CHARS)
+            .await
+            .expect("evidence");
+        assert!(none.is_empty(), "{none:?}");
     }
 
     #[tokio::test]
