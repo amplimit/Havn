@@ -131,7 +131,13 @@ const ANSWER_TOKENS: u32 = 8_192;
 const RETRY_TOKENS: u32 = 16_384;
 /// Characters of an answer that could not be read kept in the report,
 /// from its start and from its end.
-const ANSWER_SHOWN_CHARS: usize = 160;
+const ANSWER_SHOWN_CHARS: usize = 80;
+/// Characters of an error kept in the report: why both answers failed
+/// comes first, then a piece of the last.
+const REPORT_ERROR_CHARS: usize = 700;
+/// Why an answer stopped that asking again would not change: a filter or
+/// a refusal.
+const FINAL_STOPS: [&str; 3] = ["stop_sequence", "refusal", "content_filter"];
 /// Characters of the model's words kept in the report, a line.
 const REPORT_TEXT_CHARS: usize = 300;
 /// Reports kept; older ones are removed.
@@ -2115,8 +2121,8 @@ pub async fn apply_merges(
 
 /// The model's answer to `prompt`, read by `read`. Asked once more, with
 /// more room, when the answer was cut off, had no text, or was not what
-/// was asked: a model can slip once (issue #399). A call that failed is not
-/// repeated.
+/// was asked: a model can slip once (issue #399). Not when the call
+/// failed, nor when the answer was stopped by a filter or a refusal.
 async fn ask_for<T>(
     dreamer: &Dreamer,
     system: &str,
@@ -2124,14 +2130,19 @@ async fn ask_for<T>(
     read: fn(&str) -> anyhow::Result<T>,
 ) -> anyhow::Result<T> {
     let first = ask(dreamer, system, prompt, ANSWER_TOKENS).await?;
-    let first_error = match first.read(read) {
+    let first = match first.read(read) {
         Ok(value) => return Ok(value),
-        Err(e) => e,
+        Err(unread) => unread,
     };
-    let again = ask(dreamer, system, prompt, RETRY_TOKENS).await?;
+    if FINAL_STOPS.contains(&first.stop.as_str()) {
+        return Err(anyhow!("{}", first.describe()));
+    }
+    let again = ask(dreamer, system, prompt, RETRY_TOKENS)
+        .await
+        .map_err(|e| anyhow!("{}; asked again: {e}", first.summary))?;
     again
         .read(read)
-        .map_err(|e| anyhow!("{e}; asked first: {first_error}"))
+        .map_err(|second| anyhow!("{}; asked again: {}", first.summary, second.describe()))
 }
 
 /// What the model answered: its text, and why it stopped.
@@ -2140,39 +2151,53 @@ struct Answer {
     stop: String,
 }
 
+/// An answer that could not be read: why, in short, and then what it was.
+struct Unread {
+    stop: String,
+    /// Why it stopped and its length, or that it had no text.
+    summary: String,
+    /// Its start and end, and what was wrong with it.
+    detail: Option<String>,
+}
+
+impl Unread {
+    fn describe(&self) -> String {
+        match &self.detail {
+            Some(detail) => format!("{}: {detail}", self.summary),
+            None => self.summary.clone(),
+        }
+    }
+}
+
 impl Answer {
-    /// The answer read by `read`, or why it could not be: with why it
-    /// stopped, and its start and end.
-    fn read<T>(&self, read: fn(&str) -> anyhow::Result<T>) -> anyhow::Result<T> {
-        let cut = self.stop == "max_tokens";
+    /// The answer read by `read`, or why it could not be.
+    fn read<T>(&self, read: fn(&str) -> anyhow::Result<T>) -> Result<T, Unread> {
+        let why = if self.stop == "max_tokens" {
+            "cut off at the token limit".to_string()
+        } else {
+            format!("stopped: {}", self.stop)
+        };
         let Some(text) = self.text.as_deref() else {
-            return Err(if cut {
-                anyhow!("the model answered with no text: it reached the token limit first")
-            } else {
-                anyhow!(
-                    "the model answered with no text (it stopped: {})",
-                    self.stop
-                )
+            return Err(Unread {
+                stop: self.stop.clone(),
+                summary: format!("no text ({why})"),
+                detail: None,
             });
         };
         read(text).map_err(|e| {
             let count = text.chars().count();
-            let start: String = text.chars().take(ANSWER_SHOWN_CHARS).collect();
-            let end: String = text
-                .chars()
-                .skip(count.saturating_sub(ANSWER_SHOWN_CHARS))
-                .collect();
-            let why = if cut {
-                "cut off at the token limit".to_string()
-            } else {
-                format!("it stopped: {}", self.stop)
-            };
             let shown = if count > 2 * ANSWER_SHOWN_CHARS {
+                let start: String = text.chars().take(ANSWER_SHOWN_CHARS).collect();
+                let end: String = text.chars().skip(count - ANSWER_SHOWN_CHARS).collect();
                 format!("{start:?} … {end:?}")
             } else {
                 format!("{text:?}")
             };
-            anyhow!("not the JSON asked for ({why}; {count} characters): {shown}; {e}")
+            Unread {
+                stop: self.stop.clone(),
+                summary: format!("not the JSON asked for ({why}, {count} characters)"),
+                detail: Some(format!("{e}; {shown}")),
+            }
         })
     }
 }
@@ -2230,10 +2255,15 @@ fn first_object<T: serde::de::DeserializeOwned>(text: &str) -> anyhow::Result<T>
 /// The model's words as one line of a report: no line breaks or control
 /// characters, at most [`REPORT_TEXT_CHARS`].
 fn report_text(text: &str) -> String {
+    one_line(text, REPORT_TEXT_CHARS)
+}
+
+/// `text` as one line of a report, at most `chars` long.
+fn one_line(text: &str, chars: usize) -> String {
     let line: String = text
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
-        .take(REPORT_TEXT_CHARS)
+        .take(chars)
         .collect();
     line.trim().to_string()
 }
@@ -2403,7 +2433,7 @@ pub fn render(report: &Report) -> String {
     if !report.errors.is_empty() {
         out.push_str("\n## Errors\n\n");
         for e in &report.errors {
-            let _ = writeln!(out, "- {}", report_text(e));
+            let _ = writeln!(out, "- {}", one_line(e, REPORT_ERROR_CHARS));
         }
     }
     out
@@ -2436,16 +2466,31 @@ mod tests {
                 seen.lock()
                     .unwrap()
                     .push(req.options["max_tokens"].as_u64().unwrap_or(0));
-                let (stop, text) = answers.next().expect("an answer");
-                let content: Vec<serde_json::Value> = text
-                    .map(|t| serde_json::json!({"type": "text", "text": t}))
-                    .into_iter()
-                    .collect();
+                // Past its answers, the model fails: a call too many ends
+                // the test at once rather than waiting out the timeout.
+                let (outcome, response) = match answers.next() {
+                    Some((stop, text)) => {
+                        let content: Vec<serde_json::Value> = text
+                            .map(|t| serde_json::json!({"type": "text", "text": t}))
+                            .into_iter()
+                            .collect();
+                        (
+                            LlmOutcome::Ok,
+                            serde_json::json!({"content": content, "stop_reason": stop}),
+                        )
+                    }
+                    None => (
+                        LlmOutcome::Error {
+                            message: "no more answers".into(),
+                        },
+                        serde_json::Value::Null,
+                    ),
+                };
                 if let Some(tx) = answered.lock().await.remove(&req.request_id) {
                     let _ = tx.send(havn_proto::LlmResponse {
                         request_id: req.request_id,
-                        outcome: LlmOutcome::Ok,
-                        provider_response: serde_json::json!({"content": content, "stop_reason": stop}),
+                        outcome,
+                        provider_response: response,
                         usage: None,
                         trimmed: false,
                         fallback: None,
@@ -2496,6 +2541,29 @@ mod tests {
             .to_string();
         assert!(e.contains("cut off at the token limit"), "{e}");
         assert!(e.contains("no text"), "{e}");
+        // Both reasons come first, so the report keeps them.
+        let kept = one_line(&format!("checking: {e}"), REPORT_ERROR_CHARS);
+        assert!(
+            kept.contains("no text") && kept.contains("cut off"),
+            "{kept}"
+        );
+
+        // A call that failed, and an answer a filter stopped, are not
+        // asked again.
+        let (dreamer, limits) = answering(Vec::new()).await;
+        assert!(
+            ask_for(&dreamer, ADD_SYSTEM, "chats", parse_additions)
+                .await
+                .is_err()
+        );
+        assert_eq!(limits.lock().unwrap().len(), 1);
+        let (dreamer, limits) = answering(vec![("stop_sequence", None)]).await;
+        assert!(
+            ask_for(&dreamer, ADD_SYSTEM, "chats", parse_additions)
+                .await
+                .is_err()
+        );
+        assert_eq!(limits.lock().unwrap().len(), 1);
     }
 
     async fn said(pool: &SqlitePool, chat: &str, role: Role, text: &str) -> String {
