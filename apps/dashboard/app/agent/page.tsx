@@ -60,6 +60,7 @@ import {
   Wrench,
   X,
 } from "lucide-react";
+import { confirmed } from "@/components/Confirm";
 
 type ApprovalRequest = Extract<ServerMessage, { type: "approval" }>;
 
@@ -1161,7 +1162,15 @@ function Chat({ id }: { id: string }) {
   }
 
   async function deleteChat(c: ChatSummary) {
-    if (!confirm(`Delete the chat "${c.title || "untitled"}" and its messages?`)) return;
+    if (
+      !(await confirmed({
+        title: "Delete this chat?",
+        body: `"${c.title || "untitled"}" and its messages are deleted.`,
+        action: "delete",
+        danger: true,
+      }))
+    )
+      return;
     try {
       await api.chats.delete(id, c.id);
     } catch (e) {
@@ -2495,7 +2504,8 @@ function MemoryChangeLine({ agentId, change }: { agentId: string; change: Memory
       next === "public"
         ? `Make "${change.key}" public? It is then in the agent's prompt in every chat, other people's and groups' too, as it says:\n\n${change.value}`
         : `Make "${change.key}" private? From now on it is in your own private chats only. What others already read cannot be taken back.`;
-    if (!confirm(ask)) return;
+    const title = next === "public" ? "Make it public?" : "Make it private?";
+    if (!(await confirmed({ title, body: ask, action: next === "public" ? "make public" : "make private" }))) return;
     setSwitching(true);
     setError(null);
     try {

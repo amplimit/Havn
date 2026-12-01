@@ -67,6 +67,7 @@ import {
   type WebhookView,
   type SecretsView,
 } from "@/lib/api";
+import { confirmed } from "@/components/Confirm";
 
 function useFlash(ms = 4000): [boolean, () => void] {
   const [on, setOn] = useState(false);
@@ -285,9 +286,13 @@ function Settings({ id }: { id: string }) {
   async function onDelete() {
     if (!agent) return;
     if (
-      !confirm(
-        `Delete "${agent.name}"? Workspace, conversations, memory, and skills are all removed. Unrecoverable.`,
-      )
+      !(await confirmed({
+        title: `Delete ${agent.name}?`,
+        body: "Its workspace, chats, memory and skills are all removed. This cannot be undone.",
+        action: "delete agent",
+        danger: true,
+        typeToConfirm: agent.name,
+      }))
     )
       return;
     try {
@@ -1395,9 +1400,18 @@ function BotAccess({ agentId }: { agentId: string }) {
                   style={{ maxWidth: 200 }}
                   value={account.dm_policy}
                   disabled={busy || !view?.editable}
-                  onChange={(e) => {
+                  onChange={async (e) => {
                     const next = e.target.value as AccountAccess["dm_policy"];
-                    if (next === "open" && !window.confirm("Let anyone on the platform write to this bot?")) return;
+                    if (
+                      next === "open" &&
+                      !(await confirmed({
+                        title: "Let anyone write to this bot?",
+                        body: "Anyone on the platform can then chat with the agent through it.",
+                        action: "let anyone",
+                        danger: true,
+                      }))
+                    )
+                      return;
                     void run(() => api.channels.policy(agentId, account, { dm_policy: next }));
                   }}
                 >
@@ -1412,9 +1426,18 @@ function BotAccess({ agentId }: { agentId: string }) {
                   style={{ maxWidth: 220 }}
                   value={account.group_policy}
                   disabled={busy || !view?.editable}
-                  onChange={(e) => {
+                  onChange={async (e) => {
                     const next = e.target.value as AccountAccess["group_policy"];
-                    if (next === "open" && !window.confirm("Let every group this bot is added to use it?")) return;
+                    if (
+                      next === "open" &&
+                      !(await confirmed({
+                        title: "Let every group use this bot?",
+                        body: "Any group it is added to can then use the agent.",
+                        action: "let every group",
+                        danger: true,
+                      }))
+                    )
+                      return;
                     void run(() => api.channels.policy(agentId, account, { group_policy: next }));
                   }}
                 >
@@ -2849,8 +2872,15 @@ function Webhooks({ agentId }: { agentId: string }) {
                   type="button"
                   className="btn-ghost"
                   disabled={busy}
-                  onClick={() => {
-                    if (window.confirm(`Delete the webhook ${hook.name}? Calls to it are refused from now on.`)) {
+                  onClick={async () => {
+                    if (
+                      await confirmed({
+                        title: "Delete this webhook?",
+                        body: `Calls to ${hook.name} are refused from now on.`,
+                        action: "delete",
+                        danger: true,
+                      })
+                    ) {
                       void act(() => api.webhooks.remove(agentId, hook.id)).then((ok) => {
                         if (ok && made?.id === hook.id) setMade(null);
                       });
@@ -3593,9 +3623,12 @@ function McpEditor({ agentId }: { agentId: string }) {
 
   async function disconnect(name: string) {
     if (
-      !window.confirm(
-        `Forget the OAuth tokens of "${name}"? The agent loses the server at its next start. Revoke the grant at the provider too.`,
-      )
+      !(await confirmed({
+        title: `Disconnect ${name}?`,
+        body: "Its OAuth tokens are forgotten, and the agent loses the server at its next start. Revoke the grant at the provider too.",
+        action: "disconnect",
+        danger: true,
+      }))
     )
       return;
     setError(null);
@@ -4537,11 +4570,14 @@ function SecretsEditor({ agentId }: { agentId: string }) {
                     type="button"
                     className="btn-ghost"
                     disabled={busy}
-                    onClick={() => {
+                    onClick={async () => {
                       if (
-                        window.confirm(
-                          `Remove the secret ${secret.name}? Shell commands lose it at once, MCP servers at the agent's next start. What the agent already did with it cannot be undone.`,
-                        )
+                        await confirmed({
+                          title: `Remove the secret ${secret.name}?`,
+                          body: "Shell commands lose it at once, MCP servers at the agent's next start. What the agent already did with it cannot be undone.",
+                          action: "remove",
+                          danger: true,
+                        })
                       ) {
                         void act(() => api.secrets.remove(agentId, secret.name));
                       }

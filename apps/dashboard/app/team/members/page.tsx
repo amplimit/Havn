@@ -18,6 +18,7 @@ import {
   type MemberView,
   type RoleView,
 } from "@/lib/api";
+import { confirmed } from "@/components/Confirm";
 
 export default function MembersPage() {
   const id = useSearchParams().get("id") ?? "";
@@ -99,7 +100,14 @@ function Members({ id }: { id: string }) {
   }
 
   async function onRemove(userId: string, displayName: string) {
-    if (!confirm(`Remove ${displayName} from this team?`)) return;
+    if (
+      !(await confirmed({
+        title: `Remove ${displayName} from this team?`,
+        action: "remove",
+        danger: true,
+      }))
+    )
+      return;
     try {
       await api.teams.members.remove(id, userId);
       await load();

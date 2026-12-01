@@ -1011,6 +1011,36 @@
     font-size: 13px;
     line-height: 1.4;
   }
+  /* A question before an action (components/Confirm.tsx): a sheet,
+     narrower, its text and two buttons. */
+  dialog.sheet.confirm {
+    width: min(440px, calc(100vw - 32px));
+  }
+  .confirm-text {
+    padding: 20px 20px 16px;
+  }
+  .confirm .sheet-foot {
+    gap: 8px;
+  }
+  .btn-danger-solid {
+    background-color: var(--color-ruby);
+    color: #ffffff;
+    padding: 8px 16px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-tight);
+    font-weight: 500;
+    font-size: 15px;
+    line-height: 1.5;
+    transition: background-color 120ms ease;
+  }
+  .btn-danger-solid:hover:not(:disabled) {
+    background-color: #c81a52;
+  }
+  .btn-danger-solid:disabled {
+    background-color: var(--color-border-default);
+    color: var(--color-body);
+    cursor: not-allowed;
+  }
 
   @media (max-width: 760px) {
     .tile-grid {

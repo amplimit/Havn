@@ -8,6 +8,7 @@
 import { useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { api, type TeamView } from "@/lib/api";
+import { confirmed } from "@/components/Confirm";
 
 export default function TeamOverviewPage() {
   const id = useSearchParams().get("id") ?? "";
@@ -53,9 +54,13 @@ function TeamOverview({ id }: { id: string }) {
 
   async function onDelete() {
     if (
-      !confirm(
-        `Delete team "${team?.name}"? Members and team-scoped roles cascade away. Agents owned by team members keep their data; their team_id is set to NULL.`,
-      )
+      !(await confirmed({
+        title: `Delete the team ${team?.name ?? ""}?`,
+        body: "Its members and roles go with it. Agents of its members keep their data and belong to no team.",
+        action: "delete team",
+        danger: true,
+        typeToConfirm: team?.name,
+      }))
     ) {
       return;
     }

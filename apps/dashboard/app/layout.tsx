@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Suspense } from "react";
 import "./globals.css";
 import { PageContent, Sidebar } from "@/components/Sidebar";
+import { ConfirmHost } from "@/components/Confirm";
 
 export const metadata: Metadata = {
   title: "havn dashboard",
@@ -30,6 +31,7 @@ export default function RootLayout({
             </main>
           </div>
         </Suspense>
+        <ConfirmHost />
       </body>
     </html>
   );
