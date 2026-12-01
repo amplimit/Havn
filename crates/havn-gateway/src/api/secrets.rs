@@ -9,6 +9,11 @@
 //! `agent.shell_env`, with the variables' names. A running agent gets the
 //! change at once: shell commands from their next run, MCP servers from
 //! the agent's next start.
+//!
+//! Protection (phase 2): `PUT /agents/:id/secrets/:name/hosts` binds a
+//! secret to the hosts the egress proxy sends its value to, audited as
+//! `secret.hosts`; the owner turns protection on with the agent's
+//! `protect_secrets`, and `/settings/secrets` turns it on for every agent.
 
 use std::collections::BTreeMap;
 
@@ -39,6 +44,23 @@ pub struct SecretsView {
     /// role supplies, not the agent's own: their references are not
     /// resolved, so they do not start.
     pub refused_mcp_servers: Vec<String>,
+    pub protection: ProtectionView,
+}
+
+/// Whether the agent holds placeholders for its secrets (issue #233).
+#[derive(Debug, Serialize)]
+pub struct ProtectionView {
+    /// From the agent's next start.
+    pub on: bool,
+    /// Every agent's are: the owner cannot turn it off.
+    pub for_every_agent: bool,
+    /// As the running agent started; absent when it has not started since
+    /// the gateway did.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub running: Option<bool>,
+    /// The egress proxy runs and can put values in; without it, a
+    /// protected secret reaches no host.
+    pub available: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -52,6 +74,8 @@ pub struct SecretView {
     pub requested: Option<RequestView>,
     /// The shell variables that get it.
     pub variables: Vec<String>,
+    /// The hosts its value is sent to while protected.
+    pub hosts: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -82,6 +106,7 @@ async fn view(state: &AppState, agent: &Agent) -> Result<SecretsView, ApiError> 
         .into_iter()
         .map(|row| SecretView {
             variables: secrets::variables_of(&agent.config, &row.name),
+            hosts: row.hosts,
             set: row.value_ciphertext.is_some(),
             updated_at: row.updated_at,
             requested: row.request.map(|r| RequestView {
@@ -110,6 +135,16 @@ async fn view(state: &AppState, agent: &Agent) -> Result<SecretsView, ApiError> 
         encrypts: state.secrets.encrypts(),
         min_redacted_chars: secret_ref::MIN_REDACTED_CHARS,
         refused_mcp_servers,
+        protection: ProtectionView {
+            on: secrets::protected(&agent.config),
+            for_every_agent: secrets::protect_all(),
+            running: if state.registry.is_connected(agent.id).await {
+                state.secrets.protected_now(agent.id)
+            } else {
+                None
+            },
+            available: state.secrets.can_protect(),
+        },
     })
 }
 
@@ -258,6 +293,99 @@ pub async fn remove(
 }
 
 #[derive(Debug, Deserialize)]
+pub struct HostsRequest {
+    pub hosts: Vec<String>,
+}
+
+/// `PUT /agents/:id/secrets/:name/hosts` with `{hosts}` — the hosts the
+/// secret's value is sent to while the agent's secrets are protected,
+/// from the next request. 404 when the agent has no such secret.
+pub async fn put_hosts(
+    State(state): State<AppState>,
+    user: AuthedUser,
+    Path((id, name)): Path<(String, String)>,
+    Json(body): Json<HostsRequest>,
+) -> Result<Json<SecretsView>, ApiError> {
+    let agent = crate::api::agents::resolve_agent(&id, &user, &state).await?;
+    let hosts = secrets::check_hosts(&body.hosts).map_err(ApiError::BadRequest)?;
+    if !agent_secrets::set_hosts(&state.db, agent.id, &name, &hosts).await? {
+        return Err(ApiError::NotFound);
+    }
+    audit::record_agent_action(
+        &state.db,
+        user.id,
+        agent.id,
+        "secret.hosts",
+        serde_json::json!({"name": name, "hosts": hosts}),
+    )
+    .await;
+    Ok(Json(view(&state, &agent).await?))
+}
+
+#[derive(Debug, Serialize)]
+pub struct SecretsSettingsView {
+    pub protect: bool,
+    /// The dashboard may change it: not with `trust_header`, where
+    /// config.toml is the operator's.
+    pub editable: bool,
+    /// The egress proxy runs and can put values in.
+    pub available: bool,
+}
+
+/// `GET /settings/secrets`: whether every agent's secrets are protected.
+pub async fn settings_get(
+    State(state): State<AppState>,
+    _user: AuthedUser,
+) -> Json<SecretsSettingsView> {
+    Json(SecretsSettingsView {
+        protect: secrets::protect_all(),
+        editable: state.trusted_proxies.is_none(),
+        available: state.secrets.can_protect(),
+    })
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SettingsRequest {
+    pub protect: bool,
+}
+
+/// `PUT /settings/secrets` with `{protect}`, which must be given: written
+/// to config.toml's `[secrets]`; agents get it at their next start.
+pub async fn settings_put(
+    State(state): State<AppState>,
+    user: AuthedUser,
+    Json(body): Json<SettingsRequest>,
+) -> Result<Json<SecretsSettingsView>, ApiError> {
+    let req = crate::config::SecretsConfig {
+        protect: body.protect,
+    };
+    if state.trusted_proxies.is_some() {
+        return Err(ApiError::Forbidden(
+            "with trust_header enabled, protecting every agent's secrets is set in config.toml"
+                .into(),
+        ));
+    }
+    {
+        let _writing = state.models_write.lock().await;
+        let path = state.config_path.clone();
+        tokio::task::spawn_blocking(move || crate::config::write_secrets(&path, req))
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?
+            .map_err(|e| ApiError::Internal(format!("{e:#}")))?;
+        secrets::set_protect_all(req.protect);
+    }
+    audit::record_user_action(
+        &state.db,
+        user.id,
+        "secrets.protect.changed",
+        serde_json::json!({ "protect": req.protect }),
+    )
+    .await;
+    Ok(settings_get(State(state), user).await)
+}
+
+#[derive(Debug, Deserialize)]
 pub struct ShellEnvRequest {
     pub env: BTreeMap<String, String>,
 }
@@ -399,6 +527,70 @@ mod tests {
             assert_eq!(row.details["name"], "github");
             assert!(!row.details.to_string().contains("ghp_value_0123456789"));
         }
+    }
+
+    #[tokio::test]
+    async fn a_secret_is_bound_to_hosts_by_its_owner_only() {
+        let (state, owner, other, agent) = setup().await;
+        let id = agent.id.to_string();
+        let hosts = |list: &[&str]| {
+            Json(HostsRequest {
+                hosts: list.iter().map(|h| (*h).to_string()).collect(),
+            })
+        };
+        let missing = put_hosts(
+            State(state.clone()),
+            owner.clone(),
+            Path((id.clone(), "github".into())),
+            hosts(&["api.github.com"]),
+        )
+        .await;
+        assert!(matches!(missing, Err(ApiError::NotFound)));
+        state
+            .secrets
+            .set(agent.id, "github", "ghp_0123456789")
+            .await
+            .expect("set");
+        let bad = put_hosts(
+            State(state.clone()),
+            owner.clone(),
+            Path((id.clone(), "github".into())),
+            hosts(&["not a host"]),
+        )
+        .await;
+        assert!(matches!(bad, Err(ApiError::BadRequest(_))));
+        let stranger = put_hosts(
+            State(state.clone()),
+            other,
+            Path((id.clone(), "github".into())),
+            hosts(&["evil.example.com"]),
+        )
+        .await;
+        assert!(matches!(stranger, Err(ApiError::NotFound)));
+        let Json(view) = put_hosts(
+            State(state.clone()),
+            owner,
+            Path((id, "github".into())),
+            hosts(&["api.github.com", "uploads.github.com"]),
+        )
+        .await
+        .expect("bound");
+        assert_eq!(
+            view.secrets[0].hosts,
+            ["api.github.com", "uploads.github.com"]
+        );
+        assert!(!view.protection.on);
+        let logged = audit_repo::list(
+            &state.db,
+            ListFilter {
+                action_prefix: Some("secret.hosts".into()),
+                limit: 10,
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("audit");
+        assert_eq!(logged.len(), 1);
     }
 
     #[tokio::test]

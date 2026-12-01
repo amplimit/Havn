@@ -171,6 +171,12 @@ fn http_client(url: &str) -> anyhow::Result<reqwest::Client> {
         Some(proxy) => builder.proxy(reqwest::Proxy::all(proxy)?),
         None => builder,
     };
+    // Protected secrets in its headers: the proxy opens the connection to
+    // put their values in (issue #233).
+    let builder = match crate::secrets::egress_ca() {
+        Some(ca) => builder.add_root_certificate(reqwest::Certificate::from_pem(ca.as_bytes())?),
+        None => builder,
+    };
     Ok(builder.build()?)
 }
 

@@ -6,7 +6,9 @@
 //! address, refuses blocked domains, lets allowed ones through, and for a
 //! domain on neither list asks the agent's owner in the dashboard chat,
 //! with one question for the hosts of a known package source. Connections
-//! go only to public addresses.
+//! go only to public addresses. A tunnel to a host the agent's protected
+//! secrets are bound to is opened, to put their values in (issue #233,
+//! [`crate::egress_tls`]); every other one stays closed to the proxy.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -120,6 +122,9 @@ pub struct EgressProxy {
     multi_user: bool,
     pool: AgentSubnetPool,
     state: std::sync::Mutex<State>,
+    secrets: crate::secrets::SecretStore,
+    /// `None` when the CA could not be made: no tunnel is opened.
+    opener: Option<Arc<crate::egress_tls::Opener>>,
 }
 
 /// An agent link's open connection, counted until dropped.
@@ -147,6 +152,8 @@ impl EgressProxy {
         router: WebChatRouter,
         multi_user: bool,
         pool: AgentSubnetPool,
+        secrets: crate::secrets::SecretStore,
+        opener: Option<Arc<crate::egress_tls::Opener>>,
     ) -> Arc<Self> {
         Arc::new(Self {
             db,
@@ -154,6 +161,8 @@ impl EgressProxy {
             multi_user,
             pool,
             state: std::sync::Mutex::new(State::default()),
+            secrets,
+            opener,
         })
     }
 
@@ -276,6 +285,25 @@ impl EgressProxy {
         if let Err((code, why)) = self.admit(&agent, &policy, &request.host).await {
             let _ = reply(&mut client, code, &why).await;
             return Err(why);
+        }
+        if request.connect
+            && let Some(opener) = &self.opener
+        {
+            let bound = self.secrets.bound(agent.id, &request.host).await;
+            if !bound.is_empty() {
+                // A client sends its TLS once the tunnel is answered.
+                if !rest.is_empty() {
+                    let _ = reply(&mut client, 400, "data sent before the tunnel opened").await;
+                    return Err("data before the tunnel opened".into());
+                }
+                client
+                    .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                    .await
+                    .map_err(|e| e.to_string())?;
+                return Arc::clone(opener)
+                    .open(client, request.host, agent.id, self.secrets.clone())
+                    .await;
+            }
         }
         let mut upstream = match connect_public(&request.host, request.port).await {
             Ok(stream) => stream,
@@ -650,7 +678,7 @@ fn split_host_port(authority: &str, default_port: u16) -> Result<(String, u16), 
 }
 
 /// Connect to a public address of `host`.
-async fn connect_public(host: &str, port: u16) -> Result<TcpStream, String> {
+pub(crate) async fn connect_public(host: &str, port: u16) -> Result<TcpStream, String> {
     let found: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
         .await
         .map_err(|e| format!("{host} does not resolve: {e}"))?

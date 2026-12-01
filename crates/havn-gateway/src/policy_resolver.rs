@@ -411,6 +411,11 @@ pub async fn for_session(db: &SqlitePool, agent: &Agent, multi_user: bool) -> Po
     policy
         .mcp_servers
         .retain(|_, server| operator_refuses(server).is_none());
+    // Protected secrets reach their hosts only through the egress proxy,
+    // which puts their values in (issue #233).
+    if crate::secrets::protected(&agent.config) && policy.network_policy.egress_allowed {
+        policy.network_policy.egress_proxy = true;
+    }
     policy
 }
 

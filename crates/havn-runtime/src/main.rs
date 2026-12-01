@@ -676,6 +676,19 @@ async fn main() -> anyhow::Result<()> {
     if let Some(url) = egress_proxy {
         info!(proxy = %url, "network goes through the gateway's egress proxy");
         sandbox::set_tool_proxy(url);
+        // Protected secrets: the proxy opens HTTPS to the hosts they are
+        // bound to, and the tools trust it for those.
+        if let Some(ca) = secrets::egress_ca() {
+            let bundle = args.workspace.join(".havn").join("egress-ca.pem");
+            match sandbox::set_tool_ca(bundle.clone(), ca) {
+                Ok(()) => info!(bundle = %bundle.display(), "tools trust the egress proxy's CA"),
+                Err(e) => warn!(
+                    bundle = %bundle.display(),
+                    error = %e,
+                    "cannot write the certificates tools trust; protected secrets will not work"
+                ),
+            }
+        }
     }
 
     // 4. Load PreToolUse hooks: the policy's rules plus any rules the

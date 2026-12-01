@@ -4246,6 +4246,8 @@ function SecretsEditor({ agentId }: { agentId: string }) {
   const [variable, setVariable] = useState("");
   const [envDraft, setEnvDraft] = useState("");
   const [savedEnv, flashEnv] = useFlash();
+  // The hosts typed for each secret, by name, while not saved.
+  const [hostDrafts, setHostDrafts] = useState<Record<string, string>>({});
   useEffect(() => {
     let cancelled = false;
     api.secrets.list(agentId).then(
@@ -4290,10 +4292,38 @@ function SecretsEditor({ agentId }: { agentId: string }) {
     typed(key, "");
     return ok;
   }
+  async function protect(on: boolean) {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.agents.patch(agentId, { config: { protect_secrets: on } });
+      setView(await api.secrets.list(agentId));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function saveHosts(secret: string, text: string) {
+    const hosts = text
+      .split(/[\s,]+/)
+      .map((h) => h.trim())
+      .filter(Boolean);
+    const ok = await act(() => api.secrets.setHosts(agentId, secret, hosts));
+    if (ok) {
+      setHostDrafts((all) => {
+        const next = { ...all };
+        delete next[secret];
+        return next;
+      });
+    }
+  }
   if (!view) return error ? <p className="mt-10 text-sm" role="alert">{error}</p> : null;
   const muted = { color: "var(--color-body)" };
   const requested = view.secrets.filter((s) => !s.set);
   const kept = view.secrets.filter((s) => s.set);
+  const protection = view.protection;
+  const pending = protection.running !== undefined && protection.running !== protection.on;
   const shellEnv = parseEnv(envDraft);
   const valueInput = (key: string, label: string) => (
     <input
@@ -4321,10 +4351,42 @@ function SecretsEditor({ agentId }: { agentId: string }) {
           agent&apos;s next start. Values are encrypted with the gateway&apos;s key and never shown again, here or
           in a chat: in what a tool prints, the agent&apos;s model sees{" "}
           <span className="font-mono">[secret:&lt;name&gt;]</span> in place of a value (values under{" "}
-          {view.min_redacted_chars} characters are not replaced; spaces around a value are dropped). The agent can
-          still use the value it is given, and send it where it can reach: give a secret only to an agent you trust
-          with it.
+          {view.min_redacted_chars} characters are not replaced; spaces around a value are dropped).{" "}
+          {protection.on
+            ? "Protected, the agent holds a placeholder for each secret, never the value: the egress proxy puts the value in only in HTTPS requests to the hosts you bind the secret to (named in full), and only where a credential goes: the Authorization header, a header that carries keys (such as X-Api-Key) or a query parameter such as api_key, as all of its value. A request with the placeholder anywhere else is refused, and a body is never touched."
+            : "The agent can still use the value it is given, and send it where it can reach: give a secret only to an agent you trust with it, or protect them."}
         </p>
+        <label className="mb-1 inline-flex items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            checked={protection.on}
+            disabled={busy || protection.for_every_agent}
+            onChange={(e) => void protect(e.target.checked)}
+          />
+          protect this agent&apos;s secrets
+        </label>
+        {protection.for_every_agent && (
+          <p className="mb-2 text-xs" style={muted}>
+            On for every agent on this gateway (gateway settings).
+          </p>
+        )}
+        {pending && (
+          <p className="mb-2 text-xs" style={{ color: "var(--color-ruby)" }}>
+            The running agent started with its secrets {protection.running ? "protected" : "not protected"}: this
+            applies from its next start.
+          </p>
+        )}
+        {protection.on && !protection.available && (
+          <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-ruby)" }}>
+            The egress proxy does not run on this gateway, or has no CA: protected, no secret reaches any host.
+          </p>
+        )}
+        {protection.on && (
+          <p className="mb-2 text-xs" style={muted}>
+            Protected, the agent&apos;s network goes through the egress proxy, which asks you about each new domain. A
+            tool that checks a token itself, without sending it, cannot use a placeholder.
+          </p>
+        )}
         {!view.encrypts && (
           <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-ruby)" }}>
             Secrets cannot be set: the gateway has no HAVN_AGE_KEY.
@@ -4434,6 +4496,33 @@ function SecretsEditor({ agentId }: { agentId: string }) {
                       : " · no shell variable gets it"}
                   </span>
                 </div>
+                {protection.on && (
+                  <div className="mt-1 flex flex-wrap items-center gap-2">
+                    <input
+                      className="input font-mono text-xs"
+                      style={{ maxWidth: 320 }}
+                      spellCheck={false}
+                      placeholder="hosts, such as api.github.com"
+                      aria-label={`hosts ${secret.name} is sent to`}
+                      value={hostDrafts[secret.name] ?? secret.hosts.join(", ")}
+                      disabled={busy}
+                      onChange={(e) => setHostDrafts((all) => ({ ...all, [secret.name]: e.target.value }))}
+                    />
+                    <button
+                      type="button"
+                      className="btn-ghost"
+                      disabled={busy || hostDrafts[secret.name] === undefined}
+                      onClick={() => void saveHosts(secret.name, hostDrafts[secret.name] ?? "")}
+                    >
+                      save hosts
+                    </button>
+                    {secret.hosts.length === 0 && (
+                      <span className="text-xs" style={{ color: "var(--color-ruby)" }}>
+                        bound to no host: the agent cannot use it
+                      </span>
+                    )}
+                  </div>
+                )}
                 <div className="mt-1 flex flex-wrap items-center gap-2">
                   {valueInput(secret.name, `new value of ${secret.name}`)}
                   <button

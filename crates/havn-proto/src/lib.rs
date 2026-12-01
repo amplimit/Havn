@@ -211,6 +211,12 @@ pub struct Secrets {
     /// with (issue #234), for the agent's own servers only.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub mcp_tokens: BTreeMap<String, McpToken>,
+    /// With the agent's secrets protected (issue #233, phase 2), `values`
+    /// are placeholders, and this is the egress proxy's CA certificate
+    /// (PEM), which the tools trust: the proxy opens their HTTPS to the
+    /// hosts a secret is bound to, to put its value in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub egress_ca: Option<String>,
 }
 
 /// An OAuth access token of a remote MCP server, and the server URL it was
@@ -235,6 +241,7 @@ impl std::fmt::Debug for Secrets {
             .field("values", &self.values.keys().collect::<Vec<_>>())
             .field("shell_env", &self.shell_env.keys().collect::<Vec<_>>())
             .field("mcp_tokens", &self.mcp_tokens.keys().collect::<Vec<_>>())
+            .field("egress_ca", &self.egress_ca.is_some())
             .finish()
     }
 }
@@ -1421,6 +1428,7 @@ mod tests {
                     access_token: "oauth_access_5678".into(),
                 },
             )]),
+            egress_ca: None,
         };
         let line = serde_json::to_string(&GatewayToAgent::Secrets(secrets.clone())).expect("ser");
         let GatewayToAgent::Secrets(parsed) = serde_json::from_str(&line).expect("parse") else {

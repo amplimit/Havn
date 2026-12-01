@@ -130,6 +130,10 @@ pub struct GatewayConfig {
     /// hot-reloaded.
     #[serde(default)]
     pub dreaming: crate::dreaming::Defaults,
+    /// `[secrets]`: whether every agent's secrets are protected (issue
+    /// #233), hot-reloaded; an agent gets it at its next start.
+    #[serde(default)]
+    pub secrets: SecretsConfig,
     /// What channel bots tell senders who are not paired yet, per channel
     /// and account (issue #183), hot-reloaded.
     #[serde(default)]
@@ -505,6 +509,16 @@ pub struct WorkspaceConfig {
     pub browse: bool,
 }
 
+/// `[secrets]` (issue #233): with `protect` on, every agent holds
+/// placeholders for its secrets, which the egress proxy replaces with the
+/// values in HTTPS requests to the hosts each is bound to; no owner can
+/// turn it off for an agent. Off, each owner chooses for their own agents.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct SecretsConfig {
+    pub protect: bool,
+}
+
 /// How much of what people sent stays in front of the model (issue #211):
 /// every request carries the images and documents' text of the chat where
 /// they were sent, the newest first, up to these; older ones are named
@@ -688,6 +702,37 @@ pub fn write_workspace_browse(path: &std::path::Path, browse: bool) -> anyhow::R
         .as_table_mut()
         .ok_or_else(|| anyhow::anyhow!("workspace in {} is not a table", target.display()))?;
     table["browse"] = toml_edit::value(browse);
+    crate::model_catalog::replace_file(&target, doc.to_string().as_bytes())
+}
+
+/// Write `[secrets] protect` to the config file at `path`, keeping the
+/// rest of the file as it is.
+pub fn write_secrets(path: &std::path::Path, secrets: SecretsConfig) -> anyhow::Result<()> {
+    use anyhow::Context as _;
+    let target = match std::fs::canonicalize(path) {
+        Ok(p) => p,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => path.to_path_buf(),
+        Err(e) => return Err(e).with_context(|| format!("resolving {}", path.display())),
+    };
+    let raw = match std::fs::read_to_string(&target) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", target.display())),
+    };
+    let mut doc: toml_edit::DocumentMut = raw
+        .parse()
+        .with_context(|| format!("parsing {}", target.display()))?;
+    let item = doc
+        .entry("secrets")
+        .or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()));
+    if let Some(inline) = item.as_inline_table_mut() {
+        let table = std::mem::replace(inline, toml_edit::InlineTable::new()).into_table();
+        *item = toml_edit::Item::Table(table);
+    }
+    let table = item
+        .as_table_mut()
+        .ok_or_else(|| anyhow::anyhow!("secrets in {} is not a table", target.display()))?;
+    table["protect"] = toml_edit::value(secrets.protect);
     crate::model_catalog::replace_file(&target, doc.to_string().as_bytes())
 }
 
@@ -1013,6 +1058,7 @@ impl Default for GatewayConfig {
             llm: LlmConfig::default(),
             workspace: WorkspaceConfig::default(),
             dreaming: crate::dreaming::Defaults::default(),
+            secrets: SecretsConfig::default(),
             channel_texts: ChannelTexts::default(),
             transcription: None,
             video: None,

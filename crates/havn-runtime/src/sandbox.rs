@@ -283,8 +283,66 @@ pub fn tool_proxy() -> Option<&'static str> {
     TOOL_PROXY.get().map(String::as_str)
 }
 
+/// The certificates tools trust when the egress proxy opens their HTTPS
+/// (issue #233): the system's and the proxy's CA, in one file.
+static TOOL_CA: OnceLock<std::path::PathBuf> = OnceLock::new();
+
+/// Variables naming the file of certificates to trust, as common tools
+/// read them: OpenSSL and what uses it, curl, Python's requests and pip,
+/// git, Node (in addition to its own), Deno.
+const CA_VARIABLES: [&str; 7] = [
+    "SSL_CERT_FILE",
+    "CURL_CA_BUNDLE",
+    "REQUESTS_CA_BUNDLE",
+    "PIP_CERT",
+    "GIT_SSL_CAINFO",
+    "NODE_EXTRA_CA_CERTS",
+    "DENO_CERT",
+];
+
+/// Where systems keep their bundle of root certificates: Debian and
+/// Ubuntu, Fedora and RHEL, openSUSE, Alpine.
+const SYSTEM_CA_FILES: [&str; 5] = [
+    "/etc/ssl/certs/ca-certificates.crt",
+    "/etc/pki/tls/certs/ca-bundle.crt",
+    "/etc/ssl/ca-bundle.pem",
+    "/etc/ssl/cert.pem",
+    "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+];
+
+/// Have tools trust the system's root certificates and `ca`: written to
+/// `path`, which their variables name from then on. Refused when the
+/// system's bundle cannot be read: the variables replace what a tool
+/// trusts, so the CA alone would fail every other host.
+pub fn set_tool_ca(path: std::path::PathBuf, ca: &str) -> std::io::Result<()> {
+    let mut bundle = SYSTEM_CA_FILES
+        .iter()
+        .find_map(|file| {
+            std::fs::read_to_string(file)
+                .ok()
+                .filter(|text| text.contains("BEGIN CERTIFICATE"))
+        })
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("no bundle of the system's root certificates in {SYSTEM_CA_FILES:?}"),
+            )
+        })?;
+    if !bundle.ends_with('\n') {
+        bundle.push('\n');
+    }
+    bundle.push_str(ca);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(&path, bundle)?;
+    let _ = TOOL_CA.set(path);
+    Ok(())
+}
+
 /// Set the proxy variables common tools read (pip, npm, git, curl) on
-/// `command`, when there is a proxy.
+/// `command`, when there is a proxy, and the certificates to trust when
+/// it opens their HTTPS.
 pub fn apply_tool_proxy(command: &mut tokio::process::Command) {
     if let Some(url) = TOOL_PROXY.get() {
         for name in ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"] {
@@ -293,6 +351,11 @@ pub fn apply_tool_proxy(command: &mut tokio::process::Command) {
         command
             .env("NO_PROXY", "localhost,127.0.0.1,::1")
             .env("no_proxy", "localhost,127.0.0.1,::1");
+        if let Some(bundle) = TOOL_CA.get() {
+            for name in CA_VARIABLES {
+                command.env(name, bundle);
+            }
+        }
     }
 }
 
