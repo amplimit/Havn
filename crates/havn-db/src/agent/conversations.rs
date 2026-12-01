@@ -845,8 +845,8 @@ fn bare(word: &str) -> &str {
 /// The terms a search looks for in `query`, and how: as given for every
 /// term. For any, the words without their punctuation, leaving out the
 /// little words a question is phrased with and Latin words under three
-/// letters ("IP" is inside "ship"); a query of nothing else is searched
-/// for every word it has, as a search box would.
+/// letters ("IP" is inside "ship"; numbers such as "12" stay); a query of
+/// nothing else is searched for every word it has, as a search box would.
 #[must_use]
 pub fn query_terms(query: &str, terms: Terms) -> (Vec<String>, Terms) {
     let given: Vec<String> = query.split_whitespace().map(str::to_string).collect();
@@ -861,7 +861,9 @@ pub fn query_terms(query: &str, terms: Terms) -> (Vec<String>, Terms) {
     let telling: Vec<String> = words
         .iter()
         .filter(|w| !little(&w.to_lowercase()))
-        .filter(|w| !(w.is_ascii() && w.chars().count() < TRIGRAM_CHARS))
+        .filter(|w| {
+            !(w.chars().all(|c| c.is_ascii_alphabetic()) && w.chars().count() < TRIGRAM_CHARS)
+        })
         .cloned()
         .collect();
     if telling.is_empty() {
@@ -2822,6 +2824,11 @@ mod tests {
             query_terms("can't I? won't it", Terms::Any).1,
             Terms::All,
             "can't and won't are little words"
+        );
+        assert_eq!(
+            query_terms("12 月 IP", Terms::Any).0,
+            vec!["12".to_string(), "月".into()],
+            "a number is a term, a two-letter word is not"
         );
         assert_eq!(
             query_terms("where is it?", Terms::Any),
