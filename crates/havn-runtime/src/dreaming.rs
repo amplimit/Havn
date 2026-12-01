@@ -78,6 +78,8 @@ pub struct Dreamer {
     /// The agent's model, as `/agent_model` leaves it; empty for the
     /// gateway's default.
     pub model: Arc<std::sync::RwLock<Arc<String>>>,
+    /// What gives the entries a pass writes their vectors.
+    pub embedder: crate::embedding::EmbedderHandle,
     pub running: Arc<Mutex<()>>,
     /// When this process last started a pass: when the state file cannot
     /// be written, a pass is still not due again at once.
@@ -93,10 +95,13 @@ pub struct State {
     /// never checked, then those checked longest ago.
     #[serde(default)]
     pub checked: BTreeMap<String, DateTime<Utc>>,
+    /// What the last pass changed, for the dashboard to undo.
+    #[serde(default)]
+    pub changes: Vec<Change>,
 }
 
 /// What a pass did to one entry.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Change {
     pub key: String,
     pub what: Action,
@@ -110,7 +115,8 @@ pub struct Change {
     pub why: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Action {
     Corrected,
     MarkedInferred,
@@ -211,6 +217,7 @@ pub async fn status(dreamer: &Dreamer, running: bool) -> serde_json::Value {
         "running": running,
         "last_ran_at": state.last_ran_at,
         "last_report": report,
+        "last_changes": state.changes,
     })
 }
 
@@ -301,6 +308,7 @@ pub async fn pass(dreamer: &Dreamer) -> anyhow::Result<Report> {
         last_ran_at: Some(report.ran_at),
         last_report: Some(file.clone()),
         checked: before.checked.clone(),
+        changes: Vec::new(),
     };
     if let Err(e) = write_state(workspace, &state).await {
         warn!(error = %e, "writing the dreaming state failed");
@@ -372,6 +380,19 @@ pub async fn pass(dreamer: &Dreamer) -> anyhow::Result<Report> {
         Err(e) => report.errors.push(format!("listing facts to merge: {e}")),
     }
 
+    // The entries written, searchable by meaning as by words.
+    for change in &report.changes {
+        if let (Action::Corrected | Action::MergedInto, Some(id)) = (change.what, &change.after) {
+            crate::tools::memory::embed_entry(
+                pool,
+                &dreamer.embedder,
+                id,
+                &change.key,
+                &change.now,
+            )
+            .await;
+        }
+    }
     save_report(workspace, &file, &report).await;
     // Facts gone since are dropped from the record.
     let mut checked: BTreeMap<String, DateTime<Utc>> = before
@@ -382,7 +403,11 @@ pub async fn pass(dreamer: &Dreamer) -> anyhow::Result<Report> {
     for case in &cases {
         checked.insert(case.entry.id.clone(), report.ran_at);
     }
-    let state = State { checked, ..state };
+    let state = State {
+        checked,
+        changes: report.changes.clone(),
+        ..state
+    };
     if let Err(e) = write_state(workspace, &state).await {
         warn!(error = %e, "writing the dreaming state failed");
     }
@@ -1422,6 +1447,28 @@ mod tests {
             !due_from(&pool, &ran_after, when, quiet, later).await,
             "nothing written since"
         );
+    }
+
+    #[test]
+    fn a_pass_s_changes_are_kept_for_the_dashboard() {
+        let state = State {
+            changes: vec![Change {
+                key: "project.kestrel".into(),
+                what: Action::MergedInto,
+                before: Some("a".into()),
+                after: Some("b".into()),
+                was: "x".into(),
+                now: "y".into(),
+                why: String::new(),
+            }],
+            ..State::default()
+        };
+        let text = serde_json::to_string(&state).expect("json");
+        assert!(text.contains("\"what\":\"merged_into\""), "{text}");
+        let back: State = serde_json::from_str(&text).expect("back");
+        assert_eq!(back.changes, state.changes);
+        let old: State = serde_json::from_str("{\"last_ran_at\": null}").expect("old state");
+        assert!(old.changes.is_empty());
     }
 
     #[tokio::test]

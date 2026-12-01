@@ -171,12 +171,26 @@ export type SentFile = {
 /** How long a memory the user saves is kept once unused. */
 export type MemoryExpiry = "kind_default" | "never" | { days: number };
 
+/** What a dreaming pass did to one memory entry (issue #336). */
+export interface DreamingChange {
+  key: string;
+  what: "corrected" | "marked_inferred" | "merged_into" | "merged_away";
+  /** The entry it replaced or forgot, and the one it wrote: what undoing it takes. */
+  before: string | null;
+  after: string | null;
+  was: string;
+  now: string;
+  why: string;
+}
+
 /** A dreaming pass's status (issue #336). */
 export interface DreamingStatus {
   running: boolean;
   last_ran_at: string | null;
   /** The last pass's report, Markdown. */
   last_report: string | null;
+  /** What the last pass changed. */
+  last_changes?: DreamingChange[];
   started?: boolean;
 }
 

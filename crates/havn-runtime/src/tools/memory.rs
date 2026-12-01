@@ -361,25 +361,37 @@ pub async fn save(
         )),
     );
 
-    // Hybrid retrieval (spec §9.4 v0.7): embed `"<key>: <value>"`, pinned
-    // to the row id so a concurrent write to the same key cannot get this
-    // vector. A failure leaves the row BM25-only until the startup
-    // backfill heals it.
-    if let Some(emb) = &ctx.embedder
-        && !row_id.is_empty()
-    {
-        match emb.embed(&format!("{key}: {stored_value}")).await {
-            Ok(vec) => {
-                if let Err(e) = memory::set_embedding_by_id(&ctx.agent_db, &row_id, &vec).await {
-                    tracing::warn!(key, error = %e, "set_embedding_by_id failed; row stored without vector");
-                }
-            }
-            Err(e) => {
-                tracing::warn!(key, error = %e, "embedder failed; row stored without vector");
+    embed_entry(&ctx.agent_db, &ctx.embedder, &row_id, key, &stored_value).await;
+    Ok((row_id, truncated, (visibility, suggested)))
+}
+
+/// Hybrid retrieval (spec §9.4 v0.7): embed `"<key>: <value>"` of entry
+/// `id`, pinned to the row id so a concurrent write to the same key cannot
+/// get this vector. A failure leaves the row BM25-only until the startup
+/// backfill heals it.
+pub async fn embed_entry(
+    pool: &sqlx::SqlitePool,
+    embedder: &crate::embedding::EmbedderHandle,
+    id: &str,
+    key: &str,
+    value: &str,
+) {
+    let Some(emb) = embedder else {
+        return;
+    };
+    if id.is_empty() {
+        return;
+    }
+    match emb.embed(&format!("{key}: {value}")).await {
+        Ok(vec) => {
+            if let Err(e) = memory::set_embedding_by_id(pool, id, &vec).await {
+                tracing::warn!(key, error = %e, "set_embedding_by_id failed; row stored without vector");
             }
         }
+        Err(e) => {
+            tracing::warn!(key, error = %e, "embedder failed; row stored without vector");
+        }
     }
-    Ok((row_id, truncated, (visibility, suggested)))
 }
 
 pub struct MemorySearchTool;
