@@ -41,6 +41,7 @@ import {
   type BootstrapView,
   type DreamingChange,
   type DreamingDefaultsView,
+  type DreamingProposal,
   type DreamingStatus,
   DREAMING_EVERY,
   dreamingEvery,
@@ -397,7 +398,17 @@ function Settings({ id }: { id: string }) {
           </span>
           <span className="caption">{deliverLabel(heartbeatTo)}</span>
         </Tile>
-        <Tile size="m" icon={Layers} label="memory" onOpen={() => open("memory")}>
+        <Tile
+          size="m"
+          icon={Layers}
+          label="memory"
+          pill={
+            (summary.dreaming?.proposals?.length ?? 0) > 0 ? (
+              <span className="pill pill-attention">needs you</span>
+            ) : undefined
+          }
+          onOpen={() => open("memory")}
+        >
           <span className="datum">
             {summary.facts ?? "—"}
             <span className="datum-unit">facts</span>
@@ -1846,6 +1857,8 @@ function DreamingEditor({ agentId }: { agentId: string }) {
   // the entry each wrote or forgot.
   const [undone, setUndone] = useState<Set<string>>(new Set());
   const [undoing, setUndoing] = useState<string | null>(null);
+  // The proposal being decided.
+  const [deciding, setDeciding] = useState<string | null>(null);
 
   // The status as it is now, or why it cannot be read.
   const readStatus = useCallback(
@@ -1956,6 +1969,21 @@ function DreamingEditor({ agentId }: { agentId: string }) {
       );
     } finally {
       setUndoing(null);
+    }
+  }
+
+  async function decide(p: DreamingProposal, approve: boolean) {
+    setError(null);
+    setDeciding(p.id);
+    try {
+      await api.memory.decideProposal(agentId, p.id, approve);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      const [s, why] = await readStatus();
+      setStatus(s);
+      setStatusError(why);
+      setDeciding(null);
     }
   }
 
@@ -2097,6 +2125,72 @@ function DreamingEditor({ agentId }: { agentId: string }) {
                 );
               })}
             </ul>
+          )}
+          {(status.proposals?.length ?? 0) > 0 && (
+            <div className="mt-4 grid gap-3" aria-label="proposals waiting for you">
+              <p className="font-medium" style={{ color: "var(--color-heading)" }}>
+                proposed changes to its instructions
+              </p>
+              <p className="text-xs" style={{ color: "var(--color-body)" }}>
+                Nothing changes until you approve one. An approved change to SOUL.md applies on the
+                agent&apos;s next start; HEARTBEAT.md and skills, at once.
+              </p>
+              {status.proposals?.map((p) => (
+                <div key={p.id} className="card grid gap-2 px-3 py-3 text-xs">
+                  <div className="flex flex-wrap items-baseline gap-2">
+                    <span className="font-mono" style={{ color: "var(--color-heading)" }}>
+                      {p.file}
+                    </span>
+                    {p.why && <span style={{ color: "var(--color-body)" }}>{p.why}</span>}
+                  </div>
+                  <p style={{ color: "var(--color-body)" }}>
+                    you said: <q>{p.said}</q>
+                  </p>
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    <div className="min-w-0">
+                      <p className="mb-1" style={{ color: "var(--color-label)" }}>
+                        now
+                      </p>
+                      <pre
+                        className="whitespace-pre-wrap break-words rounded p-2"
+                        style={{ background: "rgba(234, 34, 97, 0.05)" }}
+                      >
+                        {p.old || "(added at the end)"}
+                      </pre>
+                    </div>
+                    <div className="min-w-0">
+                      <p className="mb-1" style={{ color: "var(--color-label)" }}>
+                        proposed
+                      </p>
+                      <pre
+                        className="whitespace-pre-wrap break-words rounded p-2"
+                        style={{ background: "rgba(21, 190, 83, 0.07)" }}
+                      >
+                        {p.new}
+                      </pre>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      disabled={deciding !== null || status.running}
+                      onClick={() => void decide(p, true)}
+                    >
+                      {deciding === p.id ? "applying…" : "approve"}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-quiet"
+                      disabled={deciding !== null || status.running}
+                      onClick={() => void decide(p, false)}
+                    >
+                      decline
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
           )}
           {status.last_report && (
             <details className="mt-2">

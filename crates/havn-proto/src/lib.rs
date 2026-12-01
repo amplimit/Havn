@@ -815,6 +815,10 @@ pub enum DataQuery {
     },
     /// Forget topic page `slug`, its last version kept: `{"forgotten": bool}`.
     ForgetPage { slug: String },
+    /// Apply (`approve`) or decline a dreaming pass's proposal `id` (issue
+    /// #336): `{"outcome": "applied" | "declined" | "stale" | "missing" |
+    /// "busy"}`.
+    DecideProposal { id: String, approve: bool },
 }
 
 /// When a scheduled dreaming pass is due (issue #336): none ran in the
