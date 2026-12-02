@@ -744,7 +744,7 @@ fn base64_within(engine: &base64::engine::GeneralPurpose, value: &[u8], offset: 
     // The first characters carry the bytes before; the last, when the value
     // ends within a group, those after.
     let front = [0, 2, 3][offset.min(2)];
-    let back = usize::from(bytes.len() % 3 != 0);
+    let back = usize::from(!bytes.len().is_multiple_of(3));
     encoded
         .get(front..encoded.len().saturating_sub(back))
         .unwrap_or_default()
