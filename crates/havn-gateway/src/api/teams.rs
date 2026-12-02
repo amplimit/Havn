@@ -280,6 +280,7 @@ pub async fn delete(
             "team_id": id.to_string(),
             "team_name": snapshot_name,
             "agents_stopped": stopped,
+            "credentials_deleted": credentials.len(),
         }),
     )
     .await;

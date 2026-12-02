@@ -68,7 +68,7 @@ pub async fn rename(pool: &SqlitePool, id: TeamId, name: &str) -> Result<Team> {
 }
 
 /// Hard-delete. Cascades through `roles` and `team_memberships`, sets
-/// `agents.team_id`/`audit_log.team_id` to a dangling reference, and
+/// `agents.team_id`/`audit_log.team_id` to NULL, and
 /// deletes the team's credentials (a trigger of migration 0032, as
 /// `credentials.scope_id` has no foreign key). Caller should warn the user
 /// before invoking.

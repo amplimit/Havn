@@ -4,6 +4,10 @@
 -- deleting either left its encrypted keys behind, unused and out of reach of
 -- every API. These triggers delete them with their owner, and the deletes
 -- below remove those already left.
+--
+-- A later migration that rebuilds `users`, `teams` or `credentials` drops
+-- these triggers with the old table (and dropping `credentials` under them
+-- fails), so it must drop them first and create them again after.
 CREATE TRIGGER credentials_go_with_their_user AFTER DELETE ON users
 BEGIN
     DELETE FROM credentials WHERE scope = 'user' AND scope_id = OLD.id;
