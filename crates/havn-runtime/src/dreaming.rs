@@ -3356,7 +3356,7 @@ mod tests {
         ];
         let mut report = Report::default();
         let answered = apply_checks(&pool, &cases, &checks, &mut report).await;
-        assert_eq!(answered, [hosting.id.clone()]);
+        assert_eq!(answered, std::slice::from_ref(&hosting.id));
         assert_eq!(report.changes.len(), 1);
         assert_eq!(report.changes[0].now, "Kestrel runs on Fly.io");
 
@@ -3368,7 +3368,7 @@ mod tests {
             Some("T3"),
         )];
         let answered = apply_checks(&pool, &cases, &unfounded, &mut report).await;
-        assert_eq!(answered, [region.id.clone()]);
+        assert_eq!(answered, std::slice::from_ref(&region.id));
         assert!(report.changes.is_empty());
         let kept = memory::get(&pool, "project.kestrel.region")
             .await
@@ -3893,11 +3893,12 @@ mod tests {
             Role::User,
             "Kestrel is on Postgres 16 now",
         )];
+        let day = turns[0].created_at.format("%Y-%m-%d");
         let check = PageCheck {
             edits: vec![edit(
                 None,
                 "Postgres 15",
-                "Postgres 16 (was 15 until 2026-12-01)",
+                &format!("Postgres 16 (was 15 until {day})"),
                 "T1",
             )],
             links: Vec::new(),
@@ -3919,7 +3920,7 @@ mod tests {
             .await
             .expect("get")
             .expect("page");
-        assert_eq!(now.body, "Runs Postgres 16 (was 15 until 2026-12-01).");
+        assert_eq!(now.body, format!("Runs Postgres 16 (was 15 until {day})."));
         assert!(!now.set_by_owner);
         assert_eq!(report.page_changes.len(), 1);
         assert_eq!(
