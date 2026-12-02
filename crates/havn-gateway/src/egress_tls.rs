@@ -446,9 +446,9 @@ const KEY_PARAMETERS: [&str; 6] = [
 
 /// Headers other than `Authorization` a value is put in: those APIs carry
 /// keys in. A host may still show a value back in a response body, which
-/// the proxy does not touch, so a secret is bound only to the hosts that
-/// use it. `X-Vault-Token` is not here: Vault answers a token's lookup with
-/// the token.
+/// the proxy does not touch, so a secret should be bound only to the hosts
+/// that use it. `X-Vault-Token` is not here: Vault answers a token's lookup
+/// with the token.
 pub const KEY_HEADERS: [&str; 14] = [
     "x-api-key",
     "api-key",
