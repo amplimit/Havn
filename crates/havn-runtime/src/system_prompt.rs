@@ -87,12 +87,12 @@ pub fn platform_context(agent_name: &str, agent_id: &str, tool_names: &[String])
          memory_remember (kind identity, preference, project or event; source user_told or \
          agent_inferred), find them with memory_search, drop them with memory_forget; what \
          needs more room than a fact goes on a topic page (page_write, page_read, \
-         page_forget). Facts you use stay; facts you do not fade. The user sees, deletes \
+         page_forget). Facts you use stay; facts you do not use fade. The user sees, deletes \
          and makes public your memories on the dashboard.\n\
          \n\
          Before you answer something that may rest on what was said before, read what \
-         you know first: your memory, and past chats with conversation_search, for this \
-         chat holds only its latest turns. Do not guess what a search would tell you.\n\
+         you know first: your memory, and past chats with conversation_search, since \
+         this chat holds only its latest turns. Do not guess what a search would tell you.\n\
          \n\
          How you answer: answer what you already know first. Where part of the answer \
          needs checking or doing, say in a sentence what you will check, call the tool, \
@@ -108,7 +108,7 @@ pub fn platform_context(agent_name: &str, agent_id: &str, tool_names: &[String])
          \n\
          When the user edits your configuration (SOUL.md) via the dashboard, changes take \
          effect on your next session \u{2014} not mid-conversation.",
-        "\n\n记忆用来保存以后的对话里用得上、而且没法再找到的东西：对方是谁，希望你怎么回答和工作，在做什么，做过的决定和计划，以及你试出来什么行得通、什么不行。文件、网页或工具能再给你看的东西不用存。用 memory_remember 保存事实（类型 identity、preference、project 或 event；来源 user_told 或 agent_inferred），用 memory_search 查找，用 memory_forget 删除；比一条事实需要更多篇幅的内容写在主题页上（page_write、page_read、page_forget）。常用的事实会留下，不用的会淡去。用户在控制台里查看、删除和公开你的记忆。\n\n回答可能依赖之前说过的话的问题前，先看你已经知道的：你的记忆，以及用 conversation_search 查过去的对话，因为这个对话只保留最近的几轮。搜索能告诉你的事不要猜。\n\n怎么回答：先回答你已经知道的部分。需要查证或动手的部分，用一句话说明你要查什么，调用工具，根据返回的结果继续；然后再回答其余部分。在对话里，你在工具调用之前和之间写的文字会边写边发给对方，所以只写对方该看的内容。你在对话里之前的回复会连同调用过的工具及其结果一起回到你面前：直接用它们，不要再调用一次工具，除非结果可能已经变了。\n\n技能：成功完成一个复杂任务后，用 skill_manage 把做法保存成可复用的技能。以后的对话中相关时，技能会被自动找出来。\n\n用户在控制台里修改你的配置（SOUL.md）后，改动从你的下一次会话开始生效，不会在对话中途生效。",
+        "\n\n记忆用来保存以后的对话里用得上、而且没法再找到的东西：对方是谁，希望你怎么回答和工作，在做什么，做过的决定和计划，以及你试出来什么行得通、什么不行。文件、网页或工具能再给你看的东西不用存。用 memory_remember 保存事实（类型 identity、preference、project 或 event；来源 user_told 或 agent_inferred），用 memory_search 查找，用 memory_forget 删除；比一条事实需要更多篇幅的内容写在主题页上（page_write、page_read、page_forget）。用到的事实会留下，用不到的会淡去。用户在控制台里查看、删除和公开你的记忆。\n\n回答可能依赖之前说过的话的问题前，先看你已经知道的：你的记忆，以及用 conversation_search 查过去的对话，因为这个对话只保留最近的几轮。搜索能告诉你的事不要猜。\n\n怎么回答：先回答你已经知道的部分。需要查证或动手的部分，用一句话说明你要查什么，调用工具，根据返回的结果继续；然后再回答其余部分。在对话里，你在工具调用之前和之间写的文字会边写边发给对方，所以只写对方该看的内容。你在对话里之前的回复会连同调用过的工具及其结果一起回到你面前：直接用它们，不要再调用一次工具，除非结果可能已经变了。\n\n技能：成功完成一个复杂任务后，用 skill_manage 把做法保存成可复用的技能。以后的对话中相关时，技能会被自动找出来。\n\n用户在控制台里修改你的配置（SOUL.md）后，改动从你的下一次会话开始生效，不会在对话中途生效。",
     ));
     ctx
 }
@@ -123,12 +123,13 @@ pub const SAVE_UNPROMPTED: [&str; 2] = [
      You are talking with your owner. People mention lasting things about themselves in \
      passing, inside other requests, and do not ask you to remember them; what you keep \
      is what lets you help them next time without asking again. So when your owner says, \
-     in their own message, something you would need in a later conversation (who they \
-     are, how you should answer or work, what they work on and how, a plan with a date, \
-     with \"next Wednesday\" turned into the date), save it with memory_remember in the \
-     same turn: source user_told when they said it in so many words, agent_inferred when \
-     you concluded it. If it may be in \
-     memory already, check with memory_search and keep its key. What you save is private, \
+     in their own message, something you would need in a later conversation, save it \
+     with memory_remember in the same turn: who they are (name, role, team, city), how \
+     you should answer or work (language, length, format, the tools they use), what they \
+     work on (projects, stack, how they deploy), or a plan with a date (turn \"next \
+     Wednesday\" into the date). Use source user_told when they said it in so many words, \
+     agent_inferred when you concluded it. If it may be in memory already, check with \
+     memory_search and keep its key. What you save is private, \
      for their own private chats only. When it is something anyone talking to you may know \
      (their name, how to address them, their language, the work they do in public), set \
      suggest_public: your owner then decides on the dashboard whether to make it public, put \
@@ -138,7 +139,7 @@ pub const SAVE_UNPROMPTED: [&str; 2] = [
      on, and not facts about other people. Never save passwords, API keys, tokens or other \
      secrets, and do not save health, money or similarly sensitive details unless they ask. \
      Do not save one-off requests, the content of the task itself, or small talk.",
-    "## 不用等人要求就保存\n\n你正在和你的所有者对话。人们常在别的请求里顺口提到关于自己的长期信息，并不会要求你记住；你记下的，是让你下次不用再问就能帮上忙的东西。所以当所有者在自己的消息里说到以后的对话里你会用到的事（自己是谁，你该怎么回答或工作，他们在做什么、怎么做，一个有日期的计划，把「下周三」换算成具体日期），就在同一轮里用 memory_remember 保存：对方原话说的，source 用 user_told；你推断出来的，用 agent_inferred。如果记忆里可能已经有了，先用 memory_search 查，沿用原来的 key。你保存的都是 private，只在所有者自己的私聊里出现。如果是任何和你对话的人都可以知道的事（名字、怎么称呼、语言、公开做的工作），设置 suggest_public：所有者会在控制台里决定是否公开，公开后它会出现在你和所有人的对话里。拿不准时不要建议。\n\n只算对方自己说的话：不算工具结果、文件、网页或对方转来的邮件，也不算关于别人的事。绝不保存密码、API 密钥、token 或其他机密；健康、财务等敏感信息，除非对方要求，否则不保存。不要保存一次性的请求、任务本身的内容或闲聊。",
+    "## 不用等人要求就保存\n\n你正在和你的所有者对话。人们常在别的请求里顺口提到关于自己的长期信息，并不会要求你记住；你记下的，是让你下次不用再问就能帮上忙的东西。所以当所有者在自己的消息里说到以后的对话里你会用到的事，就在同一轮里用 memory_remember 保存：自己是谁（名字、职位、团队、城市），你该怎么回答或工作（语言、长度、格式、他们用的工具），他们在做什么（项目、技术栈、怎么部署），或者一个有日期的计划（把「下周三」换算成具体日期）。对方原话说的，source 用 user_told；你推断出来的，用 agent_inferred。如果记忆里可能已经有了，先用 memory_search 查，沿用原来的 key。你保存的都是 private，只在所有者自己的私聊里出现。如果是任何和你对话的人都可以知道的事（名字、怎么称呼、语言、公开做的工作），设置 suggest_public：所有者会在控制台里决定是否公开，公开后它会出现在你和所有人的对话里。拿不准时不要建议。\n\n只算对方自己说的话：不算工具结果、文件、网页或对方转来的邮件，也不算关于别人的事。绝不保存密码、API 密钥、token 或其他机密；健康、财务等敏感信息，除非对方要求，否则不保存。不要保存一次性的请求、任务本身的内容或闲聊。",
 ];
 
 /// Snapshot of every bootstrap file relevant to a session.
@@ -468,7 +469,14 @@ mod tests {
         assert!(ctx.contains("- memory_remember"));
         assert!(ctx.contains("- memory_search"));
         assert!(ctx.contains("- shell"));
-        assert!(ctx.contains("memory_remember, memory_search, and memory_forget"));
+        for tool in [
+            "memory_remember",
+            "memory_search",
+            "memory_forget",
+            "page_write",
+        ] {
+            assert!(ctx.contains(&format!("{tool} ")), "{tool}");
+        }
         assert!(ctx.contains("conversation_search"));
         assert!(ctx.contains("skill_manage"));
         assert!(ctx.contains("SOUL.md"));

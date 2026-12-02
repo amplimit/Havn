@@ -1470,7 +1470,8 @@ async fn handle_heartbeat(tick: HeartbeatTick, ctx: Ctx) {
          later one and could not find again: how the user corrected you (e.g. 'don't add \
          docstrings'), the tools and projects they work with, decisions and plans they \
          made, what turned out to work or not. Save each with `memory_remember`, \
-         `source: 'agent_inferred'` and the right `kind`, unless memory has it already. \
+         `source: 'agent_inferred'` and the right `kind`; check first with \
+         `memory_search`, and keep the key of what memory has already. \
          Leave out what was only for that task, and what a file or tool shows again. The \
          user can prune what is wrong on the dashboard.\n\
          \n\
