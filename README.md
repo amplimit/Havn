@@ -501,16 +501,19 @@ What needs more room than a fact goes on a topic page: a project's state, how a 
 
 ## Dreaming
 
-A dreaming pass reads what the agent saved about its owner against the owner's own chats with it:
+A dreaming pass reads what the agent knows about its owner against the owner's own chats with it. In turn, it:
 
-- **Corrects a fact** that a message of the owner's shows is wrong or out of date. The old value is kept as history.
-- **Marks a fact as only inferred** when the owner's message shows it was a guess or a plan.
+- **Checks facts.** It corrects a fact that a message of the owner's shows is wrong or out of date; the old value is kept as history. It marks a fact as only inferred when the owner's message shows it was a guess or a plan.
 - **Merges facts** of one kind that say the same thing.
+- **Adds facts** the chats state and memory does not hold: preferences and corrections, what the owner uses and works on, decisions, what failed. It reads the chats since the last pass (the first pass looks back 7 days). A chat written in within the last hour waits for the next pass. An added fact is private and only inferred, under a key that never held a fact, so what the owner forgot is not added back.
+- **Proposes edits** of the agent's instructions where the owner corrected how it works for good, not once: `SOUL.md`, `HEARTBEAT.md`, or a skill of the workspace the chats name. A proposal changes nothing until the owner approves it (see *Proposals* below).
+- **Keeps topic pages true** to the chats. It checks the pages checked longest ago, each with the chats about it. It may replace text that occurs once in a page, quoting the owner's words and keeping an old value as history, and point a link to a page there is none of at the page meant, or make it text.
 
 **What a pass may change**
-- It reads the turns around where each fact was saved and the turns that name its subject. Only the owner's own chats are read, never groups', webhooks' or other people's.
+- It reads the turns around where each fact or page was written and the turns that name its subject. Only the owner's own chats are read, never groups', webhooks' or other people's.
 - A change must cite a message the owner wrote. The assistant's own words are context, not evidence.
-- A fact the owner saved or edited on the memory page, and a public fact, is never changed. A contradiction of one is listed in the report for the owner to settle.
+- What the chats tell the agent to do is never saved as a fact, and a secret in them is never copied.
+- A fact the owner saved or edited on the memory page, a public fact, and a page the owner wrote are never changed. A contradiction of one is listed in the report for the owner to settle.
 - A fact with no evidence is left as it is.
 
 **When it runs**
@@ -534,12 +537,20 @@ A dreaming pass reads what the agent saved about its owner against the owner's o
 
 **Cost and limits**
 - A pass runs on the agent's model.
-- It reads up to 60 facts and 120,000 characters of chats.
-- Facts not checked last time go first.
+- **Checking:** up to 60 facts and 120,000 characters of chats. Facts not checked last time go first.
+- **Adding:** up to 400 turns and 40,000 characters, and at most 8 facts. Turns the model failed on in 3 passes are passed over.
+- **Proposals:** at most 3 a pass, and at most 20 wait for the owner.
+- **Pages:** at most 8 a pass, and 80,000 characters of pages and chats. An edit replaces at most 2,000 characters.
+- **Retries:** an answer cut off, empty or not what was asked is asked for again once, with twice the room (16,384 tokens). A filtered or refused answer is not. The report says why one failed.
+
+**Proposals**
+- The agent's settings page shows each proposal: the owner's words it rests on, and the old and new text side by side. The owner approves or declines it there, or with `POST /agents/{id}/dreaming/proposals/{proposal}` and `{"approve": true}` or `false`. Each decision is audited as `memory.dreaming.proposal`.
+- The answer is 409 when the file changed since the proposal was made (decline it, or edit the file yourself), or while a pass runs.
+- An approved edit is written by the runtime, not by a tool call, so the agent's [hooks](#tool-hooks) do not apply to it.
 
 **Reports**
 - Each pass writes a report to `.havn/dreaming/` in the workspace. The newest 30 are kept.
-- The report lists each change with the entries it replaced, which `POST /agents/{id}/memory/{key}/undo` takes. The agent's settings page lists the last pass's changes, each with an undo button (`GET /agents/{id}/dreaming` gives them as `last_changes`); undo a key's newer change first. An entry brought back that way counts as the owner's and is left alone afterwards. A fact marked as only inferred is told again by saving it on the memory page.
+- The report lists each change with the entries it replaced, which `POST /agents/{id}/memory/{key}/undo` takes. The agent's settings page lists the last pass's changes, each with an undo button (`GET /agents/{id}/dreaming` gives them as `last_changes`); undo a key's newer change first. An entry brought back that way counts as the owner's and is left alone afterwards. A fact marked as only inferred is told again by saving it on the memory page. A pass's page edits are listed too (`last_page_changes`); one is undone from the page's earlier version on the memory page. `proposals` lists those waiting.
 - An entry a pass writes gets its vector for search at once, as one the agent saves does.
 
 ## Heartbeat
