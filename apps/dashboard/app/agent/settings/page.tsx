@@ -2036,12 +2036,14 @@ function DreamingEditor({ agentId }: { agentId: string }) {
         dreaming
       </h3>
       <p className="mb-3 text-sm" style={{ color: "var(--color-body)" }}>
-        The agent reads what it saved about you against your own chats with it: it corrects what
-        you have since said differently, marks what you only guessed, and merges what it saved
-        twice. What you saved or edited on the memory page is never changed; a contradiction of it
-        is listed in the report for you. It runs on the agent&apos;s model, when you wrote since the
-        last pass and the agent has had no message for a while. Left to the gateway, a setting
-        follows the gateway settings page.
+        The agent reads what it knows about you against your own chats with it: it corrects what
+        you have since said differently, marks what you only guessed, merges what it saved twice,
+        adds what you said and it did not save, and keeps its topic pages true. Where you
+        corrected how it works, it proposes an edit of its instructions, made only when you
+        approve it here. What you saved or edited on the memory page is never changed; a
+        contradiction of it is listed in the report for you. It runs on the agent&apos;s model,
+        when you wrote since the last pass and the agent has had no message for a while. Left to
+        the gateway, a setting follows the gateway settings page.
       </p>
       {error && (
         <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-ruby)" }}>
