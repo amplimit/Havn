@@ -110,7 +110,7 @@ pub async fn delete(id: &str) -> anyhow::Result<()> {
         .await
         .with_context(|| format!("deleting team {team_id}"))?;
     drop(lock);
-    println!("deleted team {team_id} (members and team-scoped roles cascaded)");
+    println!("deleted team {team_id} (members, team-scoped roles and credentials cascaded)");
     Ok(())
 }
 

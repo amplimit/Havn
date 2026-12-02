@@ -171,7 +171,7 @@ pub async fn delete(id: &str) -> anyhow::Result<()> {
     // agents in between.
     let lock = lock_db()?;
     // Hard-delete. FK cascades on agents.owner_id wipe the user's
-    // agents, on credentials they take their credentials, on
+    // agents, a trigger of migration 0032 their credentials, on
     // credential_usages the usage rows, and the user's audit rows go too.
     // team_memberships go too. Counted and deleted in one transaction, so
     // no agent is created in between.
