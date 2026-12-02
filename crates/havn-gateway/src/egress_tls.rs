@@ -7,8 +7,8 @@
 //! the host made by that CA, offers HTTP/1.1 only, and sends each request
 //! on over TLS verified against the system's roots. It puts a value in
 //! only where a credential goes, and only for a placeholder that is all of
-//! it: `Authorization` after its scheme (Basic decoded, as user or
-//! password), the whole value of a header that carries keys
+//! it: `Authorization`, as all of it or after its scheme (Basic decoded,
+//! as user or password), the whole value of a header that carries keys
 //! ([`KEY_HEADERS`]), or of a query parameter named as one
 //! ([`KEY_PARAMETERS`]). A request with a placeholder anywhere else in its
 //! head (the path, another header, other text) is refused, and a body is
@@ -445,8 +445,11 @@ const KEY_PARAMETERS: [&str; 6] = [
 ];
 
 /// Headers other than `Authorization` a value is put in: those APIs carry
-/// keys in, which a host does not store or show back.
-pub const KEY_HEADERS: [&str; 15] = [
+/// keys in. A host may still show a value back in a response body, which
+/// the proxy does not touch, so a secret should be bound only to the hosts
+/// that use it. `X-Vault-Token` is not here: Vault answers a token's lookup
+/// with the token.
+pub const KEY_HEADERS: [&str; 14] = [
     "x-api-key",
     "api-key",
     "apikey",
@@ -461,7 +464,6 @@ pub const KEY_HEADERS: [&str; 15] = [
     "x-shopify-access-token",
     "x-rapidapi-key",
     "x-auth-key",
-    "x-vault-token",
 ];
 
 /// `query` with the value put in each parameter named as a key whose value
@@ -531,11 +533,15 @@ fn escaped(value: &str, lower: bool) -> String {
 }
 
 /// What a header carries in place of placeholders, put only where a
-/// credential goes: the credentials of `Authorization` after its scheme
-/// (Basic decoded, as user or password), and the whole value of one of
-/// [`KEY_HEADERS`].
+/// credential goes: `Authorization` as all of it, or its credentials after
+/// its scheme (Basic decoded, as user or password), and the whole value of
+/// one of [`KEY_HEADERS`].
 fn credential(name: &header::HeaderName, text: &str, bound: &[Bound]) -> Option<String> {
     if *name == header::AUTHORIZATION {
+        // Some APIs take a bare key, with no scheme.
+        if let Some(b) = whole(text.trim(), bound) {
+            return Some(b.value.clone());
+        }
         let (scheme, credentials) = text.split_once(' ')?;
         let credentials = credentials.trim();
         if scheme.eq_ignore_ascii_case("basic") {
@@ -675,6 +681,7 @@ mod tests {
             ("x-title", format!("my token is {PLACEHOLDER}")),
             ("content-type", PLACEHOLDER.to_string()),
             ("cookie", format!("t={PLACEHOLDER}")),
+            ("x-vault-token", PLACEHOLDER.to_string()),
         ]);
         assert_eq!(headers["authorization"], "Bearer ghp_Real/Value+1");
         assert_eq!(headers["x-api-key"], "ghp_Real/Value+1");
@@ -684,6 +691,7 @@ mod tests {
             format!("my token is {PLACEHOLDER}").as_str()
         );
         assert_eq!(headers["content-type"], PLACEHOLDER);
+        assert_eq!(headers["x-vault-token"], PLACEHOLDER);
         assert_eq!(headers["cookie"], format!("t={PLACEHOLDER}").as_str());
 
         let basic = |pair: &str| {
@@ -721,6 +729,23 @@ mod tests {
         assert_eq!(
             put_in_query(&format!("token=x{PLACEHOLDER}"), &github()),
             None
+        );
+    }
+
+    #[test]
+    fn authorization_takes_a_bare_key() {
+        let headers = sent(&[("authorization", PLACEHOLDER.to_string())]);
+        assert_eq!(headers["authorization"], "ghp_Real/Value+1");
+        let root = "/".parse::<hyper::Uri>().unwrap();
+        assert_eq!(misplaced(&root, &headers, &github()), None);
+        let headers = sent(&[("authorization", format!("token {PLACEHOLDER}"))]);
+        assert_eq!(headers["authorization"], "token ghp_Real/Value+1");
+        // Within other text it is left, so the request is refused.
+        let headers = sent(&[("authorization", format!("{PLACEHOLDER}x"))]);
+        assert_eq!(headers["authorization"], format!("{PLACEHOLDER}x").as_str());
+        assert_eq!(
+            misplaced(&root, &headers, &github()).as_deref(),
+            Some("github")
         );
     }
 
