@@ -1,8 +1,8 @@
 # Havn
 
 [![Release](https://img.shields.io/github/v/release/amplimit/Havn?sort=semver)](https://github.com/amplimit/Havn/releases/latest)
-[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](../LICENSE)
-[![Rust](https://img.shields.io/badge/rust-1.94%2B-orange.svg?logo=rust)](../rust-toolchain.toml)
+[![License](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](../LICENSE)
+[![Rust](https://img.shields.io/badge/rust-1.100%2B-orange.svg?logo=rust)](../rust-toolchain.toml)
 [![Platform](https://img.shields.io/badge/platform-linux-lightgrey.svg?logo=linux&logoColor=white)](#key-features)
 [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/amplimit/Havn)
 
@@ -58,7 +58,7 @@ havn 是一个自托管服务器，运行一个网关和每个用户各自的 Ag
 
 - **操作系统** — 仅支持 Linux，推荐 Ubuntu 24.04 LTS。Agent 隔离依赖内核特性（user namespaces、Landlock ≥ 5.13、seccomp、cgroup v2），macOS/Windows 上没有对应机制。
 - **网络工具** — 网关主机上需要 `iptables`（nft 或 legacy 后端）、`ip`（iproute2）和 `nsenter`（util-linux），用于为 Agent 提供出站网络。缺少 `iptables` 或 `nsenter` 时网关仍可启动，但所有 Agent 都没有网络访问；缺少 `ip` 时网关拒绝启动（它要检查 Agent 地址池的主机路由）。`install.sh` 会在缺失时通过 apt 安装它们；`havn doctor` 会检查它们。精简镜像和容器镜像（例如 Docker `ubuntu:24.04`）通常没有 `iptables` 和 `iproute2`。
-- **Rust** — 1.94+，仅从源码构建时需要（另需 C 编译器和 libc 头文件，例如 `build-essential`）。安装脚本默认下载预构建的静态二进制，因此无需工具链。
+- **Rust** — 1.100+，仅从源码构建时需要（另需 C 编译器和 libc 头文件，例如 `build-essential`）。安装脚本默认下载预构建的静态二进制，因此无需工具链。
 - **Node.js** — 22.13+（仅 Dashboard 需要）
 
 <a id="install-prebuilt--no-toolchain-no-compile"></a>
@@ -317,7 +317,7 @@ havn 是**基础设施，而不是 SaaS**。判断标准：这件事是否需要
 - 如果 Landlock 不可用（需要内核 5.13+，且 `lsm=` 列表中包含 `landlock`；`havn doctor` 会检查），Agent 不会启动。若仍要在这类内核上运行不受文件系统限制的 Agent，请以 `HAVN_ALLOW_NO_LANDLOCK=1` 启动网关
 - Agent 无法创建 user 命名空间（带 `CLONE_NEWUSER` 的 `unshare`/`clone` 会以 `EPERM` 失败；`clone3` 返回 `ENOSYS`，调用方因而回退到 `clone`），这样 user 命名空间向非特权进程开放的那部分内核代码就不在其可及范围内。工作负载需要嵌套 user 命名空间的能力包（如 Chromium 的沙箱）需要设置 `[seccomp] allow_extra = ["user_namespaces"]`
 - 工具启动的每个进程（Shell 命令，以及用于自动提交的 git）都运行在嵌套于运行时之下的 Landlock 域中，因此无法读取 MCP 服务器（它们留在运行时的域中）的环境变量或内存，也无法读取其 `/proc/<pid>/fd` 和 `cwd`。但它仍能看到这些进程的命令行（通过 `env` 而不是 `args` 向 MCP 服务器传递密钥，最好写成 `secret:<name>`；参见[工具密钥](#secrets-for-tools)），并且可以读写任一 MCP 服务器 `extra_paths_rw`/`extra_paths_ro` 下的文件——Agent 的每个进程都能使用这些路径。MCP 服务器代表 Agent 运行的代码（例如运行 Agent 仓库中钩子的 git 服务器、执行命令的服务器）留在运行时的域中，因此不要把这类服务器与持有密钥的服务器同时分配给同一个 Agent。每次工具调用都有独立的域：命令无法读取先前调用遗留运行的进程的上述 `/proc` 条目，不过 `ps`、`kill` 和 `pkill` 仍然可用
-- Agent 的网络访问有三种设置（`network_policy.egress_allowed` 和 `egress_proxy`，位于 Agent 设置页）：关闭；仅允许的域名，经由网关的出站代理；或所有公网地址。走代理时，Agent 的命名空间没有越过网关主机的路由，发往非本主机地址的流量一律丢弃，其工具会获得指向 `http://<其链路的主机地址>:<[network] egress_proxy_port>`（913）的 `HTTP_PROXY`/`HTTPS_PROXY`。网关在启动 Agent 前绑定该端口，绑定失败则不会启动；过滤入站流量的主机防火墙（ufw、firewalld）必须允许 Agent 地址池访问它。代理会隧道转发 HTTPS（`CONNECT`，端口 443），并将普通 HTTP（端口 80，仅支持带 `Content-Length` 的请求体）转发到允许域名的公网地址；被阻止的域名会被拒绝；对于既不在允许列表也不在阻止列表中的域名，会在 Dashboard 聊天中询问所有者：允许 10 分钟、始终允许（加入 Agent 的允许域名）或拒绝。拒绝的结果保持 10 分钟，且一个 Agent 每分钟最多发起 5 个新询问。常见软件包源（PyPI、npm、crates.io、Go proxy、GitHub、Debian 和 Ubuntu 软件源）的列出主机会合并在一起询问，并注明来源名称。无人回答的询问在 5 分钟后被拒绝；所有回答以 `egress.domain` 记入审计。代理检查的是工具请求的主机名，而不是 TLS 隧道中实际承载的内容：按内部 `Host` 路由请求的服务（共享 CDN 上的域前置）可以访问其背后的其他站点，因此只允许那些你愿意放行其背后一切的域名。今后新建的 Agent 默认采用 `[network] default_egress`（除非设为 `off` 或 `all`，否则为 `allowlist`），除非其配置另有指定；已有 Agent 保持原设置，修改在 Agent 下次启动时生效。走代理时，不遵循代理变量的工具（例如 Node 内置的 `fetch`）或使用其他协议的工具（基于 SSH 的 git）没有网络。运行时自身与远程 MCP 服务器的连接同样经由代理（参见[远程服务器](#remote-servers)）。远程服务器的 OAuth 则不经由代理：为了连接和刷新，网关自己向该服务器及其授权服务器发送 https 请求，只发往公网地址，且只针对 Agent 网络可达的服务器。启用 `trust_header` 时，除非运维者设置 `[mcp] remote = "on"`，否则远程服务器处于关闭状态，因为每个成员都能选择这些主机。
+- Agent 的网络访问有三种设置（`network_policy.egress_allowed` 和 `egress_proxy`，位于 Agent 设置页）：关闭；仅允许的域名，经由网关的出站代理；或所有公网地址。走代理时，Agent 的命名空间没有越过网关主机的路由，发往非本主机地址的流量一律丢弃，其工具会获得指向 `http://<其链路的主机地址>:<[network] egress_proxy_port>`（913）的 `HTTP_PROXY`/`HTTPS_PROXY`。网关在启动 Agent 前绑定该端口，绑定失败则不会启动；过滤入站流量的主机防火墙（ufw、firewalld）必须允许 Agent 地址池访问它。代理会隧道转发 HTTPS（`CONNECT`，端口 443），并将普通 HTTP（端口 80，仅支持带 `Content-Length` 的请求体）转发到允许域名的公网地址；被阻止的域名会被拒绝；对于既不在允许列表也不在阻止列表中的域名，会在 Dashboard 聊天中询问所有者：允许 10 分钟、始终允许（加入 Agent 的允许域名）或拒绝。拒绝的结果保持 10 分钟，且一个 Agent 每分钟最多发起 5 个新询问。常见软件包源（PyPI、npm、crates.io、Go proxy、GitHub、Debian 和 Ubuntu 软件源）的列出主机会合并在一起询问，并注明来源名称。无人回答的询问在 5 分钟后被拒绝；所有回答以 `egress.domain` 记入审计。代理检查的是工具请求的主机名，而不是 TLS 隧道中实际承载的内容（为放入受保护密钥而由它自己打开的隧道除外，参见[工具密钥](#secrets-for-tools)）：按内部 `Host` 路由请求的服务（共享 CDN 上的域前置）可以访问其背后的其他站点，因此只允许那些你愿意放行其背后一切的域名。今后新建的 Agent 默认采用 `[network] default_egress`（除非设为 `off` 或 `all`，否则为 `allowlist`），除非其配置另有指定；已有 Agent 保持原设置，修改在 Agent 下次启动时生效。走代理时，不遵循代理变量的工具（例如 Node 内置的 `fetch`）或使用其他协议的工具（基于 SSH 的 git）没有网络。运行时自身与远程 MCP 服务器的连接同样经由代理（参见[远程服务器](#remote-servers)）。远程服务器的 OAuth 则不经由代理：为了连接和刷新，网关自己向该服务器及其授权服务器发送 https 请求，只发往公网地址，且只针对 Agent 网络可达的服务器。启用 `trust_header` 时，除非运维者设置 `[mcp] remote = "on"`，否则远程服务器处于关闭状态，因为每个成员都能选择这些主机。
 - 有出站网络的 Agent 只能访问公网：发往网关主机（包括 Docker 发布的端口）、其他 Agent、私有地址、链路本地地址（包括云元数据服务）、CGNAT 和保留地址的流量，会在 `mangle PREROUTING` 中先于任何其他防火墙规则被丢弃，且 Agent 链路的主机端没有 IPv6。配置的 `agent_dns` 服务器仍可通过 53 端口访问，即使它们运行在网关主机上；Agent 可以访问的其他内网地址请列在 `[network] agent_private_access = ["10.0.5.20", "192.168.1.0/24"]` 中。如果这些规则无法安装（没有 `iptables`），Agent 将完全没有网络。`firewall-cmd --reload` 或类似的清空操作会移除这些规则；此后启动的 Agent 在网关重启前都没有网络。将 53 端口重定向到本地解析器的全局规则也会破坏 Agent 的 DNS，因为重定向后的目标已不再是 `agent_dns` 服务器
 - 即使对没有出站网络的 Agent，搜索查询也会离开主机：`web_search` 会将其发送到搜索后端，因此 Agent 可能把工作区中的数据放进查询里。对数据不得外泄的 Agent，请关闭 `can_search_web`
 - `web_fetch` 请求同样会离开主机。Agent 只能读取用户发给它的 URL、搜索结果和已读页面上的链接，或其允许域名下的地址，因此无法把工作区数据塞进自己编造的 URL。但被访问的页面仍能看到请求，恶意页面也能诱导 Agent：一个提供大量链接页面的站点，可以通过 Agent 每次选择哪个链接，在每用户速率限制之内逐步套取其数据。只允许那些你信任不会回显 URL 或任意重定向的域名。对完全不应访问网络的 Agent，请关闭 `can_fetch_web`。没有出站网络时，沙箱本身仍然没有网络：`web_fetch` 不是 Shell 命令下载文件的途径
@@ -481,9 +481,11 @@ Agent 的工具可以获得令牌和密钥，而无需把它们放进聊天或�
 - **替换。** Agent 每个密钥的值在所有工具的输出中（shell、后台进程、文件、MCP 服务器、网关工具）都会被替换为 `[secret:<name>]`，然后才交给模型、审核调用的所有者或聊天；Dashboard 显示的步骤中、运行时日志中（包括 MCP 服务器的 stderr）也是如此。匹配时既按原样，也按日志字段和 JSON 的转义形式（`\n`、`\"`、`\\`），因此跨多行的密钥也会被替换；相互重叠的值会一起替换。被替换或删除的值在 Agent 的运行时重启之前仍会被替换。分段读取的输出（运行中读取的后台进程，或被截成首尾两部分的输出）不会以某个值的开头结束一段：要么等待其余部分，要么在截断处略去。短于 8 个字符的值不会被替换：替换工具输出中每一个 `1234` 造成的破坏会大于它所隐藏的。经过编码（base64、URL 转义）的值能绕过替换。
 - **写回标记。** `file_write` 和 `file_edit` 会拒绝包含 Agent 某个密钥的 `[secret:<name>]` 的文本：该标记代表从 Agent 读到的内容中替换掉的值，写回它会覆盖文件中的真实值。
 
-Agent 仍然可以使用它拿到的值：打印变量、发往其网络能到达的任何地方、写入文件。只把密钥交给你信任的 Agent，并且只给它需要的变量。
+Agent 仍然可以使用它拿到的值：打印变量、发往其网络能到达的任何地方、写入文件。只把密钥交给你信任的 Agent，并且只给它需要的变量，或者保护它的密钥。
 
-`GET /agents/{id}/secrets` 列出名称、是否已设置、其变量、任何申请，以及被拒绝获得密钥的 MCP 服务器；`PUT /agents/{id}/secrets/{name}` 加上 `{"value": "...", "env": "GH_TOKEN"}`（`env` 可选；密钥设置后若无法添加变量，会返回 409 说明密钥已设置但没有该变量）用于设置；`DELETE /agents/{id}/secrets/{name}` 删除一个密钥或申请；`PUT /agents/{id}/shell-env` 加上 `{"env": {...}}` 替换 shell environment（审计为 `agent.shell_env`，附带变量名）。
+**受保护的密钥。** 开启保护后，Agent 永远不持有值：其运行时为每个密钥获得一个占位符（`havn-secret-<name>-` 加十二位十六进制数字），shell 变量和 `secret:<name>` 引用解析为该占位符；其网络经由出站代理（参见[安全模型](#security-model)），代理照常就新域名进行询问。代理只在发往该密钥所绑定主机的 HTTPS 请求中用值替换占位符；这些主机在设置页面上每个密钥旁设置（须写出完整主机名，例如 `api.github.com`，最多 20 个；不支持通配符，因为对外分配名称的域名，例如 `github.io`，会让值到达任何人都能搭建的主机）。对于发往这类主机的隧道，代理自己应答 Agent 的 TLS，使用网关自有的 CA 为该主机签发的证书（`egress-ca.pem` 和 `egress-ca.key`，位于数据库旁，首次启动时生成，私钥仅运行网关的用户可读），在隧道内使用 HTTP/1.1（也支持 WebSocket 升级），并通过 TLS 将每个请求转发出去，按系统根证书校验对端。它只在凭据所在的位置放入值，且只替换构成该位置全部内容的占位符：`Authorization` 中认证方案之后的部分（`Bearer <placeholder>`；Basic 会先解码，占位符作为用户名或密码，即 git 发送 `https://x-access-token:<token>@github.com/...` 时的形式）、携带密钥的请求头的完整值（`X-Api-Key`、`Api-Key`、`Apikey`、`X-Auth-Token`、`X-Access-Token`、`Private-Token`、`X-Goog-Api-Key`、`X-Subscription-Token`、`Ocp-Apim-Subscription-Key`、`X-Figma-Token`、`DD-API-KEY`、`X-Shopify-Access-Token`、`X-RapidAPI-Key`、`X-Auth-Key`、`X-Vault-Token`；要求把密钥放在其他请求头中的 API 目前还无法使用受保护的密钥），或名为 `key`、`api_key`、`apikey`、`token`、`access_token` 或 `auth_token`（不区分大小写）的查询参数的完整值。请求行或请求头中其他任何位置（路径、其他请求头、夹在其他文本中）出现占位符的请求会以 400 拒绝，请求体则永远不会被改动：放进请求体的值可能被提交到 Agent 能读回的地方，例如消息的文本、文件的名称或类型、对象的元数据、gist，或另一个服务会去抓取的 URL；要求把密钥放在路径中的 API（Telegram 的 `/bot<token>/`）无法使用受保护的密钥。请求必须恰好带有一个 `Host`，且须指明隧道的主机，并带着它转发出去。绑定关系对每个请求重新读取，因此被删除、修改或解除绑定的密钥此后不会进入任何请求，在已打开的隧道中也是如此。在响应头中，值会被还原为其占位符，包括原样的、URL 转义的（大小写均可）和 base64 编码的（标准或 URL 安全字母表，有无填充均可；位于更长 base64 文本中的除外）；把请求回显到响应体中的主机会暴露值，因此只把密钥绑定到使用它的主机。其他所有隧道仍和以前一样，代理不解密，也看不到其中的内容。Agent 的工具通过 `SSL_CERT_FILE`、`CURL_CA_BUNDLE`、`REQUESTS_CA_BUNDLE`、`PIP_CERT`、`GIT_SSL_CAINFO`、`NODE_EXTRA_CA_CERTS` 和 `DENO_CERT` 信任该 CA，这些变量指向一个包含系统根证书和该 CA 的文件（工作区中的 `.havn/egress-ca.pem`）；远程 MCP 服务器的连接同样信任它。受保护时，未绑定任何主机的密钥在哪里都不起作用；由工具自行校验而不发送出去的密钥（例如校验令牌格式的 CLI）无法使用：页面会说明这一点。远程 MCP 服务器的 OAuth 令牌不在保护范围内：运行时仍像以前一样持有它们。保护由 Agent 的所有者按 Agent 设置（`config.protect_secrets`），或在 config.toml 中以 `[secrets] protect = true` 对每个 Agent 开启（也可在 Dashboard 的网关设置 `/settings/secrets` 中开启，启用 `trust_header` 时除外），此时任何所有者都无法关闭；保护需要出站代理，因此没有出站代理的网关无法保护密钥，两个页面都会说明这一点。保护从 Agent 下次启动时生效，因为其网络和工具对证书的信任在启动时设定；在此之前，页面会说明正在运行的 Agent 是如何启动的。`secret_request` 工具会告知受保护的 Agent：它持有的是占位符，以及占位符在哪里有效。
+
+`GET /agents/{id}/secrets` 列出名称、是否已设置、其变量和主机、任何申请、被拒绝获得密钥的 MCP 服务器，以及 Agent 的保护状态；`PUT /agents/{id}/secrets/{name}/hosts` 加上 `{"hosts": [...]}` 把密钥绑定到主机（审计为 `secret.hosts`）；`GET`/`PUT /settings/secrets` 加上 `{"protect": true}` 保护每个 Agent 的密钥（审计为 `secrets.protect.changed`）；`PUT /agents/{id}/secrets/{name}` 加上 `{"value": "...", "env": "GH_TOKEN"}`（`env` 可选；密钥设置后若无法添加变量，会返回 409 说明密钥已设置但没有该变量）用于设置；`DELETE /agents/{id}/secrets/{name}` 删除一个密钥或申请；`PUT /agents/{id}/shell-env` 加上 `{"env": {...}}` 替换 shell environment（审计为 `agent.shell_env`，附带变量名）。
 
 <a id="skills"></a>
 ## 技能
@@ -506,6 +508,77 @@ Agent 启动时，运行时读取每个 `skills/*/SKILL.md` 并在 Agent 的数�
 - **手动安装技能**：将技能目录复制到工作区的 `skills/` 中（默认为网关所属用户的 `~/.local/share/havn/agents/<agent-id>/workspace/skills/`，位于 `workspace_root` 下），将其属主设为工作区的属主（`chown -R --reference=<workspace> <workspace>/skills/<name>`），然后重启 Agent（`havn agent stop <agent-id> && havn agent start <agent-id>`）。手动删除的技能目录仍会留在索引中：请改为让 Agent 通过 `skill_manage` 删除。
 - **整理器。**每 7 天，在 Agent 已有 2 小时没有收到消息时，整理器会执行一轮：将 90 天未使用且使用次数少于 5 次的技能归档，移动到工作区的 `.archive/<name>/`；然后请模型给出合并重叠技能的方案，写入每个合并后的技能，并归档被合并的技能。置顶的技能不参与这两步。每轮都会在工作区的 `.curator/` 中写入一份报告。
 - Dashboard 中 Agent 的**技能**页面列出其活跃和已归档的技能及其使用次数和最近使用时间，可以置顶和取消置顶（`POST /agents/{id}/skills/{name}/pin` 和 `/unpin`，需 Agent 正在运行），并展示整理器的报告。
+
+<a id="topic-pages"></a>
+## 主题页面
+
+比一条事实需要更多篇幅的内容放在主题页面上：项目的状态、某套配置如何运作、做了什么决定以及原因。
+
+- **页面。** 每个主题一个页面，以 slug 命名（小写字母、数字和 `-`）。每个页面有标题、一行摘要和可选的领域（domain），并用 `[[slug]]` 链接到其他页面。
+- **Agent 的工具。** Agent 用 `page_write` 写页面，用 `page_read` 读页面；`page_read` 还会列出该页面链接到的页面，以及链接到该页面的页面。要修改已存在的页面，`page_write` 需要提供 `page_read` 给出的版本，因此在此期间被改过的页面不会被覆盖。`page_forget` 遗忘一个页面。
+- **搜索。** 在所有者自己的私聊中，`memory_search` 会像查找事实一样按词语查找页面，除非请求只查找某几类事实。
+- **索引。** 与已保存的事实一样，页面索引出现在所有者的每个私聊中：每个页面一行，按领域分组。它列出最近写入的页面，最多 200 个、8,000 个字符，还有更多时会注明。页面本身在需要时才读取。
+- **谁能修改。** 页面是私有的。只有所有者的对话能写入或遗忘页面。在其他人的对话中，`page_read` 需等待所有者审核，与 `memory_search` 相同。
+- **历史。** 每次写入都会保留被替换的版本，遗忘时保留最后一个版本；每个页面保留最新的 20 个版本。
+- **大小限制。** 一个页面最多 100 KB，一个 Agent 最多保留 500 个页面。
+
+<a id="dreaming"></a>
+## 记忆沉淀（Dreaming）
+
+一轮沉淀会对照所有者自己与 Agent 的聊天，检查 Agent 所知道的关于其所有者的内容。它依次：
+
+- **检查事实。** 所有者的某条消息表明某条事实有误或已过时，就更正它，旧值作为历史保留。所有者的消息表明某条事实只是猜测或计划，就将其标记为仅属推断。
+- **合并事实**：同一类别中表达同一内容的事实。
+- **补充事实**：聊天里说过、记忆中却没有的内容，包括偏好和纠正、所有者使用和从事的东西、做过的决定、失败过的做法。它读取尚未读过的回合（第一轮回看 7 天）。所有者在最近一小时内写过消息的聊天留给之后的一轮，该聊天第一个未读回合之后的回合也一样。补充的事实是私有的、仅属推断，且所用的键从未存过事实，因此所有者让它遗忘的内容不会被加回来。
+- **提出修改建议**：所有者纠正了 Agent 的工作方式、而且是长期的而非一次性的，就建议修改 Agent 的指令，即 `SOUL.md`、`HEARTBEAT.md`，或聊天中提到的工作区技能。它读取的回合与补充事实相同。所有者批准之前，建议不会改动任何东西（见下文*修改建议*）。
+- **让主题页与聊天保持一致。** 它检查最久未检查的页面，每个页面连同与之相关的聊天一起读取。它可以替换页面中只出现一次的文字，引用所有者的原话，并把旧值作为历史保留。指向不存在页面的链接，会改为指向它本来要指的页面，或改为纯文本。
+
+**一轮可以改动什么**
+- 它读取每条事实或每个页面写入时前后的回合，以及提到其主题的回合。只读取所有者自己的聊天，从不读取群聊、Webhook 或其他人的聊天。
+- 更正、补充、页面修改或修改建议都必须引用所有者写的一条消息。助手自己的话只是上下文，不是证据。
+- 聊天中要求 Agent 去做的事永远不会被存为事实，其中的机密也永远不会被复制。
+- 所有者在记忆页面上保存或编辑过的事实、公开事实，以及所有者写的页面，永远不会被改动。与其中某项矛盾之处会列在报告中，由所有者处理。
+- 没有证据的事实保持原样。
+
+**何时运行**
+- 网关每 15 分钟询问一次每个运行中的 Agent。以下三个条件都满足时开始一轮：
+  - 最近 `every_hours` 内没有运行过；
+  - Agent 已有 `idle_minutes` 没有收到消息；
+  - 所有者自上一轮以来写过消息。
+- 每次（每 15 分钟一次的）询问最多开始 4 轮，其余的等待下一次询问。以这种方式开始的一轮以 `memory.dreaming.started` 记入审计，附带 `"by": "schedule"`。
+- **网关的默认值**位于 config.toml：
+
+  ```toml
+  [dreaming]
+  every_hours = 24   # 0：不运行，除非 Agent 设置了自己的值
+  idle_minutes = 60
+  ```
+
+  该段缺失时即使用这些默认值。网关设置页面可以修改它们（启用 `trust_header` 时除外），对该文件的编辑无需重启即可生效。
+- **每个 Agent 自己的设置：** Agent 可以在 `config.dreaming` 中设置其中任意一项，通过其设置页面或 `PATCH /agents/{id}`。它设置的每一项都会取代网关的值，未设置的则沿用网关的值。`PATCH` 会整体替换 `dreaming` 对象，因此要保留两项就要同时发送两个字段，发送 `{"dreaming": null}` 则重新沿用网关的值。
+- `every_hours` 最大为 720，`idle_minutes` 最大为 10080。
+- Agent 设置页面上的 **run now**，或 `POST /agents/{id}/dreaming`，会在 Agent 运行时开始一轮（以 `memory.dreaming.started` 记入审计）。`GET` 返回是否有一轮正在运行、上一轮何时运行及其报告。
+
+**开销与限制**
+- 一轮使用 Agent 的模型。
+- **检查：** 最多 60 条事实和 120,000 个字符的聊天。从未检查过的事实优先，其次是最久未检查的。所有者设置的事实排在最后，只用来发现矛盾。
+- **补充：** 最多 400 个回合、40,000 个字符（超出的回合等待下一轮），最多补充 8 条事实。模型连续 3 轮都处理失败的回合会被跳过。
+- **修改建议：** 每轮最多 3 条，最多 20 条等待所有者处理。
+- **页面：** 每轮最多 8 个页面，页面和聊天合计 80,000 个字符。一次修改最多替换 2,000 个字符，替换后的文字也最多 2,000 个字符。
+- **重试：** 被截断、为空或不符合要求的回答会再请求一次，空间加倍（16,384 个 token）。被过滤或拒绝的回答、停在停止序列上的回答，以及调用失败，都不会重试。报告会写明失败原因。
+
+**修改建议**
+- **可以修改什么。** 只有当 `SOUL.md` 是 Agent 的人设文件时才会建议修改它。技能是聊天中提到的至多 3 个技能之一，且只能修改正文：名称和描述保持不变。
+- **处理。** Agent 的设置页面会显示每条建议：它所依据的所有者原话，以及并排显示的旧文本和新文本。所有者在那里批准或拒绝，也可以用 `POST /agents/{id}/dreaming/proposals/{proposal}` 并发送 `{"approve": true}` 或 `false`。每次决定都以 `memory.dreaming.proposal` 记入审计。
+- **错误。** 自提出建议以来文件已被修改（拒绝它，或自己编辑文件）、有一轮正在运行，或 Agent 未在运行时，返回 409。没有这条建议时返回 404。
+- **何时生效。** 批准的 `SOUL.md` 修改从 Agent 下次启动时生效。`HEARTBEAT.md` 或技能的修改立即生效；向空的 `HEARTBEAT.md` 添加内容会启动心跳。
+- **钩子。** 批准的修改由运行时写入，而不是通过工具调用，因此 Agent 的[钩子](#tool-hooks)不适用于它。
+
+**报告**
+- 每一轮都会在工作区的 `.havn/dreaming/` 中写入一份报告，保留最新的 30 份。
+- 报告列出每处改动及其替换掉的条目，这些条目可交给 `POST /agents/{id}/memory/{key}/undo`。Agent 的设置页面列出上一轮的改动，每处都有撤销按钮（`GET /agents/{id}/dreaming` 以 `last_changes` 给出它们）；同一个键要先撤销较新的改动。以这种方式恢复的条目算作所有者的，此后不会再被改动。要重新确认被标记为仅属推断的事实，在记忆页面上保存它即可。`GET` 还以 `proposals` 给出等待处理的修改建议。
+- 一轮对页面的修改列在报告和 `last_page_changes` 中。要撤销其中一处，在记忆页面上打开该页面，对它的较早版本使用 **edit from this version**，然后保存。此后该页面算作所有者的，在 Agent 再次写入它之前，各轮都不会改动它。
+- 一轮写入的条目会立即生成用于搜索的向量，与 Agent 自己保存的条目一样。
 
 <a id="heartbeat"></a>
 ## 心跳
@@ -838,7 +911,7 @@ Agent 只能通过 `[[bindings]]` 绑定给它的渠道账号发送消息。若�
 
 在每个对话中，Agent 一次只回复一条消息。在它回复期间发来的消息会排队，在这次回复之后按顺序回复（最多排队 20 条；渠道用户会被告知消息已排队）。回复进行中时，Dashboard 聊天里有一个停止按钮；在渠道对话中，`/stop`（或 `/stop@botname`）可以停止回复：Agent 会结束正在进行的模型调用或工具调用，并终止正在运行的 shell 命令所启动的进程。保留下来的回复是模型已经写出的文本，后跟一个空行和 `(stopped)`；如果模型还没写出任何内容，则只有 `(stopped)`。这包括进行中的模型调用已经写出的内容：网关停止从提供商读取并保留这些内容，该调用的推理过程与回复的其他步骤放在一起（在 Dashboard 聊天中显示），而它已经指定的工具调用不会执行。在聊天应用中，这需要能边写边显示回复的适配器（从 v0.2.15 起，Telegram 和 Discord）：回复以一条消息（“Replying…”）出现，并随着文本到来而编辑（大约每秒一次，在应用限制机器人编辑次数的地方更少，例如 Telegram 群组），下方有一个 **Stop** 按钮，作用与 `/stop` 相同，能使用它的人也相同；完整的回复取代它，按钮随之消失。超过一条消息长度的回复在下一条中继续；模型在工具调用之前写出的文本单独保留为一条消息，回复在其下方继续。如果模型调用的文本当前没有展示给任何人（没有打开标签页的 Dashboard 聊天、适配器不能边写边显示回复的聊天应用，或在 v0.2.15 之前启动的 Agent），则不会被中途截断：它会执行完毕，其文本被丢弃，与 v0.2.13 之前的网关或 Agent 的行为相同。排队的消息会在之后得到回复。
 
-每个用户可以与一个 Agent 进行多个聊天。Dashboard 聊天会在对话旁按最近时间顺序列出这些聊天：“new chat”会开启一个新聊天；聊天可以重命名或删除：删除时会一并删除其中的消息和在其中发送的文件（用户上传到 Agent 收件箱的文件，连同其文本、转写、为显示而生成的副本以及扫描件的页面图片，除非删除时其他聊天的某条消息引用了它们或它们所属的文件，包括 Agent 已收到、尚未记录的消息；以及 Agent 发送的文件；不会通过链接删除任何文件），但不会删除 Agent 保存到记忆中或写入其工作区其他位置的内容。**export** 会把当前屏幕上的聊天导出为 Markdown，或导出为 JSON（包含每条消息及其携带的文件名），导出内容来自屏幕上显示的分支，最多为最新的 500 条消息。在渠道对话中，`/new`（或 `/new@botname`）会开启一个新聊天，之前的聊天会被保留。每个聊天有各自的历史、队列、停止按钮和“approve for this conversation”批准记录；Agent 在某个聊天中安排的任务会在该聊天中报告，结果也保存在该聊天的历史中；在渠道中发送 `/stop` 会停止该发送者任一聊天中正在进行的回复。删除聊天会停止其回复并丢弃其排队的消息；Agent 的记忆由所有聊天共享。`conversation_search` 用于查找过去的消息：对 Agent 的所有者，范围是他发过消息的所有聊天（Dashboard，以及关联到他的聊天应用账号）；对其他人，仅限其本人的聊天；在群中，仅限该对话的聊天（若帖子是独立对话，则为该帖子自己的聊天），所有者也是如此。Agent 保存的每条事实要么是私有的，要么是公开的。关于其所有者的私有事实（他是谁、喜欢什么、在做什么）会出现在所有者在任何渠道上的每个私聊中，但绝不会出现在群聊中；在其他地方，Agent 只能通过 `memory_search` 获取它们，而该工具需要等待所有者审核，除非所有者已允许（见“他人对话中的工具”）。公开事实是任何能与机器人对话的人都可以知道的信息（名字、称呼方式、语言、公开的工作），它们会出现在每个聊天的提示词中，包括他人的聊天和群聊，`SOUL.md` 也是如此——即 Agent 设置页面在“bootstrap files”下编辑的文件（定时任务和 Webhook 只有 `SOUL.md`）：最多 100 条，最近使用的排在前面，每条截断为 2,000 个字符，在 4,000 个字符的总量内能放多少放多少（放不下的一条会被略过，后面的仍然会给出），且它们不会过期。Agent 保存的一切都是私有的。在所有者自己的私聊中，Agent 可以建议将某条事实设为公开（`suggest_public`）；只有所有者能在 Dashboard 上把事实设为公开：在保存该事实的那条回复下方，或在记忆页面（可按私有、建议公开和公开筛选）。Agent 只是重复一遍的事实保持原有可见性；Agent 对公开事实的修改会使其退回私有、建议公开的状态，直到所有者批准新文本；Agent 遗忘的事实不再显示。所有者无论朝哪个方向切换，都会以 `memory.visibility` 记入审计日志；而在事实公开期间别人读到的内容无法收回。以上规则针对的是 Agent 的记忆工具：它的文件工具可以修改它自己的文件（包括 `SOUL.md`），允许运行 shell 命令的 Agent 还能修改其数据库，因此在包含不可信内容的聊天中，文件和 shell 访问权限才是真正的边界。重新设为私有的事实，其完整的生命周期从那时起重新计算。`USER.md` 已不再读取：升级时，非空的 `USER.md` 会变成一条公开的 `identity` 事实（键为 `USER.md`），文件被重命名为 `USER.md.bak`（该名称已被占用时为 `USER.md.bak.1` 等）；如果读取或保存失败（会记录日志），则不会再次尝试，文件保持为 `USER.md` 且不被读取；Agent 的文件工具在任何聊天中仍可读取该文件，因此如果其中的内容不应留在工作区，请删除它。所有者在已关联的聊天应用账号上（群聊之外）发送的消息，会像 Dashboard 中的消息一样被记住。聊天功能出现之前的历史记录，成为了各个对话的第一个聊天。
+每个用户可以与一个 Agent 进行多个聊天。Dashboard 聊天会在对话旁按最近时间顺序列出这些聊天：“new chat”会开启一个新聊天；聊天可以重命名或删除：删除时会一并删除其中的消息和在其中发送的文件（用户上传到 Agent 收件箱的文件，连同其文本、转写、为显示而生成的副本以及扫描件的页面图片，除非删除时其他聊天的某条消息引用了它们或它们所属的文件，包括 Agent 已收到、尚未记录的消息；以及 Agent 发送的文件；不会通过链接删除任何文件），但不会删除 Agent 保存到记忆中或写入其工作区其他位置的内容。**export** 会把当前屏幕上的聊天导出为 Markdown，或导出为 JSON（包含每条消息及其携带的文件名），导出内容来自屏幕上显示的分支，最多为最新的 500 条消息。在渠道对话中，`/new`（或 `/new@botname`）会开启一个新聊天，之前的聊天会被保留。每个聊天有各自的历史、队列、停止按钮和“approve for this conversation”批准记录；Agent 在某个聊天中安排的任务会在该聊天中报告，结果也保存在该聊天的历史中；在渠道中发送 `/stop` 会停止该发送者任一聊天中正在进行的回复。删除聊天会停止其回复并丢弃其排队的消息；Agent 的记忆由所有聊天共享。`conversation_search` 查找包含查询中任一词语的过去消息，包含的词越多、词越少见的越靠前（当查询中还有其他词时，“the”、“where”或“在”这类词以及少于三个字母的拉丁字母单词会被略去，数字不会；查询只由这类词组成时，消息须包含全部词语），也查找标题包含全部词语的聊天：对 Agent 的所有者，范围是他发过消息的所有聊天（Dashboard，以及关联到他的聊天应用账号）；对其他人，仅限其本人的聊天；在群中，仅限该对话的聊天（若帖子是独立对话，则为该帖子自己的聊天），所有者也是如此。Agent 保存的每条事实要么是私有的，要么是公开的。关于其所有者的私有事实（他是谁、喜欢什么、在做什么）会出现在所有者在任何渠道上的每个私聊中，但绝不会出现在群聊中；在其他地方，Agent 只能通过 `memory_search` 获取它们，而该工具需要等待所有者审核，除非所有者已允许（见“他人对话中的工具”）。公开事实是任何能与机器人对话的人都可以知道的信息（名字、称呼方式、语言、公开的工作），它们会出现在每个聊天的提示词中，包括他人的聊天和群聊，`SOUL.md` 也是如此——即 Agent 设置页面在“bootstrap files”下编辑的文件（定时任务和 Webhook 只有 `SOUL.md`）：最多 100 条，最近使用的排在前面，每条截断为 2,000 个字符，在 4,000 个字符的总量内能放多少放多少（放不下的一条会被略过，后面的仍然会给出），且它们不会过期。Agent 保存的一切都是私有的。在所有者自己的私聊中，Agent 可以建议将某条事实设为公开（`suggest_public`）；只有所有者能在 Dashboard 上把事实设为公开：在保存该事实的那条回复下方，或在记忆页面（可按私有、建议公开和公开筛选）。Agent 只是重复一遍的事实保持原有可见性；Agent 对公开事实的修改会使其退回私有、建议公开的状态，直到所有者批准新文本；Agent 遗忘的事实不再显示。所有者无论朝哪个方向切换，都会以 `memory.visibility` 记入审计日志；而在事实公开期间别人读到的内容无法收回。以上规则针对的是 Agent 的记忆工具：它的文件工具可以修改它自己的文件（包括 `SOUL.md`），允许运行 shell 命令的 Agent 还能修改其数据库，因此在包含不可信内容的聊天中，文件和 shell 访问权限才是真正的边界。重新设为私有的事实，其完整的生命周期从那时起重新计算。`USER.md` 已不再读取：升级时，非空的 `USER.md` 会变成一条公开的 `identity` 事实（键为 `USER.md`），文件被重命名为 `USER.md.bak`（该名称已被占用时为 `USER.md.bak.1` 等）；如果读取或保存失败（会记录日志），则不会再次尝试，文件保持为 `USER.md` 且不被读取；Agent 的文件工具在任何聊天中仍可读取该文件，因此如果其中的内容不应留在工作区，请删除它。所有者在已关联的聊天应用账号上（群聊之外）发送的消息，会像 Dashboard 中的消息一样被记住。聊天功能出现之前的历史记录，成为了各个对话的第一个聊天。
 
 在 Dashboard 聊天中，可以编辑消息，也可以重新生成回复。两者都会开启一个分支：该点之后的消息仍保存在它们自己的分支上，消息下方的 `‹ 2/3 ›` 用于在不同版本之间切换，Agent 只能看到屏幕上显示的分支。在渠道对话中，`/retry`（或 `/retry@botname`）会重新回复最后一条消息。分支不会撤销工具已经做过的事：已写入的文件、已发送的消息和已保存的记忆都会保留。
 
@@ -1084,12 +1157,27 @@ bot_username = "acme_bot"    # Telegram 机器人的用户名，用于 https://t
 | Browser | [havn-pack-browser](https://github.com/amplimit/havn-pack-browser) | Playwright CLI + Chromium，用于网页浏览 |
 | Video | [havn-pack-video](https://github.com/amplimit/havn-pack-video) | `/watch` 技能（claude-video）+ ffmpeg：视频的帧、缩略图拼图和字幕，提取声音供 `transcribe` 转写，以及截取片段 |
 
+<a id="contributing"></a>
+## 贡献
+
+欢迎提交 Pull Request。在你的 Pull Request 合并之前，请签署[贡献者许可协议](../CLA.md)，只需签署一次，方法是在 Pull Request 中评论：
+
+    I have read the CLA and I sign it.
+
+Pull Request 上的 `cla` 检查会显示其发起者、提交作者和共同作者（按其 GitHub noreply 地址）是否都已签署；提交的作者邮箱必须关联到某个 GitHub 账号才算数。它无法从 GitHub 判断的情况（没有关联账号的作者、其他共同作者、以所有者或机器人名义、但并非由该账号以提交者身份签名的提交，例如所有者的 "Update branch" 合并）会被列出，由所有者手动核对。属于 AI 助手的共同作者（以 `noreply@anthropic.com` 地址识别的 Claude，以及 GitHub 标记为机器人的账号，例如 Copilot）无需签署：它们产出的内容属于提交者本人贡献的一部分，由提交者依协议对其负责；其他助手交由所有者判断。签署记录保存在 `cla-signatures` 分支上，并注明所签协议的版本。该协议让 Havn 的版权持有者除 AGPL 外，也能以其他条款提供它；你保留对自己贡献的版权。
+
 <a id="license"></a>
 ## 许可证
 
-Copyright 2025-2026 Amplimit
+Copyright 2025-2026 Steven Chen, carrying on business as Amplimit
 
-基于 Apache License 2.0 授权。详情见 [LICENSE](../LICENSE)。
+基于 GNU Affero 通用公共许可证第 3 版授权，且仅限该版本（`AGPL-3.0-only`）。详情见 [LICENSE](../LICENSE)。Havn 0.2.17 及更早的发布版采用 Apache License 2.0，并将保持不变。
+
+简而言之（以许可证原文为准）：按发布时的原样运行 Havn，对你没有任何要求。如果你修改了它并让他人通过网络使用，AGPL 要求你向这些人提供你修改后版本的源代码（第 13 节）。传递（convey）Havn，无论是否修改，都适用第 4 至 6 节：一并传递许可证和各项声明，随任何二进制文件提供源代码（或获取源代码的途径），对于修改后的版本，还要附上说明它已被修改及修改时间的声明。
+
+Dashboard 的侧边栏和聊天中 `/help` 的回复会链接到 Havn 的源代码：即构建时所用的 `HAVN_SOURCE_URL`，未设置时为仓库中其版本对应的标签（`Cargo.toml` 和 `apps/dashboard/package.json` 中的 `repository`），也就是某个发布版的源代码。构建修改过的 Havn 时，要在 `cargo build` 和 Dashboard 的 `npm run build` 的环境中都把 `HAVN_SOURCE_URL` 设为它所运行的源代码。
+
+上文的渠道适配器和能力包是独立的程序，它们通过 Havn 的渠道协议与之通信，或作为工具运行，并采用各自的许可证（Apache-2.0）。
 
 每个发布版 tarball 都附带 `LICENSE` 和 `THIRD-PARTY-NOTICES.txt`：其中包括构建其二进制文件所用的 Rust crate 的许可证（以及其中部分 crate 打包的文件和数据，例如 hayro 的 PDF 字体、CMap、字形名称和字体度量），与之静态链接的组件的许可证（Rust 标准库，以及按 zig 的构建方式得到的 musl libc 和 LLVM 的 libunwind），以及 `havn-gateway` 内嵌的 Dashboard 所用 npm 包的许可证，连同 Next.js 内置（vendor）的那些包和随之发布的 Tailwind CSS。发布构建使用 [cargo-about](https://github.com/EmbarkStudios/cargo-about) 和 `contrib/notices/` 生成这些声明；当某个依赖采用 `deny.toml` 不允许的许可证，或 `contrib/notices/about.toml` 中的列表与之不一致时，构建失败。`install.sh` 会把这两个文件放到 `/usr/local/share/doc/havn`（与二进制文件所在的前缀相邻）；`havn update` 只替换二进制文件。
 
