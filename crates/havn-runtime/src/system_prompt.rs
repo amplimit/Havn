@@ -469,13 +469,18 @@ mod tests {
         assert!(ctx.contains("- memory_remember"));
         assert!(ctx.contains("- memory_search"));
         assert!(ctx.contains("- shell"));
+        let guidance: String = ctx
+            .lines()
+            .filter(|line| !line.starts_with("- "))
+            .collect::<Vec<_>>()
+            .join("\n");
         for tool in [
             "memory_remember",
             "memory_search",
             "memory_forget",
             "page_write",
         ] {
-            assert!(ctx.contains(&format!("{tool} ")), "{tool}");
+            assert!(guidance.contains(tool), "{tool}");
         }
         assert!(ctx.contains("conversation_search"));
         assert!(ctx.contains("skill_manage"));
