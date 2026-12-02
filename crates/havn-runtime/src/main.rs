@@ -1466,12 +1466,13 @@ async fn handle_heartbeat(tick: HeartbeatTick, ctx: Ctx) {
     let synthesised = format!(
         "Heartbeat tick — two passes:\n\
          \n\
-         1. **Learn**: scan the recent conversation for stable new facts about the user — \
-         preferences they corrected you on (e.g. 'don't add docstrings'), tools they use, \
-         projects they're on, things they care about. For each clearly-supported fact, \
-         call `memory_remember` with `source: 'agent_inferred'` and the right `kind`. \
-         Be conservative: only write what you'd bet on. The user can prune what feels \
-         wrong via the dashboard.\n\
+         1. **Learn**: look through the recent conversation for what you would need in a \
+         later one and could not find again: how the user corrected you (e.g. 'don't add \
+         docstrings'), the tools and projects they work with, decisions and plans they \
+         made, what turned out to work or not. Save each with `memory_remember`, \
+         `source: 'agent_inferred'` and the right `kind`, unless memory has it already. \
+         Leave out what was only for that task, and what a file or tool shows again. The \
+         user can prune what is wrong on the dashboard.\n\
          \n\
          2. **Attend**: review the instructions below. If something needs attention, \
          act on it and reply with the user-facing message. If neither pass produced \
