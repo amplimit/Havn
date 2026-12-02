@@ -641,6 +641,21 @@ pub async fn list_to_check(pool: &SqlitePool, limit: u32) -> Result<Vec<Entry>> 
     Ok(rows.into_iter().map(Entry::from).collect())
 }
 
+/// All the entries a pass may check (issue #412), in the order of
+/// [`list_to_check`]: each id, and whether the owner saved or edited it.
+pub async fn ids_to_check(pool: &SqlitePool) -> Result<Vec<(String, bool)>> {
+    let rows: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT id, id IN (SELECT memory_id FROM memory_owner_set) \
+         FROM memory \
+         WHERE archived_at IS NULL AND visibility = 'private' \
+         ORDER BY CASE kind WHEN 'project' THEN 0 WHEN 'event' THEN 0 ELSE 1 END, \
+                  recall_count DESC, updated_at DESC, id",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
+
 /// Mark active entry `id` as inferred, not told (issue #336): the chats
 /// show less certainty than it states. False when `id` is not active,
 /// already inferred, public, or set by the owner.
@@ -1542,6 +1557,17 @@ mod tests {
         note_owner_set(&pool, &now.id).await.expect("note");
         note_owner_set(&pool, &now.id).await.expect("noted once");
         assert!(owner_set(&pool, &now.id).await.expect("owner set"));
+        let ids = ids_to_check(&pool).await.expect("ids");
+        let listed: Vec<(String, bool)> = list_to_check(&pool, 10)
+            .await
+            .expect("list")
+            .into_iter()
+            .map(|e| {
+                let set = e.id == now.id;
+                (e.id, set)
+            })
+            .collect();
+        assert_eq!(ids, listed);
         let next = remember(
             &pool,
             NewEntry {

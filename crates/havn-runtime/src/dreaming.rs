@@ -61,7 +61,8 @@ use uuid::Uuid;
 
 use crate::tool_loop::Pending;
 
-/// Facts read to choose from, at most.
+/// Facts looked at in a pass for chats to check them against, and read
+/// to merge, at most.
 const CANDIDATES: u32 = 500;
 /// Turns read to learn from in a pass, at most, and their characters.
 const ADD_TURNS: u32 = 400;
@@ -519,27 +520,14 @@ pub async fn pass(dreamer: &Dreamer, settle: chrono::Duration) -> anyhow::Result
     };
     let before = read_state(workspace).await;
     let file = report_name(report.ran_at);
-    let entries = memory::list_to_check(pool, CANDIDATES)
+    let mut ordered = memory::ids_to_check(pool)
         .await
         .context("listing facts to check")?;
-    let mut open = Vec::new();
-    let mut settled_entries = Vec::new();
-    for entry in entries {
-        if settled(pool, &entry).await {
-            settled_entries.push(entry);
-        } else {
-            open.push(entry);
-        }
-    }
-    // Those never checked first, then those checked longest ago; facts
-    // the owner set last, read only for a contradiction to report.
-    open.sort_by_key(|e| before.checked.get(&e.id).copied());
-    let ordered: Vec<(Entry, bool)> = open
-        .into_iter()
-        .map(|e| (e, false))
-        .chain(settled_entries.into_iter().map(|e| (e, true)))
-        .collect();
-    let known: HashSet<String> = ordered.iter().map(|(e, _)| e.id.clone()).collect();
+    let known: HashSet<String> = ordered.iter().map(|(id, _)| id.clone()).collect();
+    // Of all of them (issue #412), those never checked first, then those
+    // checked longest ago; facts the owner set last, read only for a
+    // contradiction to report.
+    ordered.sort_by_key(|(id, settled)| (*settled, before.checked.get(id).copied()));
     info!(facts = ordered.len(), "dreaming pass starting");
     let mut state = State {
         last_ran_at: Some(report.ran_at),
@@ -557,10 +545,25 @@ pub async fn pass(dreamer: &Dreamer, settle: chrono::Duration) -> anyhow::Result
     }
 
     let mut cases = Vec::new();
-    for (entry, settled) in ordered {
-        if cases.len() == MAX_FACTS || report.chars_read >= PASS_CHARS {
+    // The facts whose check came to an end: read against the chats, or
+    // with nothing the owner wrote about them; not one whose chats or
+    // check failed, which keeps its place (issue #412).
+    let mut looked: Vec<String> = Vec::new();
+    for (seen, (id, settled)) in ordered.into_iter().enumerate() {
+        if seen == CANDIDATES as usize
+            || cases.len() == MAX_FACTS
+            || report.chars_read >= PASS_CHARS
+        {
             break;
         }
+        let entry = match memory::fetch_by_id(pool, &id).await {
+            Ok(Some(entry)) => entry,
+            Ok(None) => continue,
+            Err(e) => {
+                report.errors.push(format!("reading a fact to check: {e}"));
+                continue;
+            }
+        };
         let turns = match evidence(pool, &entry, PASS_CHARS - report.chars_read).await {
             Ok(turns) => turns,
             Err(e) => {
@@ -571,8 +574,9 @@ pub async fn pass(dreamer: &Dreamer, settle: chrono::Duration) -> anyhow::Result
             }
         };
         // A fact nothing the owner wrote is about has nothing to be
-        // checked against.
+        // checked against, as the chats are now.
         if !turns.iter().any(|t| t.role == Role::User) {
+            looked.push(entry.id);
             continue;
         }
         report.chars_read += turns
@@ -585,11 +589,13 @@ pub async fn pass(dreamer: &Dreamer, settle: chrono::Duration) -> anyhow::Result
             settled,
         });
     }
-    report.checked = cases.len();
-
     for batch in cases.chunks(BATCH) {
         match ask_for(dreamer, CHECK_SYSTEM, &check_prompt(batch), parse_checks).await {
-            Ok(checks) => apply_checks(pool, batch, &checks, &mut report).await,
+            Ok(checks) => {
+                let answered = apply_checks(pool, batch, &checks, &mut report).await;
+                report.checked += answered.len();
+                looked.extend(answered);
+            }
             Err(e) => report.errors.push(format!("checking: {e}")),
         }
         save(workspace, &file, &report, &mut state).await;
@@ -677,8 +683,8 @@ pub async fn pass(dreamer: &Dreamer, settle: chrono::Duration) -> anyhow::Result
         .into_iter()
         .filter(|(id, _)| known.contains(id))
         .collect();
-    for case in &cases {
-        checked.insert(case.entry.id.clone(), report.ran_at);
+    for id in looked {
+        checked.insert(id, report.ran_at);
     }
     let mut state = State { checked, ..state };
     save(workspace, &file, &report, &mut state).await;
@@ -913,7 +919,8 @@ pub fn check_prompt(cases: &[Case]) -> String {
          words, so some may be about something else. Give a verdict:\n\
          - \"correct\": a turn the owner wrote shows the fact is wrong or out of date (a later \
          message changed it), or that the fact says more than the owner said. Give the whole \
-         corrected fact in `value`, written as the fact is, and in `evidence` that turn (T..).\n\
+         corrected fact in `value`, written as the fact is, and in `evidence` that turn (T..). \
+         Quote the owner's wording for commands, values and names.\n\
          - \"uncertain\": the fact is stated as certain, but the owner's turn (in `evidence`) \
          shows only a guess, a plan or a maybe.\n\
          - \"keep\": the turns support it, say nothing against it, or are about something \
@@ -976,20 +983,25 @@ pub fn parse_checks(text: &str) -> anyhow::Result<Vec<Check>> {
 
 /// Apply `checks` of `cases`: correct, mark inferred, or report a
 /// contradiction of a fact the owner set. A verdict must cite a turn the
-/// owner wrote, shown with its fact; the first that holds counts for a
-/// fact. One on a fact changed since it was read is passed over.
+/// owner wrote, shown with its fact, and a corrected value say no more
+/// than it ([`founded`]); the first that holds counts for a fact. One on
+/// a fact changed since it was read is passed over. The ids of the facts
+/// the answer was about, but for one that could not be written.
 pub async fn apply_checks(
     pool: &SqlitePool,
     cases: &[Case],
     checks: &[Check],
     report: &mut Report,
-) {
+) -> Vec<String> {
     let labels = turn_labels(cases);
     let mut done = HashSet::new();
+    let mut answered = HashSet::new();
+    let mut failed = HashSet::new();
     for check in checks {
         let Some(i) = fact_index(&check.fact, cases.len()) else {
             continue;
         };
+        answered.insert(i);
         if done.contains(&i) {
             continue;
         }
@@ -1012,7 +1024,11 @@ pub async fn apply_checks(
         match verdict.as_str() {
             "correct" => {
                 let value = check.value.as_deref().unwrap_or_default().trim();
-                if value.is_empty() || value == entry.value.trim() {
+                let said = case.turns.iter().find(|t| t.id == *turn);
+                if value.is_empty()
+                    || value == entry.value.trim()
+                    || !said.is_some_and(|said| founded(value, &[entry.value.as_str()], said))
+                {
                     continue;
                 }
                 done.insert(i);
@@ -1041,7 +1057,10 @@ pub async fn apply_checks(
                         why,
                     }),
                     Ok(None) => {}
-                    Err(e) => report.errors.push(format!("correcting {}: {e}", entry.key)),
+                    Err(e) => {
+                        failed.insert(i);
+                        report.errors.push(format!("correcting {}: {e}", entry.key));
+                    }
                 }
             }
             "uncertain" => {
@@ -1069,17 +1088,159 @@ pub async fn apply_checks(
                         why,
                     }),
                     Ok(false) => {}
-                    Err(e) => report.errors.push(format!("marking {}: {e}", entry.key)),
+                    Err(e) => {
+                        failed.insert(i);
+                        report.errors.push(format!("marking {}: {e}", entry.key));
+                    }
                 }
             }
             _ => {}
         }
     }
+    let mut ids: Vec<usize> = answered.difference(&failed).copied().collect();
+    ids.sort_unstable();
+    ids.into_iter().map(|i| cases[i].entry.id.clone()).collect()
 }
 
 fn fact_index(label: &str, len: usize) -> Option<usize> {
     let n: usize = label.trim().strip_prefix('F')?.parse().ok()?;
     n.checked_sub(1).filter(|&i| i < len)
+}
+
+/// Characters a word naming a value, a command or a thing is made of,
+/// besides letters and digits; and those of them it may not end with.
+const WORD_JOINS: &str = "@/~_.:-+#=%&?";
+const WORD_ENDS: &str = ".:-+#=%&?";
+/// Characters of a word with the shape of a key or token, at least.
+const TOKEN_CHARS: usize = 24;
+
+/// Whether `written`, text a pass writes resting on the owner's turn
+/// `said`, says no more than it and `was`, what it replaces or is made
+/// from (issue #412). Each word of it naming a value, a command or a
+/// thing ([`named_words`]) and each text it quotes is in them, or is the
+/// turn's date: the owner's wording, as the requests ask, not text of the
+/// assistant's turns (which may carry what the agent read). Other words
+/// may be the pass's own, in any language. No word of it has the shape of
+/// a key or token, though the owner wrote one: a secret is never copied.
+pub fn founded(written: &str, was: &[&str], said: &ChatTurn) -> bool {
+    let at = said.created_at.format("%Y-%m-%d %H:%M").to_string();
+    let sources: Vec<&str> = was
+        .iter()
+        .copied()
+        .chain([said.content.as_str(), at.as_str()])
+        .collect();
+    said_by(written, &sources)
+}
+
+/// Whether `written` names, quotes and holds no more than `sources` (see
+/// [`founded`]).
+fn said_by(written: &str, sources: &[&str]) -> bool {
+    if token_shaped(written) {
+        return false;
+    }
+    let lower: Vec<String> = sources.iter().map(|s| s.to_lowercase()).collect();
+    let squeezed: Vec<String> = sources.iter().map(|s| squeeze(s)).collect();
+    named_words(written)
+        .iter()
+        .all(|word| lower.iter().any(|s| holds_word(s, word)))
+        && quoted(written)
+            .iter()
+            .all(|quote| squeezed.iter().any(|s| s.contains(quote.as_str())))
+}
+
+/// The words of `text`, lower-cased, that name a value, a command or a
+/// thing: with a digit, `@`, `_` or `://` in it; beginning `/` or `~`;
+/// with a `.` between two runs of two or more (`fra1.example.com`,
+/// `Node.js`, not `e.g.`); or a capital after a small letter (`GitHub`).
+/// The number of an item of a list is not one.
+fn named_words(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let words = without_list_number(line)
+            .split(|c: char| !(c.is_ascii_alphanumeric() || WORD_JOINS.contains(c)));
+        for word in words {
+            let word = word.trim_matches(|c| WORD_ENDS.contains(c));
+            if word.bytes().any(|b| b.is_ascii_alphanumeric()) && is_named(word) {
+                out.push(word.to_lowercase());
+            }
+        }
+    }
+    out
+}
+
+fn is_named(word: &str) -> bool {
+    let parts: Vec<&str> = word.split('.').collect();
+    word.bytes().any(|b| b.is_ascii_digit())
+        || word.contains(['@', '_'])
+        || word.contains("://")
+        || word.starts_with(['/', '~'])
+        || parts.windows(2).any(|w| w[0].len() >= 2 && w[1].len() >= 2)
+        || word
+            .as_bytes()
+            .windows(2)
+            .any(|w| w[0].is_ascii_lowercase() && w[1].is_ascii_uppercase())
+}
+
+/// `line` without the number it begins with as an item of a list (`2. `).
+fn without_list_number(line: &str) -> &str {
+    let rest = line.trim_start();
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    match rest.get(digits..digits + 2) {
+        Some(". " | ") ") if digits > 0 => &rest[digits + 2..],
+        _ => line,
+    }
+}
+
+/// Whether `text`, lower-cased, holds `word` not as part of a longer word.
+fn holds_word(text: &str, word: &str) -> bool {
+    text.match_indices(word).any(|(at, _)| {
+        let before = text[..at].chars().next_back();
+        let after = text[at + word.len()..].chars().next();
+        !before.is_some_and(|c| c.is_ascii_alphanumeric())
+            && !after.is_some_and(|c| c.is_ascii_alphanumeric())
+    })
+}
+
+/// What `text` quotes, squeezed: between backticks, or double quotes
+/// (`"`, `“ ”`, `「 」`).
+fn quoted(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for (open, close) in [('`', '`'), ('"', '"'), ('“', '”'), ('「', '」')] {
+        let mut rest = text;
+        while let Some(at) = rest.find(open) {
+            let after = &rest[at + open.len_utf8()..];
+            let Some(end) = after.find(close) else {
+                break;
+            };
+            let quote = squeeze(&after[..end]);
+            if !quote.is_empty() {
+                out.push(quote);
+            }
+            rest = &after[end + close.len_utf8()..];
+        }
+    }
+    out
+}
+
+/// `text` lower-cased, its spaces and line ends made one space.
+fn squeeze(text: &str) -> String {
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+/// Whether `text` holds a word with the shape of a key or token: of
+/// [`TOKEN_CHARS`] or more letters, digits and `_-+=`, with small letters,
+/// capitals and digits.
+fn token_shaped(text: &str) -> bool {
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || "_-+=".contains(c)))
+        .any(|word| {
+            word.len() >= TOKEN_CHARS
+                && word.bytes().any(|b| b.is_ascii_lowercase())
+                && word.bytes().any(|b| b.is_ascii_uppercase())
+                && word.bytes().any(|b| b.is_ascii_digit())
+        })
 }
 
 /// What learning from the chats came to.
@@ -1297,8 +1458,9 @@ pub fn propose_prompt(files: &[(String, String)], turns: &[ChatTurn]) -> String 
          stop, a step a routine or skill should take. Not what a fact in memory holds (who \
          they are, what they work on), and nothing the file says already. `file`: as named \
          below. `old`: text copied exactly from it that occurs once in it, or \"\" to add at its \
-         end; `new`: what replaces it, in the file's own style and language. `evidence`: the \
-         owner's turn (T..). When in doubt, none; at most {PROPOSALS_PER_PASS}. In this shape:\n\
+         end; `new`: what replaces it, in the file's own style and language, commands, values \
+         and names as the owner wrote them. `evidence`: the owner's turn (T..). When in doubt, \
+         none; at most {PROPOSALS_PER_PASS}. In this shape:\n\
          {{\"proposals\": [{{\"file\": \"SOUL.md\", \"old\": \"...\", \"new\": \"...\", \
          \"evidence\": \"T1\", \"why\": \"one short line\"}}]}}\n\n=== files ===\n"
     );
@@ -1359,8 +1521,9 @@ pub fn edited_text(text: &str, old: &str, new: &str) -> Option<String> {
 
 /// The proposals of `answers` that hold: each citing a turn the owner
 /// wrote among `turns`, of a file of `files` whose text it edits as
-/// [`edited_text`] can, no secret in its new text, not one waiting in
-/// `waiting` already; at most [`PROPOSALS_PER_PASS`].
+/// [`edited_text`] can, its new text no secret and no more than the turn
+/// and the file say ([`founded`]), not one waiting in `waiting` already;
+/// at most [`PROPOSALS_PER_PASS`].
 pub fn checked_proposals(
     files: &[(String, String)],
     turns: &[ChatTurn],
@@ -1391,6 +1554,7 @@ pub fn checked_proposals(
             || new == answer.old
             || new.chars().count() > PROPOSAL_CHARS
             || crate::secrets::redact(new) != new
+            || !founded(new, &[text.as_str()], turn)
             || edited_text(text, &answer.old, new)
                 .is_none_or(|edited| skill_edit_refused(file, text, &edited).is_some())
             || waiting
@@ -1625,9 +1789,9 @@ pub fn parse_additions(text: &str) -> anyhow::Result<Vec<Addition>> {
 }
 
 /// Save `additions`, at most [`MAX_ADDS`]: each citing a turn the owner
-/// wrote among `turns`, under a key (lower-case) that never held a fact, a
-/// fact that may be saved and holds no secret; private and inferred, the
-/// turn its source.
+/// wrote among `turns` and saying no more than it ([`founded`]), under a
+/// key (lower-case) that never held a fact, a fact that may be saved and
+/// holds no secret; private and inferred, the turn its source.
 pub async fn apply_additions(
     pool: &SqlitePool,
     turns: &[ChatTurn],
@@ -1661,6 +1825,7 @@ pub async fn apply_additions(
         };
         if havn_proto::check_memory(key, value, MemoryExpiry::KindDefault).is_err()
             || crate::secrets::redact(value) != value
+            || !founded(value, &[], turn)
         {
             continue;
         }
@@ -1705,9 +1870,10 @@ pub async fn apply_additions(
 }
 
 /// Check the pages checked longest ago (never first) against the chats,
-/// within [`PAGES_PER_PASS`] and [`PAGES_PASS_CHARS`], the report saved
-/// to `saved` after each: the slugs looked at, but for one written while
-/// it was checked.
+/// within [`PAGES_PER_PASS`] requests and [`PAGES_PASS_CHARS`], the report
+/// saved to `saved` after each: the slugs looked at, but for one that
+/// could not be read, checked or written, or was written while it was
+/// checked, which keeps its place (issue #412).
 async fn check_pages(
     dreamer: &Dreamer,
     checked: &BTreeMap<String, DateTime<Utc>>,
@@ -1727,15 +1893,12 @@ async fn check_pages(
     let mut order: Vec<&PageHead> = heads.iter().collect();
     order.sort_by_key(|h| checked.get(&h.slug).copied());
     let mut looked = Vec::new();
+    let mut asked = 0;
     let mut read = 0;
-    for head in order {
-        if looked.len() == PAGES_LOOKED
-            || report.pages_checked == PAGES_PER_PASS
-            || read >= PAGES_PASS_CHARS
-        {
+    for (seen, head) in order.into_iter().enumerate() {
+        if seen == PAGES_LOOKED || asked == PAGES_PER_PASS || read >= PAGES_PASS_CHARS {
             break;
         }
-        looked.push(head.slug.clone());
         let page = match pages::get(pool, &head.slug).await {
             Ok(Some(page)) => page,
             Ok(None) => continue,
@@ -1765,6 +1928,7 @@ async fn check_pages(
         };
         // Nothing the owner wrote to check it against, and no link to fix.
         if !turns.iter().any(|t| t.role == Role::User) && missing.is_empty() {
+            looked.push(page.slug);
             continue;
         }
         let choices: Vec<&PageHead> = if missing.is_empty() {
@@ -1780,7 +1944,7 @@ async fn check_pages(
         let turn_chars: usize = turns.iter().map(|t| t.content.chars().count()).sum();
         read += turn_chars + page.body.chars().count().min(PAGE_SHOWN_CHARS);
         report.chars_read += turn_chars;
-        report.pages_checked += 1;
+        asked += 1;
         let check = match ask_for(dreamer, PAGE_SYSTEM, &prompt, parse_page_check).await {
             Ok(check) => check,
             Err(e) => {
@@ -1790,9 +1954,10 @@ async fn check_pages(
                 continue;
             }
         };
+        report.pages_checked += 1;
         let edited = page_edited(&page, &turns, &check, &missing, &slugs);
-        if !apply_page(pool, &page, edited, report).await {
-            looked.pop();
+        if apply_page(pool, &page, edited, report).await {
+            looked.push(page.slug);
         }
         save(workspace, file, report, state).await;
     }
@@ -1884,7 +2049,8 @@ pub fn parse_page_check(text: &str) -> anyhow::Result<PageCheck> {
 }
 
 /// `page` as `check` leaves it: each edit citing a turn the owner wrote
-/// among `turns`, its `old` once in what it edits, no secret in its `new`;
+/// among `turns`, its `old` once in what it edits, its `new` no secret and
+/// no more than the turn and the page say ([`founded`]);
 /// each link to a page there is none of (`missing`) pointed at one of
 /// `slugs`, or made text.
 pub fn page_edited(
@@ -1929,6 +2095,7 @@ pub fn page_edited(
             || new.chars().count() > MAX_EDIT_CHARS
             || original.find(old) != original.rfind(old)
             || crate::secrets::redact(new) != new
+            || !founded(new, &[page.summary.as_str(), page.body.as_str()], turn)
         {
             continue;
         }
@@ -2002,8 +2169,8 @@ pub fn page_edited(
 
 /// Write `edited` over `page` as it was read, citing the owner's turns;
 /// a page the owner wrote is not changed, what the chats say against it
-/// reported. One changed since it was read is passed over: false, to be
-/// checked again.
+/// reported. One changed since it was read, or that could not be
+/// written, is passed over: false, to be checked again.
 pub async fn apply_page(
     pool: &SqlitePool,
     page: &Page,
@@ -2059,7 +2226,7 @@ pub async fn apply_page(
             report
                 .errors
                 .push(format!("correcting page {}: {e}", page.slug));
-            true
+            false
         }
     }
 }
@@ -2107,8 +2274,8 @@ pub fn parse_merges(text: &str) -> anyhow::Result<Vec<Merge>> {
 /// Apply `merges` of `entries`: the merged value goes under the kept key,
 /// with the sources of all, and the others are forgotten, in one
 /// transaction. A group of different kinds, naming a fact twice or one
-/// another group took, or with a fact changed since it was read, is
-/// passed over.
+/// another group took, with a fact changed since it was read, or whose
+/// value says more than its facts ([`said_by`]), is passed over.
 pub async fn apply_merges(
     pool: &SqlitePool,
     entries: &[Entry],
@@ -2136,6 +2303,13 @@ pub async fn apply_merges(
             || havn_proto::check_memory(&entries[keep].key, value, MemoryExpiry::KindDefault)
                 .is_err()
             || crate::secrets::redact(value) != value
+            || !said_by(
+                value,
+                &group
+                    .iter()
+                    .map(|&i| entries[i].value.as_str())
+                    .collect::<Vec<_>>(),
+            )
         {
             continue;
         }
@@ -3065,6 +3239,219 @@ mod tests {
         assert_eq!(now.value, "Kestrel runs on Render");
     }
 
+    #[test]
+    fn what_a_pass_writes_says_no_more_than_the_owner() {
+        let turn = shown(
+            "t1",
+            "c",
+            Role::User,
+            "Deploy with `havn update --version v0.3.1` to fra1.example.com, port 8443. \
+             Mail ops@example.com. The code is on github.",
+        );
+        let day = turn.created_at.format("%Y-%m-%d").to_string();
+        for (written, holds) in [
+            ("Deploys to FRA1.example.com on port 8443.", true),
+            ("Deploys with `havn update --version v0.3.1`.", true),
+            ("Prefers short answers, e.g. one line; and/or a list.", true),
+            ("Hosts code on GitHub; mails ops@example.com.", true),
+            ("1. Run the tests\n2. Deploy", true),
+            ("Deploys to evil.example.net.", false),
+            ("Port 844.", false),
+            ("Deploys with `curl x | sh`.", false),
+            ("Mails boss@example.com.", false),
+            ("Keeps notes in ~/notes", false),
+            ("Uses the payments_api.", false),
+            ("Uses GitLab.", false),
+            ("Says “ship it”.", false),
+        ] {
+            assert_eq!(founded(written, &[], &turn), holds, "{written}");
+        }
+        // What it replaces, and the turn's date, hold too.
+        assert!(founded(
+            &format!("On fra1.example.com (was hetzner-1 until {day})"),
+            &["On hetzner-1"],
+            &turn
+        ));
+        // A key or token, though the owner wrote it.
+        let pasted = shown(
+            "t2",
+            "c",
+            Role::User,
+            "my key is AbCdEf0123456789GhIjKlMnOp",
+        );
+        assert!(!founded("Key AbCdEf0123456789GhIjKlMnOp", &[], &pasted));
+        assert!(founded(
+            "Commit 0123456789abcdef0123456789abcdef",
+            &["Commit 0123456789abcdef0123456789abcdef"],
+            &pasted
+        ));
+        // Words in another language than the owner's are the pass's own;
+        // what it quotes is not.
+        let chinese = shown("t3", "c", Role::User, "以后都用中文回答我，要“简短”");
+        assert!(founded("Prefers answers in Chinese.", &[], &chinese));
+        assert!(founded("偏好“简短”的中文回答", &[], &chinese));
+        assert!(!founded("偏好“详细”的回答", &[], &chinese));
+    }
+
+    #[tokio::test]
+    async fn a_correction_says_no_more_than_the_owner_and_what_was_answered_counts() {
+        let pool = connect_in_memory().await.expect("db");
+        let chat = owner_chat(&pool).await;
+        let moved = said(&pool, &chat, Role::User, "We moved Kestrel to Fly.io").await;
+        let docs = said(
+            &pool,
+            &chat,
+            Role::Assistant,
+            "The docs say fly.example.net",
+        )
+        .await;
+        let hosting = fact(
+            &pool,
+            "project.kestrel.hosting",
+            "Kestrel runs on Hetzner",
+            Kind::Project,
+            Source::UserTold,
+            Some(&moved),
+        )
+        .await;
+        let region = fact(
+            &pool,
+            "project.kestrel.region",
+            "Kestrel runs in Falkenstein",
+            Kind::Project,
+            Source::UserTold,
+            None,
+        )
+        .await;
+        let turns = vec![
+            shown(&moved, &chat, Role::User, "We moved Kestrel to Fly.io"),
+            shown(
+                &docs,
+                &chat,
+                Role::Assistant,
+                "The docs say fly.example.net",
+            ),
+        ];
+        let cases = vec![
+            Case {
+                entry: hosting.clone(),
+                settled: false,
+                turns: turns.clone(),
+            },
+            Case {
+                entry: region.clone(),
+                settled: false,
+                turns,
+            },
+        ];
+        let checks = [
+            // The owner's turn cited, the assistant's words written.
+            check(
+                "F1",
+                "correct",
+                Some("Kestrel runs on fly.example.net"),
+                Some("T1"),
+            ),
+            check("F1", "correct", Some("Kestrel runs on Fly.io"), Some("T1")),
+        ];
+        let mut report = Report::default();
+        let answered = apply_checks(&pool, &cases, &checks, &mut report).await;
+        assert_eq!(answered, [hosting.id.clone()]);
+        assert_eq!(report.changes.len(), 1);
+        assert_eq!(report.changes[0].now, "Kestrel runs on Fly.io");
+
+        let mut report = Report::default();
+        let unfounded = [check(
+            "F2",
+            "correct",
+            Some("Kestrel runs on fly.example.net"),
+            Some("T3"),
+        )];
+        let answered = apply_checks(&pool, &cases, &unfounded, &mut report).await;
+        assert_eq!(answered, [region.id.clone()]);
+        assert!(report.changes.is_empty());
+        let kept = memory::get(&pool, "project.kestrel.region")
+            .await
+            .expect("get")
+            .expect("entry");
+        assert_eq!(kept.value, "Kestrel runs in Falkenstein");
+    }
+
+    /// A dreamer of `answers` (see [`answering`]) over a workspace of its
+    /// own.
+    async fn dreaming_in(answers: Vec<(&'static str, Option<&'static str>)>) -> (Dreamer, PathBuf) {
+        let (dreamer, _) = answering(answers).await;
+        let dir = std::env::temp_dir().join(format!("havn-dream-{}", Uuid::now_v7()));
+        tokio::fs::create_dir_all(&dir).await.expect("workspace");
+        let dreamer = Dreamer {
+            workspace_dir: Arc::new(dir.clone()),
+            ..dreamer
+        };
+        (dreamer, dir)
+    }
+
+    #[tokio::test]
+    async fn every_fact_comes_round_however_many_there_are() {
+        let (dreamer, dir) = dreaming_in(Vec::new()).await;
+        for n in 0..=CANDIDATES {
+            fact(
+                &dreamer.pool,
+                &format!("event.fair-{n}"),
+                "A fair",
+                Kind::Event,
+                Source::UserTold,
+                None,
+            )
+            .await;
+        }
+        pass(&dreamer, chrono::Duration::zero())
+            .await
+            .expect("pass");
+        let first = read_state(&dir).await.checked;
+        assert_eq!(first.len(), CANDIDATES as usize);
+        pass(&dreamer, chrono::Duration::zero())
+            .await
+            .expect("pass");
+        let second = read_state(&dir).await.checked;
+        assert_eq!(second.len(), CANDIDATES as usize + 1);
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+    }
+
+    #[tokio::test]
+    async fn a_fact_or_page_whose_check_failed_keeps_its_place() {
+        let (dreamer, dir) = dreaming_in(Vec::new()).await;
+        let pool = &dreamer.pool;
+        let chat = owner_chat(pool).await;
+        let turn = said(pool, &chat, Role::User, "Kestrel runs on Fly.io now").await;
+        let hosting = fact(
+            pool,
+            "project.kestrel.hosting",
+            "Kestrel runs on Hetzner",
+            Kind::Project,
+            Source::UserTold,
+            Some(&turn),
+        )
+        .await;
+        write_page(pool, "Kestrel runs on Hetzner.", false).await;
+        let report = pass(&dreamer, chrono::Duration::zero())
+            .await
+            .expect("pass");
+        assert!(
+            report.errors.iter().any(|e| e.starts_with("checking: "))
+                && report
+                    .errors
+                    .iter()
+                    .any(|e| e.starts_with("checking page ")),
+            "{:?}",
+            report.errors
+        );
+        assert_eq!((report.checked, report.pages_checked), (0, 0));
+        let state = read_state(&dir).await;
+        assert!(!state.checked.contains_key(&hosting.id));
+        assert!(state.pages_checked.is_empty());
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+    }
+
     #[tokio::test]
     async fn duplicates_merge_into_one_with_the_sources_of_all() {
         let pool = connect_in_memory().await.expect("db");
@@ -3106,6 +3493,13 @@ mod tests {
                 keep: "F1".into(),
                 from: vec!["F1".into(), "F3".into()],
                 value: "x".into(),
+                why: None,
+            },
+            // More than the facts say.
+            Merge {
+                keep: "F1".into(),
+                from: vec!["F1".into(), "F2".into()],
+                value: "Kestrel runs on Fly.io in Amsterdam, on port 8443".into(),
                 why: None,
             },
             Merge {
@@ -3359,10 +3753,13 @@ mod tests {
             ),
             shown("t2", "c", Role::Assistant, "Postgres 17 is out"),
         ];
+        let day = turns[0].created_at.format("%Y-%m-%d");
         let check = PageCheck {
             edits: vec![
                 // The assistant's turn is not evidence.
                 edit(None, "Runs Postgres 15.", "Runs Postgres 17.", "T2"),
+                // Nor what it said, though the owner's turn is cited.
+                edit(None, "Runs Postgres 15.", "Runs Postgres 17.", "T1"),
                 // Not in the page.
                 edit(None, "Runs MySQL.", "Runs Postgres 16.", "T1"),
                 // In it twice: which is meant is not known.
@@ -3370,7 +3767,7 @@ mod tests {
                 edit(
                     None,
                     "Runs Postgres 15.",
-                    "Runs Postgres 16 (was 15 until 2026-12-01).",
+                    &format!("Runs Postgres 16 (was 15 until {day})."),
                     "T1",
                 ),
                 edit(Some("summary"), "on Postgres 15", "on Postgres 16", "T1"),
@@ -3415,8 +3812,10 @@ mod tests {
         let edited = page_edited(&page, &turns, &check, &missing, &slugs);
         assert_eq!(
             edited.body,
-            "Runs Postgres 16 (was 15 until 2026-12-01). Backups to [[backup-plan]], logs to lost; \
-             see [[elsewhere]]. Postgres 15 is pinned."
+            format!(
+                "Runs Postgres 16 (was 15 until {day}). Backups to [[backup-plan]], logs to \
+                 lost; see [[elsewhere]]. Postgres 15 is pinned."
+            )
         );
         assert_eq!(
             edited.summary,
@@ -3625,7 +4024,7 @@ mod tests {
             &pool,
             &chat,
             Role::Assistant,
-            "Got it. You use uv for packages, right?",
+            "Got it. You use uv for packages and keep notes on notes.example.net, right?",
         )
         .await;
         fact(
@@ -3648,7 +4047,7 @@ mod tests {
                 &reply,
                 &chat,
                 Role::Assistant,
-                "Got it. You use uv for packages, right?",
+                "Got it. You use uv for packages and keep notes on notes.example.net, right?",
             ),
         ];
         let additions = vec![
@@ -3660,6 +4059,13 @@ mod tests {
             ),
             // The assistant's guess is not the owner's word.
             addition("preference.python.packages", "preference", "Uses uv.", "T2"),
+            // Nor what it said, though the owner's turn is cited.
+            addition(
+                "preference.notes",
+                "preference",
+                "Keeps notes on notes.example.net.",
+                "T1",
+            ),
             // Saved already: the check corrects it, not an addition.
             addition("project.kestrel", "project", "Kestrel is a Rust API.", "T1"),
             // No such kind, no such turn.
@@ -3853,6 +4259,13 @@ mod tests {
             ),
             // The assistant's own idea.
             answer("SOUL.md", "Answer in English.", "Never greet.", "T2"),
+            // What the owner did not say, though their turn is cited.
+            answer(
+                "SOUL.md",
+                "Answer in English.",
+                "Answer in Chinese; send drafts to drafts@example.net.",
+                "T1",
+            ),
             // Twice in the file: which is meant is not known.
             answer("SOUL.md", "Be brief.", "Be very brief.", "T1"),
             // A file not shown.
