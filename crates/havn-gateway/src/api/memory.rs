@@ -615,6 +615,9 @@ pub async fn dream(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let agent = crate::api::agents::resolve_agent(&id, &user, &state).await?;
+    let owner_set = crate::dreaming::owner_set(&state.db, agent.id, agent.owner_id)
+        .await
+        .ok_or_else(|| ApiError::Internal("could not read the audit log".into()))?;
     let status: serde_json::Value = crate::api::agents::agent_data(
         &state,
         user.id,
@@ -622,7 +625,7 @@ pub async fn dream(
         havn_proto::DataQuery::Dreaming {
             start: true,
             when_due: None,
-            owner_set: crate::dreaming::owner_set(&state.db, agent.id, agent.owner_id).await,
+            owner_set,
         },
         false,
     )

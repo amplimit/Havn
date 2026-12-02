@@ -123,35 +123,40 @@ pub fn check(raw: Option<&serde_json::Value>) -> Result<(), String> {
 /// What the audit log shows `owner` set in the memory of agent `agent_id`
 /// (issue #408): the keys they saved, each with its last save, and the
 /// entries they brought back. Sent with each start, so that what they set
-/// before the runtime noted it itself is left alone too.
-pub async fn owner_set(db: &SqlitePool, agent_id: AgentId, owner: UserId) -> OwnerSet {
+/// before the runtime noted it itself is left alone too; `None` when the
+/// log cannot be read, and then no pass starts.
+pub async fn owner_set(db: &SqlitePool, agent_id: AgentId, owner: UserId) -> Option<OwnerSet> {
     let rows = |action: &'static str| async move {
         match audit::of_agent(db, agent_id, action).await {
-            Ok(rows) => rows.into_iter().filter(|r| r.user_id == owner).collect(),
+            Ok(rows) => Some(
+                rows.into_iter()
+                    .filter(|r| r.user_id == owner)
+                    .collect::<Vec<_>>(),
+            ),
             Err(e) => {
                 warn!(%agent_id, error = %e, action, "dreaming: could not read the audit log");
-                Vec::new()
+                None
             }
         }
     };
     let mut saved = BTreeMap::new();
-    for row in rows("memory.saved").await {
+    for row in rows("memory.saved").await? {
         if let Some(key) = row.details.get("key").and_then(serde_json::Value::as_str) {
             saved.insert(key.to_string(), row.created_at);
         }
     }
     let brought_back = rows("memory.undone")
-        .await
+        .await?
         .into_iter()
         .filter_map(|row| Some(row.details.get("before")?.as_str()?.to_string()))
         .collect();
-    OwnerSet {
+    Some(OwnerSet {
         saved: saved
             .into_iter()
             .map(|(key, at)| OwnerSave { key, at })
             .collect(),
         brought_back,
-    }
+    })
 }
 
 /// Ask running agents to start a pass when due, every [`TICK`].
@@ -196,6 +201,9 @@ async fn tick_once(state: &AppState, round: usize) {
         let Some(when) = due_of(&agent.config, defaults) else {
             continue;
         };
+        let Some(owner_set) = owner_set(&state.db, agent_id, agent.owner_id).await else {
+            continue;
+        };
         let asked = crate::api::agents::agent_data_within::<serde_json::Value>(
             state,
             agent.owner_id,
@@ -203,7 +211,7 @@ async fn tick_once(state: &AppState, round: usize) {
             DataQuery::Dreaming {
                 start: true,
                 when_due: Some(when),
-                owner_set: owner_set(&state.db, agent_id, agent.owner_id).await,
+                owner_set,
             },
             false,
             ASK_TIMEOUT,

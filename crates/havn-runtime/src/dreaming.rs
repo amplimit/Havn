@@ -440,9 +440,11 @@ pub async fn status(dreamer: &Dreamer, running: bool) -> serde_json::Value {
     let state = read_state(&dreamer.workspace_dir).await;
     let report = match &state.last_report {
         Some(file) if is_report_name(file) => {
-            tokio::fs::read_to_string(reports_dir(&dreamer.workspace_dir).join(file))
-                .await
-                .ok()
+            let path = reports_dir(&dreamer.workspace_dir).join(file);
+            match tokio::fs::symlink_metadata(&path).await {
+                Ok(meta) if meta.is_file() => tokio::fs::read_to_string(&path).await.ok(),
+                _ => None,
+            }
         }
         _ => None,
     };
@@ -1520,7 +1522,7 @@ pub async fn decide(dreamer: &Dreamer, id: &str, approve: bool) -> Decided {
     let Some((path, edited)) = edited else {
         return Decided::Declined;
     };
-    if let Err(e) = tokio::fs::write(&path, &edited).await {
+    if let Err(e) = write_whole(&path, edited.as_bytes()).await {
         warn!(error = %e, file = %proposal.file, "writing an approved proposal failed");
         // Back with those waiting, to be approved again.
         state.proposals = waiting;
@@ -2362,15 +2364,38 @@ pub async fn read_state(workspace: &Path) -> State {
     }
 }
 
-/// Write the state whole or not at all (issue #408): to a file beside it,
-/// renamed over it.
+/// Write `body` to `path` whole or not at all (issue #408): to a file
+/// beside it, made anew (not through a link the agent put there), renamed
+/// over it. The workspace is the agent's to write.
+async fn write_whole(path: &Path, body: &[u8]) -> std::io::Result<()> {
+    use tokio::io::AsyncWriteExt;
+    let mut next = path.as_os_str().to_owned();
+    next.push(".next");
+    let next = PathBuf::from(next);
+    let _ = tokio::fs::remove_file(&next).await;
+    let written = async {
+        let mut file = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&next)
+            .await?;
+        file.write_all(body).await?;
+        file.flush().await?;
+        drop(file);
+        tokio::fs::rename(&next, path).await
+    }
+    .await;
+    if written.is_err() {
+        let _ = tokio::fs::remove_file(&next).await;
+    }
+    written
+}
+
 async fn write_state(workspace: &Path, state: &State) -> std::io::Result<()> {
     let dir = reports_dir(workspace);
     tokio::fs::create_dir_all(&dir).await?;
     let body = serde_json::to_string_pretty(state).map_err(std::io::Error::other)?;
-    let next = dir.join("state.json.next");
-    tokio::fs::write(&next, body).await?;
-    tokio::fs::rename(&next, dir.join("state.json")).await
+    write_whole(&dir.join("state.json"), body.as_bytes()).await
 }
 
 /// Write `report` as Markdown to `file`, again as the pass goes on.
@@ -2378,7 +2403,7 @@ async fn save_report(workspace: &Path, file: &str, report: &Report) {
     let dir = reports_dir(workspace);
     let written = async {
         tokio::fs::create_dir_all(&dir).await?;
-        tokio::fs::write(dir.join(file), render(report)).await
+        write_whole(&dir.join(file), render(report).as_bytes()).await
     }
     .await;
     if let Err(e) = written {
@@ -3228,6 +3253,13 @@ mod tests {
         assert_eq!(read_state(&dir).await.read_through.as_deref(), Some("t9"));
         let reports = reports_dir(&dir);
         assert!(!reports.join("state.json.next").exists());
+        // A link put where the next state goes is not written through.
+        let outside = dir.join("outside");
+        tokio::fs::symlink(&outside, reports.join("state.json.next"))
+            .await
+            .expect("link");
+        write_state(&dir, &state).await.expect("write");
+        assert!(!outside.exists());
         tokio::fs::write(reports.join("state.json"), "{\"read_thr")
             .await
             .expect("write");

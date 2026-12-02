@@ -677,11 +677,9 @@ pub async fn note_owner_saves(
 ) -> Result<()> {
     let mut tx = pool.begin().await?;
     for (key, at) in saved {
-        // The audit row is written after the save, and the two times are
-        // read to the millisecond: a second covers the gap.
-        let by = (*at + ChronoDuration::seconds(1))
-            .format("%Y-%m-%dT%H:%M:%S%.3fZ")
-            .to_string();
+        // The audit row is written after the save, by the same clock and to
+        // the millisecond as the entry.
+        let by = at.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
         sqlx::query(
             "INSERT OR IGNORE INTO memory_owner_set (memory_id)              SELECT id FROM memory WHERE key = ?1 AND archived_at IS NULL AND created_at <= ?2",
         )

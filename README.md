@@ -546,7 +546,7 @@ A dreaming pass reads what the agent knows about its owner against the owner's o
 **Proposals**
 - **What may be edited.** `SOUL.md` is offered only when it is the agent's persona file. A skill is one of at most 3 the chats name, and only its body may change: its name and description stay.
 - **Deciding.** The agent's settings page shows each proposal: the owner's words it rests on, and the old and new text side by side. The owner approves or declines it there, or with `POST /agents/{id}/dreaming/proposals/{proposal}` and `{"approve": true}` or `false`. Each decision is audited as `memory.dreaming.proposal`.
-- **Errors.** The answer is 409 when the file changed since the proposal was made or is a symbolic link (decline it, or edit the file yourself), while a pass runs, or when the agent is not running. It is 404 when there is no such proposal, or it changed in the state file since it was made.
+- **Errors.** The answer is 409 when the file changed since the proposal was made or is a symbolic link (decline it, or edit the file yourself), while a pass runs, or when the agent is not running. It is 404 when there is no such proposal, or it changed in the state file since it was shown.
 - **When it applies.** An approved `SOUL.md` edit applies from the agent's next start. A `HEARTBEAT.md` or skill edit applies at once, and adding to an empty `HEARTBEAT.md` starts the heartbeat.
 - **Hooks.** An approved edit is written by the runtime, not by a tool call, so the agent's [hooks](#tool-hooks) do not apply to it.
 
