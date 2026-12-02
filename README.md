@@ -538,7 +538,7 @@ A dreaming pass reads what the agent knows about its owner against the owner's o
 **Cost and limits**
 - A pass runs on the agent's model.
 - **Checking:** up to 60 facts and 120,000 characters of chats. Facts never checked go first, then those checked longest ago. Facts the owner set come last, read only for contradictions.
-- **Adding:** up to 400 turns and 40,000 characters, and at most 8 facts; the rest wait for the next pass. Turns the model failed on in 3 passes in a row are passed over.
+- **Adding:** up to 400 turns and 40,000 characters (the turns past that wait for the next pass), and at most 8 facts. Turns the model failed on in 3 passes in a row are passed over.
 - **Proposals:** at most 3 a pass, and at most 20 wait for the owner.
 - **Pages:** at most 8 a pass, and 80,000 characters of pages and chats. An edit replaces at most 2,000 characters, with at most 2,000.
 - **Retries:** an answer cut off, empty or not what was asked is asked for again once, with twice the room (16,384 tokens). A filtered or refused answer, one stopped at a stop sequence, and a call that failed are not. The report says why one failed.
@@ -552,7 +552,7 @@ A dreaming pass reads what the agent knows about its owner against the owner's o
 
 **Reports**
 - Each pass writes a report to `.havn/dreaming/` in the workspace. The newest 30 are kept.
-- The report lists each change with the entries it replaced, which `POST /agents/{id}/memory/{key}/undo` takes. The agent's settings page lists the last pass's changes, each with an undo button (`GET /agents/{id}/dreaming` gives them as `last_changes`); undo a key's newer change first. An entry brought back that way counts as the owner's and is left alone afterwards. A fact marked as only inferred is told again by saving it on the memory page. `proposals` lists those waiting.
+- The report lists each change with the entries it replaced, which `POST /agents/{id}/memory/{key}/undo` takes. The agent's settings page lists the last pass's changes, each with an undo button (`GET /agents/{id}/dreaming` gives them as `last_changes`); undo a key's newer change first. An entry brought back that way counts as the owner's and is left alone afterwards. A fact marked as only inferred is told again by saving it on the memory page. `GET` also gives the proposals waiting, as `proposals`.
 - A pass's page edits are in the report and in `last_page_changes`. To undo one, open the page on the memory page, use **edit from this version** on its earlier version, and save. The page then counts as the owner's, and passes leave it alone until the agent writes it again.
 - An entry a pass writes gets its vector for search at once, as one the agent saves does.
 
