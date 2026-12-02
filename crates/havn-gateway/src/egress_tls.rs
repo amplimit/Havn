@@ -15,12 +15,17 @@
 //! never touched: a value put there could be posted where the agent reads
 //! it back (a message's text, a file's name or type, an object's metadata,
 //! a URL another service fetches). A request must have one `Host`, naming the tunnel's
-//! host, as a shared front could route it elsewhere. In the response
-//! headers, a value goes back to its placeholder, as it is, URL-escaped
-//! and base64-encoded (a value within a longer base64 text is not found);
-//! a host that echoes a request in a response body
-//! would show the value, which is the owner's to weigh in binding a secret
-//! to it. Every other tunnel stays closed to the proxy, as before.
+//! host, as a shared front could route it elsewhere.
+//!
+//! The agent never holds a value, so what the host sends back is looked
+//! through as the request is: its headers, its body and trailers, and what
+//! it sends after an upgrade, where a value goes back to its placeholder,
+//! as it is, URL-escaped and base64-encoded (a value within a longer base64
+//! text is not found, nor one the host changes otherwise). For that, the
+//! request asks for no coding (`Accept-Encoding: identity`), no range and
+//! no compressed upgrade, a response in a coding all the same is refused,
+//! and a reason phrase of the host's own is not passed on. Every other
+//! tunnel stays closed to the proxy, as before.
 
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -45,6 +50,8 @@ const CA_CERT_FILE: &str = "egress-ca.pem";
 const CA_KEY_FILE: &str = "egress-ca.key";
 const CA_NAME: &str = "Havn egress proxy";
 const CA_YEARS: i64 = 10;
+/// Days before its end a CA is made again, at a start.
+const CA_RENEW_DAYS: i64 = 365;
 /// Days a host's certificate is valid, and how long one is used: well
 /// before it ends.
 const LEAF_DAYS: i64 = 7;
@@ -75,7 +82,7 @@ impl std::fmt::Debug for Bound {
     }
 }
 
-type Body = Either<Incoming, Full<Bytes>>;
+type Body = Either<Hidden, Full<Bytes>>;
 
 /// The CA, the hosts' certificates made so far, and the TLS the proxy
 /// speaks to the hosts.
@@ -123,48 +130,112 @@ fn valid_for(params: &mut rcgen::CertificateParams, days: i64) {
     params.not_after = day(days);
 }
 
-/// Write `contents` to `path`, readable by the gateway's user only.
+/// Write `contents` to `path` whole, readable by the gateway's user only:
+/// to a file beside it first, then in its place.
 fn write_private(path: &Path, contents: &str) -> std::io::Result<()> {
     use std::io::Write as _;
     use std::os::unix::fs::OpenOptionsExt as _;
-    let mut file = std::fs::OpenOptions::new()
+    let mut next = path.as_os_str().to_owned();
+    next.push(".next");
+    let next = std::path::PathBuf::from(next);
+    let _ = std::fs::remove_file(&next);
+    let written = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(path)?;
-    file.write_all(contents.as_bytes())?;
-    file.sync_all()
+        .open(&next)
+        .and_then(|mut file| {
+            file.write_all(contents.as_bytes())?;
+            file.sync_all()
+        })
+        .and_then(|()| std::fs::rename(&next, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&next);
+    }
+    written
+}
+
+/// The CA in `cert_path` and `key_path`; `Err(None)` when there is none,
+/// and `Err(Some(why))` when it is to be made again: cut short, not of its
+/// key, or ending within [`CA_RENEW_DAYS`]. A file that cannot be read for
+/// another reason is an error, and the CA is not made again over it.
+fn read_ca(
+    cert_path: &Path,
+    key_path: &Path,
+) -> anyhow::Result<Result<(String, rcgen::KeyPair), Option<String>>> {
+    let read = |path: &Path| match std::fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(anyhow::Error::new(e).context(format!("reading {}", path.display()))),
+    };
+    let (cert, key) = match (read(cert_path)?, read(key_path)?) {
+        (None, None) => return Ok(Err(None)),
+        (Some(cert), Some(key)) => (cert, key),
+        _ => return Ok(Err(Some("its certificate or its key is missing".into()))),
+    };
+    let Ok(key) = rcgen::KeyPair::from_pem(&key) else {
+        return Ok(Err(Some("its key cannot be read".into())));
+    };
+    let ends = match ca_ends(&cert, &key) {
+        Ok(ends) => ends,
+        Err(why) => return Ok(Err(Some(why))),
+    };
+    if ends - chrono::Utc::now().timestamp() < CA_RENEW_DAYS * 24 * 60 * 60 {
+        return Ok(Err(Some(format!("it ends within {CA_RENEW_DAYS} days"))));
+    }
+    Ok(Ok((cert, key)))
+}
+
+/// When the CA certificate `pem` ends, in seconds since the epoch, if it is
+/// the certificate of `key`.
+fn ca_ends(pem: &str, key: &rcgen::KeyPair) -> Result<i64, String> {
+    let unread = || "its certificate cannot be read".to_string();
+    let (_, pem) = x509_parser::pem::parse_x509_pem(pem.as_bytes()).map_err(|_| unread())?;
+    let cert = pem.parse_x509().map_err(|_| unread())?;
+    if cert.public_key().raw != key.public_key_der().as_slice() {
+        return Err("its certificate is not of its key".into());
+    }
+    Ok(cert.validity().not_after.timestamp())
+}
+
+/// Make a CA and write it to `cert_path` and `key_path`.
+fn make_ca(cert_path: &Path, key_path: &Path) -> anyhow::Result<(String, rcgen::KeyPair)> {
+    let key = rcgen::KeyPair::generate().context("making the egress proxy's CA key")?;
+    let mut params = ca_params();
+    valid_for(&mut params, CA_YEARS * 365);
+    let cert = params
+        .self_signed(&key)
+        .context("making the egress proxy's CA certificate")?;
+    let ca_pem = cert.pem();
+    // Each written whole; one left from before the other is written is not
+    // of its key, and both are made again at the next start.
+    write_private(cert_path, &ca_pem)
+        .with_context(|| format!("writing {}", cert_path.display()))?;
+    write_private(key_path, &key.serialize_pem())
+        .with_context(|| format!("writing {}", key_path.display()))?;
+    info!(path = %cert_path.display(), "made the egress proxy's CA");
+    Ok((ca_pem, key))
 }
 
 impl Opener {
-    /// Read the CA from `dir`, or make one there when there is none.
+    /// Read the CA from `dir`, or make one there when there is none or the
+    /// one there is to be made again.
     pub fn load_or_create(dir: &Path) -> anyhow::Result<Self> {
         let cert_path = dir.join(CA_CERT_FILE);
         let key_path = dir.join(CA_KEY_FILE);
-        let (ca_pem, key) = if key_path.exists() {
-            let key_pem = std::fs::read_to_string(&key_path)
-                .with_context(|| format!("reading {}", key_path.display()))?;
-            let key = rcgen::KeyPair::from_pem(&key_pem)
-                .with_context(|| format!("reading the key in {}", key_path.display()))?;
-            let ca_pem = std::fs::read_to_string(&cert_path)
-                .with_context(|| format!("reading {}", cert_path.display()))?;
-            (ca_pem, key)
-        } else {
-            let key = rcgen::KeyPair::generate().context("making the egress proxy's CA key")?;
-            let mut params = ca_params();
-            valid_for(&mut params, CA_YEARS * 365);
-            let cert = params
-                .self_signed(&key)
-                .context("making the egress proxy's CA certificate")?;
-            let ca_pem = cert.pem();
-            // The certificate first: a key without one is made again.
-            let _ = std::fs::remove_file(&cert_path);
-            write_private(&cert_path, &ca_pem)
-                .with_context(|| format!("writing {}", cert_path.display()))?;
-            write_private(&key_path, &key.serialize_pem())
-                .with_context(|| format!("writing {}", key_path.display()))?;
-            info!(path = %cert_path.display(), "made the egress proxy's CA");
-            (ca_pem, key)
+        let (ca_pem, key) = match read_ca(&cert_path, &key_path)? {
+            Ok(ca) => ca,
+            Err(why) => {
+                if let Some(why) = why {
+                    warn!(
+                        path = %cert_path.display(),
+                        why,
+                        "making the egress proxy's CA again: protected agents started before \
+                         trust the old one until they are restarted"
+                    );
+                }
+                make_ca(&cert_path, &key_path)?
+            }
         };
         let issuer = rcgen::Issuer::new(ca_params(), key);
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
@@ -370,6 +441,21 @@ impl Tunnel {
                  api_key), as all of its value; nowhere else"
             )));
         }
+        let hider = Hider::new(&bound).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        if !hider.is_empty() {
+            // What comes back is looked through for the values, so it comes
+            // in no coding but its own, whole, and on an upgrade not
+            // compressed.
+            let headers = request.headers_mut();
+            headers.insert(
+                header::ACCEPT_ENCODING,
+                HeaderValue::from_static("identity"),
+            );
+            headers.remove(header::RANGE);
+            headers.remove(header::IF_RANGE);
+            headers.remove(header::SEC_WEBSOCKET_EXTENSIONS);
+        }
+        let head = request.method() == hyper::Method::HEAD;
         let upgrading = request.headers().contains_key(header::UPGRADE);
         let client_side = upgrading.then(|| hyper::upgrade::on(&mut request));
         let mut slot = self.upstream.lock().await;
@@ -393,19 +479,43 @@ impl Tunnel {
             *slot = Some(sender);
         }
         drop(slot);
-        hide_in_headers(response.headers_mut(), &bound);
+        // A reason phrase of the host's own is not passed on: the status's
+        // is sent in its place.
+        response
+            .extensions_mut()
+            .remove::<hyper::ext::ReasonPhrase>();
+        hider.hide_headers(response.headers_mut());
+        if !hider.is_empty() {
+            if let Some(coding) = response.headers().get(header::CONTENT_ENCODING)
+                && !coding.as_bytes().eq_ignore_ascii_case(b"identity")
+            {
+                return Err((
+                    StatusCode::BAD_GATEWAY,
+                    format!(
+                        "{} answered in the {} coding though asked for none, and the proxy \
+                         cannot look through that for a secret's value",
+                        self.host,
+                        String::from_utf8_lossy(coding.as_bytes())
+                    ),
+                ));
+            }
+            // A value hidden changes the body's length.
+            if !head {
+                response.headers_mut().remove(header::CONTENT_LENGTH);
+            }
+        }
         if response.status() == StatusCode::SWITCHING_PROTOCOLS
             && let Some(client_side) = client_side
         {
             let host_side = hyper::upgrade::on(&mut response);
             let host = self.host.clone();
+            let stream_hider =
+                Hider::new(&bound).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
             tokio::spawn(async move {
                 match (client_side.await, host_side.await) {
                     (Ok(client), Ok(upstream)) => {
-                        let (mut client, mut upstream) =
-                            (TokioIo::new(client), TokioIo::new(upstream));
                         if let Err(e) =
-                            tokio::io::copy_bidirectional(&mut client, &mut upstream).await
+                            relay(TokioIo::new(client), TokioIo::new(upstream), stream_hider).await
                         {
                             debug!(host, error = %e, "an opened upgrade ended");
                         }
@@ -416,7 +526,14 @@ impl Tunnel {
                 }
             });
         }
-        Ok(response.map(Either::Left))
+        Ok(response.map(|inner| {
+            Either::Left(Hidden {
+                inner,
+                hider,
+                trailers: None,
+                ended: false,
+            })
+        }))
     }
 }
 
@@ -445,9 +562,7 @@ const KEY_PARAMETERS: [&str; 6] = [
 ];
 
 /// Headers other than `Authorization` a value is put in: those APIs carry
-/// keys in. A host may still show a value back in a response body, which
-/// the proxy does not touch, so a secret should be bound only to the hosts
-/// that use it. `X-Vault-Token` is not here: Vault answers a token's lookup
+/// keys in. `X-Vault-Token` is not here: Vault answers a token's lookup
 /// with the token.
 pub const KEY_HEADERS: [&str; 14] = [
     "x-api-key",
@@ -588,64 +703,242 @@ fn put_in_headers(headers: &mut HeaderMap, bound: &[Bound]) -> Result<(), String
     Ok(())
 }
 
-/// `haystack` with each `needle` in it replaced by `with`.
-fn replace_bytes(haystack: &[u8], needle: &[u8], with: &[u8]) -> Option<Vec<u8>> {
-    if needle.is_empty() || haystack.len() < needle.len() {
-        return None;
-    }
-    let mut out = Vec::with_capacity(haystack.len());
-    let mut changed = false;
-    let mut i = 0;
-    while i < haystack.len() {
-        if haystack[i..].starts_with(needle) {
-            out.extend_from_slice(with);
-            i += needle.len();
-            changed = true;
-        } else {
-            out.push(haystack[i]);
-            i += 1;
-        }
-    }
-    changed.then_some(out)
+/// The forms a value is found in: as it is, URL-escaped and base64-encoded.
+fn forms_of(value: &str) -> [String; 7] {
+    use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
+    [
+        value.to_string(),
+        escaped(value, true),
+        escaped(value, false),
+        STANDARD.encode(value),
+        URL_SAFE.encode(value),
+        STANDARD_NO_PAD.encode(value),
+        URL_SAFE_NO_PAD.encode(value),
+    ]
 }
 
-/// Put the placeholders of `bound` back for their values in a response's
-/// header values: as they are, URL-escaped and base64-encoded.
-fn hide_in_headers(headers: &mut HeaderMap, bound: &[Bound]) {
-    for value in headers.values_mut() {
-        let mut bytes = value.as_bytes().to_vec();
-        let mut changed = false;
-        for b in bound {
-            if b.value.chars().count() < MIN_HIDDEN_CHARS {
-                continue;
+/// Puts the placeholders of a tunnel's secrets back for their values in
+/// what the host sends, each value in each of its forms ([`forms_of`]), the
+/// longest found first, so a value that begins another does not leave the
+/// other's end. What it is given in parts it hides as one text: the end of
+/// a part that may begin a value waits for the next part.
+struct Hider {
+    forms: Vec<Vec<u8>>,
+    placeholders: Vec<Vec<u8>>,
+    matcher: Option<aho_corasick::AhoCorasick>,
+    tail: Vec<u8>,
+}
+
+impl Hider {
+    fn new(bound: &[Bound]) -> Result<Self, String> {
+        let mut forms = Vec::new();
+        let mut placeholders = Vec::new();
+        for b in bound
+            .iter()
+            .filter(|b| b.value.chars().count() >= MIN_HIDDEN_CHARS)
+        {
+            for form in forms_of(&b.value) {
+                forms.push(form.into_bytes());
+                placeholders.push(b.placeholder.as_bytes().to_vec());
             }
-            use base64::engine::general_purpose::{
-                STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD,
+        }
+        let matcher = if forms.is_empty() {
+            None
+        } else {
+            Some(
+                aho_corasick::AhoCorasick::builder()
+                    .match_kind(aho_corasick::MatchKind::LeftmostLongest)
+                    .build(&forms)
+                    .map_err(|e| format!("the secrets' values cannot be looked for: {e}"))?,
+            )
+        };
+        Ok(Self {
+            forms,
+            placeholders,
+            matcher,
+            tail: Vec::new(),
+        })
+    }
+
+    /// Whether there is no value to hide.
+    fn is_empty(&self) -> bool {
+        self.matcher.is_none()
+    }
+
+    /// `text` with the values found in it that begin before `before`
+    /// hidden, up to the end of the last one; and where that ends.
+    fn replace(&self, text: &[u8], before: usize) -> (Vec<u8>, usize) {
+        let mut out = Vec::with_capacity(text.len());
+        let mut at = 0;
+        if let Some(matcher) = &self.matcher {
+            for found in matcher.find_iter(text) {
+                if found.start() >= before {
+                    break;
+                }
+                out.extend_from_slice(&text[at..found.start()]);
+                out.extend_from_slice(&self.placeholders[found.pattern().as_usize()]);
+                at = found.end();
+            }
+        }
+        (out, at)
+    }
+
+    /// How many bytes at the end of `text` begin a form without being all
+    /// of it.
+    fn partial(&self, text: &[u8]) -> usize {
+        let most = self
+            .forms
+            .iter()
+            .map(Vec::len)
+            .max()
+            .unwrap_or(1)
+            .saturating_sub(1)
+            .min(text.len());
+        (1..=most)
+            .rev()
+            .find(|&k| {
+                let end = &text[text.len() - k..];
+                self.forms
+                    .iter()
+                    .any(|form| form.len() > k && form.starts_with(end))
+            })
+            .unwrap_or(0)
+    }
+
+    /// `text`, whole, with the values in it hidden; `None` when there is
+    /// none.
+    fn hide_whole(&self, text: &[u8]) -> Option<Vec<u8>> {
+        let (mut out, at) = self.replace(text, text.len());
+        if at == 0 {
+            return None;
+        }
+        out.extend_from_slice(&text[at..]);
+        Some(out)
+    }
+
+    /// The next part of what the host sends, hidden, but for an end that
+    /// may begin a value, kept for the next part; with `last`, all of it.
+    fn hide(&mut self, part: &[u8], last: bool) -> Vec<u8> {
+        let mut text = std::mem::take(&mut self.tail);
+        text.extend_from_slice(part);
+        if self.is_empty() {
+            return text;
+        }
+        let keep_from = if last {
+            text.len()
+        } else {
+            text.len() - self.partial(&text)
+        };
+        let (mut out, at) = self.replace(&text, keep_from);
+        let cut = keep_from.max(at);
+        out.extend_from_slice(&text[at..cut]);
+        self.tail = text[cut..].to_vec();
+        out
+    }
+
+    /// The values hidden in each of `headers`.
+    fn hide_headers(&self, headers: &mut HeaderMap) {
+        for value in headers.values_mut() {
+            if let Some(hidden) = self.hide_whole(value.as_bytes()) {
+                *value = HeaderValue::from_bytes(&hidden)
+                    .unwrap_or_else(|_| HeaderValue::from_static("[secret]"));
+            }
+        }
+    }
+}
+
+/// A host's response body, with the values hidden in its data and its
+/// trailers.
+struct Hidden {
+    inner: Incoming,
+    hider: Hider,
+    trailers: Option<HeaderMap>,
+    ended: bool,
+}
+
+impl hyper::body::Body for Hidden {
+    type Data = Bytes;
+    type Error = hyper::Error;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<hyper::body::Frame<Bytes>, hyper::Error>>> {
+        use hyper::body::Frame;
+        use std::task::Poll;
+        let this = &mut *self;
+        loop {
+            if let Some(trailers) = this.trailers.take() {
+                return Poll::Ready(Some(Ok(Frame::trailers(trailers))));
+            }
+            if this.ended {
+                return Poll::Ready(None);
+            }
+            let frame = match std::pin::Pin::new(&mut this.inner).poll_frame(cx) {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(Some(Err(e))) => return Poll::Ready(Some(Err(e))),
+                Poll::Ready(Some(Ok(frame))) => frame,
+                Poll::Ready(None) => {
+                    this.ended = true;
+                    let rest = this.hider.hide(&[], true);
+                    if rest.is_empty() {
+                        continue;
+                    }
+                    return Poll::Ready(Some(Ok(Frame::data(Bytes::from(rest)))));
+                }
             };
-            // Padded forms first: an unpadded one is within it.
-            let forms = [
-                b.value.clone(),
-                escaped(&b.value, true),
-                escaped(&b.value, false),
-                STANDARD.encode(&b.value),
-                URL_SAFE.encode(&b.value),
-                STANDARD_NO_PAD.encode(&b.value),
-                URL_SAFE_NO_PAD.encode(&b.value),
-            ];
-            for form in forms {
-                if let Some(hidden) =
-                    replace_bytes(&bytes, form.as_bytes(), b.placeholder.as_bytes())
-                {
-                    bytes = hidden;
-                    changed = true;
+            match frame.into_data() {
+                Ok(data) => {
+                    let out = this.hider.hide(&data, false);
+                    if !out.is_empty() {
+                        return Poll::Ready(Some(Ok(Frame::data(Bytes::from(out)))));
+                    }
+                }
+                Err(frame) => {
+                    if let Ok(mut trailers) = frame.into_trailers() {
+                        this.hider.hide_headers(&mut trailers);
+                        this.trailers = Some(trailers);
+                        let rest = this.hider.hide(&[], true);
+                        if !rest.is_empty() {
+                            return Poll::Ready(Some(Ok(Frame::data(Bytes::from(rest)))));
+                        }
+                    }
                 }
             }
         }
-        if changed {
-            *value = HeaderValue::from_bytes(&bytes)
-                .unwrap_or_else(|_| HeaderValue::from_static("[secret]"));
-        }
     }
+
+    fn is_end_stream(&self) -> bool {
+        self.ended && self.trailers.is_none() && self.hider.tail.is_empty()
+    }
+}
+
+/// Copy an upgraded connection both ways, with the values hidden in what
+/// the host sends.
+async fn relay<C, U>(client: C, upstream: U, mut hider: Hider) -> std::io::Result<()>
+where
+    C: tokio::io::AsyncRead + tokio::io::AsyncWrite,
+    U: tokio::io::AsyncRead + tokio::io::AsyncWrite,
+{
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let (mut client_read, mut client_write) = tokio::io::split(client);
+    let (mut host_read, mut host_write) = tokio::io::split(upstream);
+    let sent = async {
+        tokio::io::copy(&mut client_read, &mut host_write).await?;
+        host_write.shutdown().await
+    };
+    let received = async {
+        let mut buffer = vec![0u8; 16 * 1024];
+        loop {
+            let n = host_read.read(&mut buffer).await?;
+            let out = hider.hide(&buffer[..n], n == 0);
+            client_write.write_all(&out).await?;
+            if n == 0 {
+                return client_write.shutdown().await;
+            }
+        }
+    };
+    tokio::try_join!(sent, received).map(|_| ())
 }
 
 #[cfg(test)]
@@ -802,7 +1095,7 @@ mod tests {
             "x-bytes",
             HeaderValue::from_bytes(b"\xffghp_Real/Value+1").unwrap(),
         );
-        hide_in_headers(&mut response, &github());
+        Hider::new(&github()).unwrap().hide_headers(&mut response);
         assert_eq!(response["x-echo"], format!("token {PLACEHOLDER}").as_str());
         assert_eq!(
             response["location"],
@@ -815,6 +1108,125 @@ mod tests {
             response["x-bytes"].as_bytes(),
             [b"\xff".as_slice(), PLACEHOLDER.as_bytes()].concat()
         );
+    }
+
+    #[test]
+    fn values_are_hidden_in_a_body_sent_in_parts() {
+        let mut hider = Hider::new(&github()).unwrap();
+        let mut out = Vec::new();
+        for part in [
+            b"{\"echo\": \"ghp_Re".as_slice(),
+            b"al/Value+1\", \"url\": \"?t=ghp_Real%2F",
+            b"Value%2B1\"}\n",
+        ] {
+            out.extend(hider.hide(part, false));
+        }
+        out.extend(hider.hide(&[], true));
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            format!("{{\"echo\": \"{PLACEHOLDER}\", \"url\": \"?t={PLACEHOLDER}\"}}\n")
+        );
+
+        // Only an end that may begin a value waits for the next part.
+        let mut hider = Hider::new(&github()).unwrap();
+        assert_eq!(hider.hide(b"data: {}\n\n", false), b"data: {}\n\n");
+        assert_eq!(hider.hide(b"tail gh", false), b"tail ");
+        assert_eq!(hider.hide(b"ost\n", false), b"ghost\n");
+        assert_eq!(hider.hide(b"ends gh", false), b"ends ");
+        assert_eq!(hider.hide(&[], true), b"gh");
+
+        // A value too short to look for is not looked for.
+        let short = vec![Bound {
+            name: "pin".into(),
+            placeholder: "havn-secret-pin-000000000000".into(),
+            value: "1234".into(),
+        }];
+        assert!(Hider::new(&short).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_value_that_begins_another_leaves_none_of_it() {
+        let bound = vec![
+            Bound {
+                name: "short".into(),
+                placeholder: "havn-secret-short-000000000000".into(),
+                value: "sk-live-12345678".into(),
+            },
+            Bound {
+                name: "long".into(),
+                placeholder: "havn-secret-long-000000000000".into(),
+                value: "sk-live-12345678-extended".into(),
+            },
+        ];
+        let hider = Hider::new(&bound).unwrap();
+        assert_eq!(
+            hider.hide_whole(b"a=sk-live-12345678-extended b=sk-live-12345678;"),
+            Some(b"a=havn-secret-long-000000000000 b=havn-secret-short-000000000000;".to_vec())
+        );
+        assert_eq!(hider.hide_whole(b"nothing here"), None);
+    }
+
+    #[tokio::test]
+    async fn values_are_hidden_in_what_comes_after_an_upgrade() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let (client, mut agent) = tokio::io::duplex(1024);
+        let (upstream, mut host) = tokio::io::duplex(1024);
+        let relayed = tokio::spawn(relay(client, upstream, Hider::new(&github()).unwrap()));
+        agent.write_all(b"hello").await.unwrap();
+        let mut sent = [0u8; 5];
+        host.read_exact(&mut sent).await.unwrap();
+        assert_eq!(&sent, b"hello");
+        host.write_all(b"you are ghp_Real/").await.unwrap();
+        host.write_all(b"Value+1.").await.unwrap();
+        host.shutdown().await.unwrap();
+        agent.shutdown().await.unwrap();
+        let mut received = Vec::new();
+        agent.read_to_end(&mut received).await.unwrap();
+        assert_eq!(
+            String::from_utf8(received).unwrap(),
+            format!("you are {PLACEHOLDER}.")
+        );
+        relayed.await.unwrap().unwrap();
+    }
+
+    #[test]
+    fn a_ca_cut_short_not_of_its_key_or_ending_is_made_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let cert_path = dir.path().join(CA_CERT_FILE);
+        let key_path = dir.path().join(CA_KEY_FILE);
+        let first = Opener::load_or_create(dir.path()).unwrap();
+
+        std::fs::write(&key_path, "-----BEGIN PRIVATE KEY-----\nMIIE").unwrap();
+        let second = Opener::load_or_create(dir.path()).unwrap();
+        assert_ne!(first.ca_pem(), second.ca_pem());
+
+        // The key of another CA.
+        let other = tempfile::tempdir().unwrap();
+        Opener::load_or_create(other.path()).unwrap();
+        std::fs::copy(other.path().join(CA_KEY_FILE), &key_path).unwrap();
+        let third = Opener::load_or_create(dir.path()).unwrap();
+        assert_ne!(second.ca_pem(), third.ca_pem());
+        assert_eq!(
+            Opener::load_or_create(dir.path()).unwrap().ca_pem(),
+            third.ca_pem()
+        );
+
+        // One ending within a year.
+        let key = rcgen::KeyPair::generate().unwrap();
+        let mut params = ca_params();
+        valid_for(&mut params, 30);
+        let ending = params.self_signed(&key).unwrap().pem();
+        std::fs::write(&cert_path, &ending).unwrap();
+        std::fs::write(&key_path, key.serialize_pem()).unwrap();
+        let fourth = Opener::load_or_create(dir.path()).unwrap();
+        assert_ne!(fourth.ca_pem(), ending);
+
+        let left: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".next"))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
     }
 
     #[test]

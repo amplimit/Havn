@@ -2025,6 +2025,7 @@ name = "havn-gateway"
 version = "0.3.0"
 dependencies = [
  "age",
+ "aho-corasick",
  "anyhow",
  "arc-swap",
  "async-trait",
@@ -2077,6 +2078,7 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "uuid",
+ "x509-parser",
  "zip",
 ]
 
