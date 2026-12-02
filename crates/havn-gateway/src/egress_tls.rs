@@ -192,7 +192,8 @@ fn ca_ends(pem: &str, key: &rcgen::KeyPair) -> Result<i64, String> {
     let unread = || "its certificate cannot be read".to_string();
     let (_, pem) = x509_parser::pem::parse_x509_pem(pem.as_bytes()).map_err(|_| unread())?;
     let cert = pem.parse_x509().map_err(|_| unread())?;
-    if cert.public_key().raw != key.public_key_der().as_slice() {
+    use rcgen::PublicKeyData as _;
+    if cert.public_key().raw != key.subject_public_key_info().as_slice() {
         return Err("its certificate is not of its key".into());
     }
     Ok(cert.validity().not_after.timestamp())
