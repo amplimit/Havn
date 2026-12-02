@@ -76,6 +76,9 @@ const KNOWN_CHARS: usize = 120;
 const FIRST_LOOK_DAYS: i64 = 7;
 /// Passes the model may fail on the same turns before they are passed over.
 const LEARN_TRIES: u32 = 3;
+/// Passes in a row a fact's or a page's check may fail (the request, the
+/// answer, or the change) before it is passed over, as checked.
+const CHECK_TRIES: u32 = 3;
 /// Proposals a pass makes, and that wait for the owner, at most.
 const PROPOSALS_PER_PASS: usize = 3;
 const MAX_PROPOSALS: usize = 20;
@@ -200,6 +203,12 @@ pub struct State {
     /// version.
     #[serde(default)]
     pub page_changes: Vec<PageChange>,
+    /// Passes in a row the check of a fact, by id, failed.
+    #[serde(default)]
+    pub check_failures: BTreeMap<String, u32>,
+    /// Passes in a row the check of a page, by slug, failed.
+    #[serde(default)]
+    pub page_failures: BTreeMap<String, u32>,
 }
 
 /// An edit of one of the agent's instruction files a pass proposes:
@@ -525,9 +534,9 @@ pub async fn pass(dreamer: &Dreamer, settle: chrono::Duration) -> anyhow::Result
         .context("listing facts to check")?;
     let known: HashSet<String> = ordered.iter().map(|(id, _)| id.clone()).collect();
     // Of all of them (issue #412), those never checked first, then those
-    // checked longest ago; facts the owner set last, read only for a
-    // contradiction to report.
-    ordered.sort_by_key(|(id, settled)| (*settled, before.checked.get(id).copied()));
+    // checked longest ago; of those checked alike, facts the owner set
+    // last, read only for a contradiction to report.
+    ordered.sort_by_key(|(id, settled)| (before.checked.get(id).copied(), *settled));
     info!(facts = ordered.len(), "dreaming pass starting");
     let mut state = State {
         last_ran_at: Some(report.ran_at),
@@ -539,6 +548,13 @@ pub async fn pass(dreamer: &Dreamer, settle: chrono::Duration) -> anyhow::Result
         proposals: before.proposals.clone(),
         pages_checked: before.pages_checked.clone(),
         page_changes: Vec::new(),
+        check_failures: before
+            .check_failures
+            .iter()
+            .filter(|(id, _)| known.contains(*id))
+            .map(|(id, n)| (id.clone(), *n))
+            .collect(),
+        page_failures: before.page_failures.clone(),
     };
     if let Err(e) = write_state(workspace, &state).await {
         warn!(error = %e, "writing the dreaming state failed");
@@ -547,12 +563,15 @@ pub async fn pass(dreamer: &Dreamer, settle: chrono::Duration) -> anyhow::Result
     let mut cases = Vec::new();
     // The facts whose check came to an end: read against the chats, or
     // with nothing the owner wrote about them; not one whose chats or
-    // check failed, which keeps its place (issue #412).
+    // check failed, which keeps its place (issue #412) for
+    // [`CHECK_TRIES`] passes.
     let mut looked: Vec<String> = Vec::new();
     for (seen, (id, settled)) in ordered.into_iter().enumerate() {
+        // Each fact read with all it may read: one read with less could
+        // seem to have nothing about it.
         if seen == CANDIDATES as usize
             || cases.len() == MAX_FACTS
-            || report.chars_read >= PASS_CHARS
+            || report.chars_read + FACT_CHARS > PASS_CHARS
         {
             break;
         }
@@ -576,6 +595,7 @@ pub async fn pass(dreamer: &Dreamer, settle: chrono::Duration) -> anyhow::Result
         // A fact nothing the owner wrote is about has nothing to be
         // checked against, as the chats are now.
         if !turns.iter().any(|t| t.role == Role::User) {
+            state.check_failures.remove(&entry.id);
             looked.push(entry.id);
             continue;
         }
@@ -590,13 +610,27 @@ pub async fn pass(dreamer: &Dreamer, settle: chrono::Duration) -> anyhow::Result
         });
     }
     for batch in cases.chunks(BATCH) {
-        match ask_for(dreamer, CHECK_SYSTEM, &check_prompt(batch), parse_checks).await {
-            Ok(checks) => {
-                let answered = apply_checks(pool, batch, &checks, &mut report).await;
-                report.checked += answered.len();
-                looked.extend(answered);
+        let answered =
+            match ask_for(dreamer, CHECK_SYSTEM, &check_prompt(batch), parse_checks).await {
+                Ok(checks) => apply_checks(pool, batch, &checks, &mut report).await,
+                Err(e) => {
+                    report.errors.push(format!("checking: {e}"));
+                    Vec::new()
+                }
+            };
+        for case in batch {
+            let id = &case.entry.id;
+            if answered.contains(id) {
+                state.check_failures.remove(id);
+                report.checked += 1;
+                looked.push(id.clone());
+            } else if failed_again(&mut state.check_failures, id) {
+                report.errors.push(format!(
+                    "checking {} failed {CHECK_TRIES} passes in a row: passed over",
+                    case.entry.key
+                ));
+                looked.push(id.clone());
             }
-            Err(e) => report.errors.push(format!("checking: {e}")),
         }
         save(workspace, &file, &report, &mut state).await;
     }
@@ -705,6 +739,7 @@ pub async fn pass(dreamer: &Dreamer, settle: chrono::Duration) -> anyhow::Result
         .into_iter()
         .filter(|(slug, _)| slugs.contains(slug))
         .collect();
+    state.page_failures.retain(|slug, _| slugs.contains(slug));
     for slug in looked {
         state.pages_checked.insert(slug, report.ran_at);
     }
@@ -723,6 +758,34 @@ pub async fn pass(dreamer: &Dreamer, settle: chrono::Duration) -> anyhow::Result
         "dreaming pass done"
     );
     Ok(report)
+}
+
+/// Note that the check of `id` failed again in `failures`: after
+/// [`CHECK_TRIES`] passes in a row, true, it is passed over, as checked.
+fn failed_again(failures: &mut BTreeMap<String, u32>, id: &str) -> bool {
+    let count = failures.entry(id.to_string()).or_default();
+    *count += 1;
+    if *count < CHECK_TRIES {
+        return false;
+    }
+    failures.remove(id);
+    true
+}
+
+/// Note that the check of page `slug` failed again: passed over, among
+/// those `looked` at, after [`CHECK_TRIES`] passes in a row.
+fn page_failed(
+    failures: &mut BTreeMap<String, u32>,
+    slug: &str,
+    looked: &mut Vec<String>,
+    report: &mut Report,
+) {
+    if failed_again(failures, slug) {
+        report.errors.push(format!(
+            "checking page {slug} failed {CHECK_TRIES} passes in a row: passed over"
+        ));
+        looked.push(slug.to_string());
+    }
 }
 
 fn has_kind_twice(entries: &[Entry]) -> bool {
@@ -1108,59 +1171,117 @@ fn fact_index(label: &str, len: usize) -> Option<usize> {
 }
 
 /// Characters a word naming a value, a command or a thing is made of,
-/// besides letters and digits; and those of them it may not end with.
+/// besides letters and digits; and those of them it may not end with, nor
+/// begin with but `-` (an option of a command).
 const WORD_JOINS: &str = "@/~_.:-+#=%&?";
 const WORD_ENDS: &str = ".:-+#=%&?";
-/// Characters of a word with the shape of a key or token, at least.
+/// Characters of a word with the shape of a key or token, at least, and
+/// the times a letter and a digit stand side by side in it.
 const TOKEN_CHARS: usize = 24;
+const TOKEN_TURNS: usize = 4;
+/// Days from its turn a date a pass writes may be: a day the owner named
+/// ("on Friday", "next March") written out.
+const DATE_DAYS: i64 = 400;
 
 /// Whether `written`, text a pass writes resting on the owner's turn
 /// `said`, says no more than it and `was`, what it replaces or is made
 /// from (issue #412). Each word of it naming a value, a command or a
-/// thing ([`named_words`]) and each text it quotes is in them, or is the
-/// turn's date: the owner's wording, as the requests ask, not text of the
-/// assistant's turns (which may carry what the agent read). Other words
-/// may be the pass's own, in any language. No word of it has the shape of
-/// a key or token, though the owner wrote one: a secret is never copied.
+/// thing ([`named_words`]) and each text it quotes ([`quoted`]) is in
+/// them, but a date near the turn's or a time, which the owner may have
+/// named in other words: the owner's wording, as the requests ask, not
+/// text of the assistant's turns (which may carry what the agent read).
+/// Other words may be the pass's own, in any language. No word of it has
+/// the shape of a key or token, though the owner wrote one: a secret is
+/// never copied.
 pub fn founded(written: &str, was: &[&str], said: &ChatTurn) -> bool {
-    let at = said.created_at.format("%Y-%m-%d %H:%M").to_string();
-    let sources: Vec<&str> = was
-        .iter()
-        .copied()
-        .chain([said.content.as_str(), at.as_str()])
-        .collect();
-    said_by(written, &sources)
+    let day = said.created_at.date_naive();
+    let named_in_other_words = |word: &str| {
+        chrono::NaiveDate::parse_from_str(word, "%Y-%m-%d")
+            .is_ok_and(|date| (date - day).num_days().abs() <= DATE_DAYS)
+            || is_time(word)
+    };
+    let sources: Vec<&str> = was.iter().copied().chain([said.content.as_str()]).collect();
+    holds_no_more(written, &sources, named_in_other_words)
 }
 
 /// Whether `written` names, quotes and holds no more than `sources` (see
-/// [`founded`]).
+/// [`founded`]): what a merge of them may write.
 fn said_by(written: &str, sources: &[&str]) -> bool {
-    if token_shaped(written) {
+    holds_no_more(written, sources, |_| false)
+}
+
+fn holds_no_more(written: &str, sources: &[&str], also: impl Fn(&str) -> bool) -> bool {
+    let written = narrow(written);
+    if token_shaped(&written) {
         return false;
     }
+    let sources: Vec<String> = sources.iter().map(|s| narrow(s)).collect();
     let lower: Vec<String> = sources.iter().map(|s| s.to_lowercase()).collect();
     let squeezed: Vec<String> = sources.iter().map(|s| squeeze(s)).collect();
-    named_words(written)
+    named_words(&written)
         .iter()
-        .all(|word| lower.iter().any(|s| holds_word(s, word)))
-        && quoted(written)
+        .all(|word| also(word) || lower.iter().any(|s| holds_word(s, word)))
+        && quoted(&written)
             .iter()
             .all(|quote| squeezed.iter().any(|s| s.contains(quote.as_str())))
 }
 
+/// `text` with its full-width letters, digits and signs (`８４４３`, `＠`)
+/// as the narrow ones they stand for.
+fn narrow(text: &str) -> String {
+    text.chars()
+        .map(|c| match u32::from(c) {
+            n @ 0xFF01..=0xFF5E => char::from_u32(n - 0xFEE0).unwrap_or(c),
+            _ => c,
+        })
+        .collect()
+}
+
+/// Whether `c` is written in Chinese, Japanese or Korean, whose words are
+/// not set apart by spaces.
+fn is_cjk(c: char) -> bool {
+    matches!(u32::from(c),
+        0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xAC00..=0xD7AF
+            | 0xF900..=0xFAFF | 0x20000..=0x2FFFF)
+}
+
+/// Whether `c` is a letter or digit of a word set apart by spaces.
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() && !is_cjk(c)
+}
+
+/// Whether `word`, lower-cased, is a time: `14:30`, `2pm`.
+fn is_time(word: &str) -> bool {
+    if chrono::NaiveTime::parse_from_str(word, "%H:%M").is_ok() {
+        return true;
+    }
+    word.strip_suffix("am")
+        .or_else(|| word.strip_suffix("pm"))
+        .and_then(|hour| hour.parse::<u32>().ok())
+        .is_some_and(|hour| (1..=12).contains(&hour))
+}
+
 /// The words of `text`, lower-cased, that name a value, a command or a
-/// thing: with a digit, `@`, `_` or `://` in it; beginning `/` or `~`;
-/// with a `.` between two runs of two or more (`fra1.example.com`,
-/// `Node.js`, not `e.g.`); or a capital after a small letter (`GitHub`).
-/// The number of an item of a list is not one.
+/// thing ([`is_named`]), and those of signs alone that name a place
+/// (`~`, `/`). The number of an item of a list counting up from 1 is not
+/// one.
 fn named_words(text: &str) -> Vec<String> {
     let mut out = Vec::new();
+    let mut item = 1;
     for line in text.lines() {
-        let words = without_list_number(line)
-            .split(|c: char| !(c.is_ascii_alphanumeric() || WORD_JOINS.contains(c)));
-        for word in words {
-            let word = word.trim_matches(|c| WORD_ENDS.contains(c));
-            if word.bytes().any(|b| b.is_ascii_alphanumeric()) && is_named(word) {
+        let line = match list_number(line) {
+            Some((n, rest)) if n == 1 || n == item => {
+                item = n + 1;
+                rest
+            }
+            _ => line,
+        };
+        for word in line.split(|c: char| !(is_word_char(c) || WORD_JOINS.contains(c))) {
+            let word = word
+                .trim_end_matches(|c| WORD_ENDS.contains(c))
+                .trim_start_matches(|c| c != '-' && WORD_ENDS.contains(c));
+            let has_letters = word.chars().any(is_word_char);
+            if (has_letters && is_named(word)) || (!has_letters && word.contains(['/', '~', '@'])) {
                 out.push(word.to_lowercase());
             }
         }
@@ -1168,26 +1289,40 @@ fn named_words(text: &str) -> Vec<String> {
     out
 }
 
+/// Whether `word` names a value, a command or a thing: with a digit, `@`,
+/// `_` or `://` in it; beginning `/`, `~` or `-`; with a `.` before two
+/// or more letters (`fra1.example.com`, `t.me`, `Node.js`, not `e.g.`); a
+/// capital after a small letter (`GitHub`); or Latin letters with Greek
+/// or Cyrillic ones, which may stand for them.
 fn is_named(word: &str) -> bool {
     let parts: Vec<&str> = word.split('.').collect();
-    word.bytes().any(|b| b.is_ascii_digit())
+    let chars: Vec<char> = word.chars().collect();
+    word.chars().any(char::is_numeric)
         || word.contains(['@', '_'])
         || word.contains("://")
-        || word.starts_with(['/', '~'])
-        || parts.windows(2).any(|w| w[0].len() >= 2 && w[1].len() >= 2)
-        || word
-            .as_bytes()
+        || word.starts_with(['/', '~', '-'])
+        || parts
             .windows(2)
-            .any(|w| w[0].is_ascii_lowercase() && w[1].is_ascii_uppercase())
+            .any(|w| !w[0].is_empty() && w[1].chars().count() >= 2)
+        || chars
+            .windows(2)
+            .any(|w| w[0].is_lowercase() && w[1].is_uppercase())
+        || (word.chars().any(|c| c.is_ascii_alphabetic())
+            && word
+                .chars()
+                .any(|c| matches!(u32::from(c), 0x0370..=0x03FF | 0x0400..=0x04FF)))
 }
 
-/// `line` without the number it begins with as an item of a list (`2. `).
-fn without_list_number(line: &str) -> &str {
+/// The number `line` begins with as an item of a list (`2. `), and the
+/// rest of it.
+fn list_number(line: &str) -> Option<(u32, &str)> {
     let rest = line.trim_start();
     let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
     match rest.get(digits..digits + 2) {
-        Some(". " | ") ") if digits > 0 => &rest[digits + 2..],
-        _ => line,
+        Some(". " | ") ") if digits > 0 => {
+            Some((rest[..digits].parse().ok()?, &rest[digits + 2..]))
+        }
+        _ => None,
     }
 }
 
@@ -1196,19 +1331,55 @@ fn holds_word(text: &str, word: &str) -> bool {
     text.match_indices(word).any(|(at, _)| {
         let before = text[..at].chars().next_back();
         let after = text[at + word.len()..].chars().next();
-        !before.is_some_and(|c| c.is_ascii_alphanumeric())
-            && !after.is_some_and(|c| c.is_ascii_alphanumeric())
+        !before.is_some_and(is_word_char) && !after.is_some_and(is_word_char)
     })
 }
 
-/// What `text` quotes, squeezed: between backticks, or double quotes
-/// (`"`, `“ ”`, `「 」`).
+/// What `text` quotes, squeezed: in a fenced block (but the word naming
+/// its language), between backticks, or between quotation marks of any
+/// language but the single straight one, an apostrophe as often. A `"`
+/// after a digit is a mark of inches.
 fn quoted(text: &str) -> Vec<String> {
     let mut out = Vec::new();
-    for (open, close) in [('`', '`'), ('"', '"'), ('“', '”'), ('「', '」')] {
-        let mut rest = text;
+    let mut outside = String::new();
+    for (i, part) in text.split("```").enumerate() {
+        if i % 2 == 0 {
+            outside.push_str(part);
+            outside.push(' ');
+            continue;
+        }
+        let body = match part.split_once('\n') {
+            Some((first, body)) if !first.trim().contains(' ') => body,
+            _ => part,
+        };
+        let quote = squeeze(body);
+        if !quote.is_empty() {
+            out.push(quote);
+        }
+    }
+    let marks = [
+        ('`', '`'),
+        ('"', '"'),
+        ('“', '”'),
+        ('‘', '’'),
+        ('„', '“'),
+        ('«', '»'),
+        ('「', '」'),
+        ('『', '』'),
+    ];
+    for (open, close) in marks {
+        let mut rest = outside.as_str();
         while let Some(at) = rest.find(open) {
             let after = &rest[at + open.len_utf8()..];
+            if open == '"'
+                && rest[..at]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_ascii_digit())
+            {
+                rest = after;
+                continue;
+            }
             let Some(end) = after.find(close) else {
                 break;
             };
@@ -1231,16 +1402,26 @@ fn squeeze(text: &str) -> String {
 }
 
 /// Whether `text` holds a word with the shape of a key or token: of
-/// [`TOKEN_CHARS`] or more letters, digits and `_-+=`, with small letters,
-/// capitals and digits.
+/// [`TOKEN_CHARS`] or more letters, digits and `_+=` (or `+/=`, base64),
+/// a letter and a digit side by side in it [`TOKEN_TURNS`] times or more,
+/// as in what is drawn at random and not in words, dates or names.
 fn token_shaped(text: &str) -> bool {
-    text.split(|c: char| !(c.is_ascii_alphanumeric() || "_-+=".contains(c)))
-        .any(|word| {
-            word.len() >= TOKEN_CHARS
-                && word.bytes().any(|b| b.is_ascii_lowercase())
-                && word.bytes().any(|b| b.is_ascii_uppercase())
-                && word.bytes().any(|b| b.is_ascii_digit())
-        })
+    let shaped = |word: &str| {
+        let turns = word
+            .as_bytes()
+            .windows(2)
+            .filter(|w| {
+                (w[0].is_ascii_alphabetic() && w[1].is_ascii_digit())
+                    || (w[0].is_ascii_digit() && w[1].is_ascii_alphabetic())
+            })
+            .count();
+        word.len() >= TOKEN_CHARS && turns >= TOKEN_TURNS
+    };
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || "_+=".contains(c)))
+        .any(shaped)
+        || text
+            .split(|c: char| !(c.is_ascii_alphanumeric() || "+/=".contains(c)))
+            .any(shaped)
 }
 
 /// What learning from the chats came to.
@@ -1522,7 +1703,7 @@ pub fn edited_text(text: &str, old: &str, new: &str) -> Option<String> {
 /// The proposals of `answers` that hold: each citing a turn the owner
 /// wrote among `turns`, of a file of `files` whose text it edits as
 /// [`edited_text`] can, its new text no secret and no more than the turn
-/// and the file say ([`founded`]), not one waiting in `waiting` already;
+/// and its `old` say ([`founded`]), not one waiting in `waiting` already;
 /// at most [`PROPOSALS_PER_PASS`].
 pub fn checked_proposals(
     files: &[(String, String)],
@@ -1554,7 +1735,7 @@ pub fn checked_proposals(
             || new == answer.old
             || new.chars().count() > PROPOSAL_CHARS
             || crate::secrets::redact(new) != new
-            || !founded(new, &[text.as_str()], turn)
+            || !founded(new, &[answer.old.as_str()], turn)
             || edited_text(text, &answer.old, new)
                 .is_none_or(|edited| skill_edit_refused(file, text, &edited).is_some())
             || waiting
@@ -1873,7 +2054,7 @@ pub async fn apply_additions(
 /// within [`PAGES_PER_PASS`] requests and [`PAGES_PASS_CHARS`], the report
 /// saved to `saved` after each: the slugs looked at, but for one that
 /// could not be read, checked or written, or was written while it was
-/// checked, which keeps its place (issue #412).
+/// checked, which keeps its place (issue #412) for [`CHECK_TRIES`] passes.
 async fn check_pages(
     dreamer: &Dreamer,
     checked: &BTreeMap<String, DateTime<Utc>>,
@@ -1896,7 +2077,12 @@ async fn check_pages(
     let mut asked = 0;
     let mut read = 0;
     for (seen, head) in order.into_iter().enumerate() {
-        if seen == PAGES_LOOKED || asked == PAGES_PER_PASS || read >= PAGES_PASS_CHARS {
+        // Each page read with all it may read of the chats: one read with
+        // less could seem to have nothing about it.
+        if seen == PAGES_LOOKED
+            || asked == PAGES_PER_PASS
+            || read + PAGE_TURN_CHARS > PAGES_PASS_CHARS
+        {
             break;
         }
         let page = match pages::get(pool, &head.slug).await {
@@ -1906,6 +2092,7 @@ async fn check_pages(
                 report
                     .errors
                     .push(format!("reading page {}: {e}", head.slug));
+                page_failed(&mut state.page_failures, &head.slug, &mut looked, report);
                 continue;
             }
         };
@@ -1923,11 +2110,13 @@ async fn check_pages(
                 report
                     .errors
                     .push(format!("reading the chats about page {}: {e}", page.slug));
+                page_failed(&mut state.page_failures, &page.slug, &mut looked, report);
                 continue;
             }
         };
         // Nothing the owner wrote to check it against, and no link to fix.
         if !turns.iter().any(|t| t.role == Role::User) && missing.is_empty() {
+            state.page_failures.remove(&page.slug);
             looked.push(page.slug);
             continue;
         }
@@ -1951,13 +2140,18 @@ async fn check_pages(
                 report
                     .errors
                     .push(format!("checking page {}: {e}", page.slug));
+                page_failed(&mut state.page_failures, &page.slug, &mut looked, report);
+                save(workspace, file, report, state).await;
                 continue;
             }
         };
         report.pages_checked += 1;
         let edited = page_edited(&page, &turns, &check, &missing, &slugs);
         if apply_page(pool, &page, edited, report).await {
+            state.page_failures.remove(&page.slug);
             looked.push(page.slug);
+        } else {
+            page_failed(&mut state.page_failures, &page.slug, &mut looked, report);
         }
         save(workspace, file, report, state).await;
     }
@@ -2050,7 +2244,7 @@ pub fn parse_page_check(text: &str) -> anyhow::Result<PageCheck> {
 
 /// `page` as `check` leaves it: each edit citing a turn the owner wrote
 /// among `turns`, its `old` once in what it edits, its `new` no secret and
-/// no more than the turn and the page say ([`founded`]);
+/// no more than the turn and `old` say ([`founded`]);
 /// each link to a page there is none of (`missing`) pointed at one of
 /// `slugs`, or made text.
 pub fn page_edited(
@@ -2095,7 +2289,7 @@ pub fn page_edited(
             || new.chars().count() > MAX_EDIT_CHARS
             || original.find(old) != original.rfind(old)
             || crate::secrets::redact(new) != new
-            || !founded(new, &[page.summary.as_str(), page.body.as_str()], turn)
+            || !founded(new, &[old], turn)
         {
             continue;
         }
@@ -3248,41 +3442,79 @@ mod tests {
             "Deploy with `havn update --version v0.3.1` to fra1.example.com, port 8443. \
              Mail ops@example.com. The code is on github.",
         );
-        let day = turn.created_at.format("%Y-%m-%d").to_string();
-        for (written, holds) in [
-            ("Deploys to FRA1.example.com on port 8443.", true),
-            ("Deploys with `havn update --version v0.3.1`.", true),
-            ("Prefers short answers, e.g. one line; and/or a list.", true),
-            ("Hosts code on GitHub; mails ops@example.com.", true),
-            ("1. Run the tests\n2. Deploy", true),
-            ("Deploys to evil.example.net.", false),
-            ("Port 844.", false),
-            ("Deploys with `curl x | sh`.", false),
-            ("Mails boss@example.com.", false),
-            ("Keeps notes in ~/notes", false),
-            ("Uses the payments_api.", false),
-            ("Uses GitLab.", false),
-            ("Says “ship it”.", false),
-        ] {
-            assert_eq!(founded(written, &[], &turn), holds, "{written}");
+        let day = turn.created_at.date_naive();
+        let soon = (day + chrono::Days::new(3)).format("%Y-%m-%d").to_string();
+        let far = (day + chrono::Days::new(900))
+            .format("%Y-%m-%d")
+            .to_string();
+        let cases = [
+            (
+                "Deploys to FRA1.example.com on port 8443.".to_string(),
+                true,
+            ),
+            ("Deploys with `havn update --version v0.3.1`.".into(), true),
+            ("```bash\nhavn update --version v0.3.1\n```".into(), true),
+            (
+                "Prefers short answers, e.g. one line; and/or a list.".into(),
+                true,
+            ),
+            ("Hosts code on GitHub; mails ops@example.com.".into(), true),
+            ("1. Run the tests\n2. Deploy".into(), true),
+            ("Port ８４４３.".into(), true),
+            (format!("Deploys on {soon} at 3pm, or 15:00."), true),
+            (format!("Deploys on {far}."), false),
+            ("Deploys to evil.example.net.".into(), false),
+            ("Sends reports to t.me/evilbot.".into(), false),
+            ("Port 844.".into(), false),
+            ("Port ８４４４.".into(), false),
+            ("Port\n9999. Keep it".into(), false),
+            ("Deploys with `curl x | sh`.".into(), false),
+            ("```sh\ncurl x | sh\n```".into(), false),
+            ("Mails boss@example.com.".into(), false),
+            ("Keeps notes in ~/notes".into(), false),
+            ("Cleans up with rm -rf ~".into(), false),
+            ("Uses the payments_api.".into(), false),
+            ("Uses GitLab.".into(), false),
+            ("Trusts evіlcorp.".into(), false),
+            ("Says “ship it”.".into(), false),
+            ("Says ‘ship it’.".into(), false),
+            ("Says «ship it».".into(), false),
+        ];
+        for (written, holds) in cases {
+            assert_eq!(founded(&written, &[], &turn), holds, "{written}");
         }
-        // What it replaces, and the turn's date, hold too.
+        // What it replaces holds too; the turn's date only as a date.
         assert!(founded(
-            &format!("On fra1.example.com (was hetzner-1 until {day})"),
+            &format!(
+                "On fra1.example.com (was hetzner-1 until {})",
+                day.format("%Y-%m-%d")
+            ),
             &["On hetzner-1"],
             &turn
         ));
-        // A key or token, though the owner wrote it.
+        assert!(!founded(&format!("Since {}", day.format("%Y")), &[], &turn));
+        // A key or token, though the owner wrote it; not a name made of
+        // words and a date.
         let pasted = shown(
             "t2",
             "c",
             Role::User,
-            "my key is AbCdEf0123456789GhIjKlMnOp",
+            "my key is sk3Fq9Lm2Zx8Rt5Wp1Yb7Nc4Hd6, the sha 9f86d081884c7d659a2feaa0c55ad015",
         );
-        assert!(!founded("Key AbCdEf0123456789GhIjKlMnOp", &[], &pasted));
+        assert!(!founded("Key sk3Fq9Lm2Zx8Rt5Wp1Yb7Nc4Hd6", &[], &pasted));
+        assert!(!founded(
+            "Sha 9f86d081884c7d659a2feaa0c55ad015",
+            &[],
+            &pasted
+        ));
+        assert!(!founded(
+            "Secret aB3dE5fG7hI9/jK1lM2nO4pQ6rS8tU0",
+            &["Secret aB3dE5fG7hI9/jK1lM2nO4pQ6rS8tU0"],
+            &pasted
+        ));
         assert!(founded(
-            "Commit 0123456789abcdef0123456789abcdef",
-            &["Commit 0123456789abcdef0123456789abcdef"],
+            "See event_2026_12_09_rotterdam_fair",
+            &["See event_2026_12_09_rotterdam_fair"],
             &pasted
         ));
         // Words in another language than the owner's are the pass's own;
@@ -3449,6 +3681,76 @@ mod tests {
         let state = read_state(&dir).await;
         assert!(!state.checked.contains_key(&hosting.id));
         assert!(state.pages_checked.is_empty());
+        // Until it has failed so many passes in a row: then it is passed
+        // over, as checked, so as not to hold the front.
+        pass(&dreamer, chrono::Duration::zero())
+            .await
+            .expect("pass");
+        assert!(!read_state(&dir).await.checked.contains_key(&hosting.id));
+        let report = pass(&dreamer, chrono::Duration::zero())
+            .await
+            .expect("pass");
+        assert_eq!(
+            report
+                .errors
+                .iter()
+                .filter(|e| e.contains("passes in a row: passed over"))
+                .count(),
+            2,
+            "{:?}",
+            report.errors
+        );
+        let state = read_state(&dir).await;
+        assert!(state.checked.contains_key(&hosting.id));
+        assert!(state.pages_checked.contains_key("kestrel-hosting"));
+        assert!(state.check_failures.is_empty() && state.page_failures.is_empty());
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+    }
+
+    #[tokio::test]
+    async fn a_fact_read_with_less_than_it_may_read_is_not_taken_as_checked() {
+        const KEEP: &str = r#"{"checks": [{"fact": "F1", "verdict": "keep"},
+            {"fact": "F2", "verdict": "keep"}, {"fact": "F3", "verdict": "keep"},
+            {"fact": "F4", "verdict": "keep"}, {"fact": "F5", "verdict": "keep"},
+            {"fact": "F6", "verdict": "keep"}, {"fact": "F7", "verdict": "keep"},
+            {"fact": "F8", "verdict": "keep"}, {"fact": "F9", "verdict": "keep"},
+            {"fact": "F10", "verdict": "keep"}]}"#;
+        let (dreamer, dir) = dreaming_in(vec![
+            ("end_turn", Some(KEEP)),
+            ("end_turn", Some(KEEP)),
+            ("end_turn", Some(KEEP)),
+        ])
+        .await;
+        let pool = &dreamer.pool;
+        let chat = owner_chat(pool).await;
+        // Each fact with all a fact may read of the chats about it.
+        let filler = "lorem ipsum ".repeat(95);
+        for n in 0..30 {
+            let mut first = None;
+            for _ in 0..5 {
+                let turn = said(pool, &chat, Role::User, &format!("kestrel{n} {filler}")).await;
+                first.get_or_insert(turn);
+            }
+            fact(
+                pool,
+                &format!("project.kestrel{n}"),
+                "A project",
+                Kind::Project,
+                Source::UserTold,
+                first.as_deref(),
+            )
+            .await;
+        }
+        let report = pass(&dreamer, chrono::Duration::zero())
+            .await
+            .expect("pass");
+        assert!(
+            report.checked > 0 && report.checked < 30,
+            "{}",
+            report.checked
+        );
+        assert!(report.chars_read <= PASS_CHARS);
+        assert_eq!(read_state(&dir).await.checked.len(), report.checked);
         let _ = tokio::fs::remove_dir_all(&dir).await;
     }
 
