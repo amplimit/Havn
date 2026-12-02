@@ -567,4 +567,50 @@ mod tests {
             .expect("unnamed coexist");
         }
     }
+
+    #[tokio::test]
+    async fn a_credential_goes_with_its_user_or_team() {
+        let pool = connect_in_memory().await.expect("connect");
+        let gone = user_id(&pool, "gone").await;
+        let kept = user_id(&pool, "kept").await;
+        let team = crate::repo::teams::create(&pool, crate::repo::teams::NewTeam { name: "t" })
+            .await
+            .expect("team");
+        let team_id = team.id.to_string();
+        for (scope, scope_id) in [
+            (CredentialScope::User, gone.as_str()),
+            (CredentialScope::User, kept.as_str()),
+            (CredentialScope::Team, team_id.as_str()),
+        ] {
+            create(
+                &pool,
+                NewCredential {
+                    scope,
+                    scope_id,
+                    provider: "anthropic",
+                    name: None,
+                    api_key_ciphertext: b"k",
+                    priority: 0,
+                    limits: serde_json::json!({}),
+                },
+            )
+            .await
+            .expect("create");
+        }
+
+        crate::repo::teams::delete(&pool, team.id)
+            .await
+            .expect("delete team");
+        sqlx::query("DELETE FROM users WHERE id = ?1")
+            .bind(&gone)
+            .execute(&pool)
+            .await
+            .expect("delete user");
+
+        let left: Vec<(String, String)> = sqlx::query_as("SELECT scope, scope_id FROM credentials")
+            .fetch_all(&pool)
+            .await
+            .expect("list");
+        assert_eq!(left, vec![("user".to_owned(), kept)]);
+    }
 }

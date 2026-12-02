@@ -67,10 +67,11 @@ pub async fn rename(pool: &SqlitePool, id: TeamId, name: &str) -> Result<Team> {
     find_by_id(pool, id).await?.ok_or(DbError::NotFound)
 }
 
-/// Hard-delete. Cascades through `roles`, `team_memberships`, and sets
-/// `agents.team_id`/`audit_log.team_id`/`credentials.scope_id` to a
-/// dangling reference (FK is loose for credentials by design — scope_id
-/// is a generic TEXT). Caller should warn the user before invoking.
+/// Hard-delete. Cascades through `roles` and `team_memberships`, sets
+/// `agents.team_id`/`audit_log.team_id` to a dangling reference, and
+/// deletes the team's credentials (a trigger of migration 0032, as
+/// `credentials.scope_id` has no foreign key). Caller should warn the user
+/// before invoking.
 pub async fn delete(pool: &SqlitePool, id: TeamId) -> Result<()> {
     let res = sqlx::query("DELETE FROM teams WHERE id = ?1")
         .bind(id.to_string())

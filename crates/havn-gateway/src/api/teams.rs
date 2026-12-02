@@ -257,7 +257,19 @@ pub async fn delete(
 
     let stopped =
         crate::api::agents::stop_team_agents(&state, id, None, user.id, "team deleted").await?;
+    // Deleted with the team; what the key ring opened of them goes too.
+    let credentials = havn_db::repo::credentials::list_for_scope(
+        &state.db,
+        havn_db::repo::credentials::CredentialScope::Team,
+        &id.to_string(),
+    )
+    .await?;
     repo::delete(&state.db, id).await?;
+    if let Some(ring) = &state.keyring {
+        for credential in &credentials {
+            ring.forget(&credential.api_key_ciphertext);
+        }
+    }
     audit::record(
         &state.db,
         user.id,
