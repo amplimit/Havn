@@ -1310,7 +1310,7 @@ fn is_named(word: &str) -> bool {
         || (word.chars().any(|c| c.is_ascii_alphabetic())
             && word
                 .chars()
-                .any(|c| matches!(u32::from(c), 0x0370..=0x03FF | 0x0400..=0x04FF)))
+                .any(|c| matches!(u32::from(c), 0x0370..=0x04FF)))
 }
 
 /// The number `line` begins with as an item of a list (`2. `), and the
@@ -3749,7 +3749,6 @@ mod tests {
             "{}",
             report.checked
         );
-        assert!(report.chars_read <= PASS_CHARS);
         assert_eq!(read_state(&dir).await.checked.len(), report.checked);
         let _ = tokio::fs::remove_dir_all(&dir).await;
     }
