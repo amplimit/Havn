@@ -797,6 +797,11 @@ pub enum DataQuery {
         start: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         when_due: Option<DreamingDue>,
+        /// What the gateway's audit log shows the owner set (issue #408),
+        /// noted as theirs before a pass starts: saves from before the
+        /// runtime noted them itself.
+        #[serde(default, skip_serializing_if = "OwnerSet::is_empty")]
+        owner_set: OwnerSet,
     },
     /// The topic pages' heads (issue #337), by domain then slug, at most
     /// `limit`: `{"pages": [...]}`.
@@ -835,6 +840,28 @@ pub enum DataQuery {
 pub struct DreamingDue {
     pub every_hours: u32,
     pub idle_minutes: u32,
+}
+
+/// What the owner set on the dashboard, from the gateway's audit log: each
+/// key with when they saved it, and the entries they brought back.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnerSet {
+    #[serde(default)]
+    pub saved: Vec<OwnerSave>,
+    #[serde(default)]
+    pub brought_back: Vec<String>,
+}
+
+impl OwnerSet {
+    pub fn is_empty(&self) -> bool {
+        self.saved.is_empty() && self.brought_back.is_empty()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnerSave {
+    pub key: String,
+    pub at: chrono::DateTime<chrono::Utc>,
 }
 
 /// Longest memory key the dashboard can save.

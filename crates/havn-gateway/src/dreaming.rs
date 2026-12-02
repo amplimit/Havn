@@ -8,11 +8,14 @@
 //! one it sets, else the gateway's `[dreaming]`, which the dashboard's
 //! settings page changes ([`Defaults`]).
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
-use havn_db::repo::agents;
-use havn_proto::{DataQuery, DreamingDue};
+use havn_core::{AgentId, UserId};
+use havn_db::repo::{agents, audit};
+use havn_proto::{DataQuery, DreamingDue, OwnerSave, OwnerSet};
 use serde::{Deserialize, Serialize};
+use sqlx::SqlitePool;
 use tracing::{info, warn};
 
 use crate::AppState;
@@ -117,6 +120,40 @@ pub fn check(raw: Option<&serde_json::Value>) -> Result<(), String> {
     Ok(())
 }
 
+/// What the audit log shows `owner` set in the memory of agent `agent_id`
+/// (issue #408): the keys they saved, each with its last save, and the
+/// entries they brought back. Sent with each start, so that what they set
+/// before the runtime noted it itself is left alone too.
+pub async fn owner_set(db: &SqlitePool, agent_id: AgentId, owner: UserId) -> OwnerSet {
+    let rows = |action: &'static str| async move {
+        match audit::of_agent(db, agent_id, action).await {
+            Ok(rows) => rows.into_iter().filter(|r| r.user_id == owner).collect(),
+            Err(e) => {
+                warn!(%agent_id, error = %e, action, "dreaming: could not read the audit log");
+                Vec::new()
+            }
+        }
+    };
+    let mut saved = BTreeMap::new();
+    for row in rows("memory.saved").await {
+        if let Some(key) = row.details.get("key").and_then(serde_json::Value::as_str) {
+            saved.insert(key.to_string(), row.created_at);
+        }
+    }
+    let brought_back = rows("memory.undone")
+        .await
+        .into_iter()
+        .filter_map(|row| Some(row.details.get("before")?.as_str()?.to_string()))
+        .collect();
+    OwnerSet {
+        saved: saved
+            .into_iter()
+            .map(|(key, at)| OwnerSave { key, at })
+            .collect(),
+        brought_back,
+    }
+}
+
 /// Ask running agents to start a pass when due, every [`TICK`].
 pub async fn run(state: AppState) {
     let mut interval = tokio::time::interval(TICK);
@@ -166,6 +203,7 @@ async fn tick_once(state: &AppState, round: usize) {
             DataQuery::Dreaming {
                 start: true,
                 when_due: Some(when),
+                owner_set: owner_set(&state.db, agent_id, agent.owner_id).await,
             },
             false,
             ASK_TIMEOUT,

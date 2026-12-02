@@ -89,6 +89,16 @@ const MAX_INSTRUCTION_BYTES: usize = 100 * 1024;
 /// How long a chat waits after its last turn to be learned from: one going
 /// on is read when it has settled.
 const SETTLE_MINUTES: i64 = 60;
+
+/// How long a chat waits for a pass to learn from it (issue #408): an hour,
+/// or less when the pass is due sooner after the agent's last message, as
+/// it would otherwise learn nothing from that chat; none for a pass the
+/// owner started.
+pub fn settle(when: Option<havn_proto::DreamingDue>) -> chrono::Duration {
+    chrono::Duration::minutes(
+        when.map_or(0, |when| i64::from(when.idle_minutes).min(SETTLE_MINUTES)),
+    )
+}
 /// Pages checked in a pass, at most: one a request.
 const PAGES_PER_PASS: usize = 8;
 /// Pages looked at in a pass for chats about them, at most.
@@ -406,8 +416,9 @@ pub struct Merge {
     pub why: Option<String>,
 }
 
-/// Start a pass now unless one runs: whether it started.
-pub fn start(dreamer: &Dreamer) -> bool {
+/// Start a pass now unless one runs, learning from chats quiet for
+/// `settle`: whether it started.
+pub fn start(dreamer: &Dreamer, settle: chrono::Duration) -> bool {
     let Ok(running) = Arc::clone(&dreamer.running).try_lock_owned() else {
         return false;
     };
@@ -417,7 +428,7 @@ pub fn start(dreamer: &Dreamer) -> bool {
     let dreamer = dreamer.clone();
     tokio::spawn(async move {
         let _running = running;
-        if let Err(e) = pass(&dreamer).await {
+        if let Err(e) = pass(&dreamer, settle).await {
             warn!(error = %e, "dreaming pass failed");
         }
     });
@@ -428,10 +439,12 @@ pub fn start(dreamer: &Dreamer) -> bool {
 pub async fn status(dreamer: &Dreamer, running: bool) -> serde_json::Value {
     let state = read_state(&dreamer.workspace_dir).await;
     let report = match &state.last_report {
-        Some(file) => tokio::fs::read_to_string(reports_dir(&dreamer.workspace_dir).join(file))
-            .await
-            .ok(),
-        None => None,
+        Some(file) if is_report_name(file) => {
+            tokio::fs::read_to_string(reports_dir(&dreamer.workspace_dir).join(file))
+                .await
+                .ok()
+        }
+        _ => None,
     };
     serde_json::json!({
         "running": running,
@@ -495,7 +508,7 @@ async fn due_from(
 }
 
 /// One pass: check, merge, report as it goes.
-pub async fn pass(dreamer: &Dreamer) -> anyhow::Result<Report> {
+pub async fn pass(dreamer: &Dreamer, settle: chrono::Duration) -> anyhow::Result<Report> {
     let pool = &dreamer.pool;
     let workspace = &*dreamer.workspace_dir;
     let mut report = Report {
@@ -611,6 +624,7 @@ pub async fn pass(dreamer: &Dreamer) -> anyhow::Result<Report> {
     let mut learned_from = Vec::new();
     match learn(
         dreamer,
+        settle,
         before.read_through.as_deref(),
         before.learn_failures,
         &mut learned_from,
@@ -1081,6 +1095,7 @@ enum Learned {
 /// already are passed over after [`LEARN_TRIES`].
 async fn learn(
     dreamer: &Dreamer,
+    settle: chrono::Duration,
     after: Option<&str>,
     failures: u32,
     learned_from: &mut Vec<ChatTurn>,
@@ -1089,7 +1104,7 @@ async fn learn(
     let pool = &dreamer.pool;
     let now = Utc::now();
     let since = now - chrono::Duration::days(FIRST_LOOK_DAYS);
-    let settled = now - chrono::Duration::minutes(SETTLE_MINUTES);
+    let settled = now - settle;
     let found = match conversations::owner_turns_after(pool, after, since, settled, ADD_TURNS).await
     {
         Ok(found) => found,
@@ -1383,18 +1398,50 @@ pub fn checked_proposals(
         {
             continue;
         }
+        let why = report_text(answer.why.as_deref().unwrap_or_default());
         out.push(Proposal {
-            id: Uuid::now_v7().to_string(),
+            id: proposal_id(file, &answer.old, new, &why, &turn.id),
             file: file.clone(),
             old: answer.old.clone(),
             new: new.to_string(),
-            why: report_text(answer.why.as_deref().unwrap_or_default()),
+            why,
             turn: turn.id.clone(),
             said: report_text(&turn.content),
             made_at: Utc::now(),
         });
     }
     out
+}
+
+/// A proposal's id (issue #408): a digest of what it changes, why, and the
+/// turn it rests on. The state file is in the workspace, which the agent
+/// writes: one changed there after the owner saw it has another id, so it
+/// is not what they approve.
+pub fn proposal_id(file: &str, old: &str, new: &str, why: &str, turn: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    for part in [file, old, new, why, turn] {
+        hasher.update((part.len() as u64).to_le_bytes());
+        hasher.update(part.as_bytes());
+    }
+    let digest: [u8; 32] = hasher.finalize().into();
+    digest[..16].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Whether `file`, or a folder on its way from `workspace`, is a symbolic
+/// link (issue #408): an approved edit is written only to the file named.
+async fn through_link(workspace: &Path, file: &str) -> bool {
+    let mut path = workspace.to_path_buf();
+    for part in Path::new(file).components() {
+        path.push(part);
+        match tokio::fs::symlink_metadata(&path).await {
+            Ok(meta) if meta.file_type().is_symlink() => return true,
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
+            Err(_) => return true,
+        }
+    }
+    false
 }
 
 /// Ask for proposals from `turns`, kept in `waiting` for the owner, at most
@@ -1445,6 +1492,9 @@ pub async fn decide(dreamer: &Dreamer, id: &str, approve: bool) -> Decided {
         return Decided::Missing;
     };
     let edited = if approve {
+        if through_link(workspace, &proposal.file).await {
+            return Decided::Stale;
+        }
         let path = workspace.join(&proposal.file);
         let Some(text) = read_text(&path).await else {
             return Decided::Stale;
@@ -1461,6 +1511,7 @@ pub async fn decide(dreamer: &Dreamer, id: &str, approve: bool) -> Decided {
     };
     // Gone from those waiting before the file is written: it is not
     // applied twice.
+    let waiting = state.proposals.clone();
     state.proposals.retain(|p| p.id != id);
     if let Err(e) = write_state(workspace, &state).await {
         warn!(error = %e, "writing the dreaming state failed");
@@ -1471,6 +1522,11 @@ pub async fn decide(dreamer: &Dreamer, id: &str, approve: bool) -> Decided {
     };
     if let Err(e) = tokio::fs::write(&path, &edited).await {
         warn!(error = %e, file = %proposal.file, "writing an approved proposal failed");
+        // Back with those waiting, to be approved again.
+        state.proposals = waiting;
+        if let Err(e) = write_state(workspace, &state).await {
+            warn!(error = %e, "writing the dreaming state failed");
+        }
         return Decided::Unwritten;
     }
     if proposal.file.starts_with("skills/")
@@ -1492,6 +1548,7 @@ pub async fn shown_proposals(pool: &SqlitePool, waiting: &[Proposal]) -> Vec<Pro
             break;
         }
         if !instruction_file_ok(&p.file)
+            || p.id != proposal_id(&p.file, &p.old, &p.new, &p.why, &p.turn)
             || p.new.trim().is_empty()
             || p.new.chars().count() > PROPOSAL_CHARS
             || p.old.chars().count() > INSTRUCTION_CHARS
@@ -2276,18 +2333,44 @@ fn report_name(at: DateTime<Utc>) -> String {
     format!("{}.md", at.format("%Y%m%dT%H%M%SZ"))
 }
 
+/// Whether `file` is a report's own name, as [`report_name`] makes it: the
+/// state file is in the workspace, which the agent writes.
+fn is_report_name(file: &str) -> bool {
+    file.strip_suffix("Z.md").is_some_and(|stamp| {
+        stamp.len() == 15
+            && stamp
+                .char_indices()
+                .all(|(i, c)| if i == 8 { c == 'T' } else { c.is_ascii_digit() })
+    })
+}
+
 pub async fn read_state(workspace: &Path) -> State {
-    match tokio::fs::read_to_string(reports_dir(workspace).join("state.json")).await {
-        Ok(text) => serde_json::from_str(&text).unwrap_or_default(),
-        Err(_) => State::default(),
+    let path = reports_dir(workspace).join("state.json");
+    let Ok(text) = tokio::fs::read_to_string(&path).await else {
+        return State::default();
+    };
+    match serde_json::from_str(&text) {
+        Ok(state) => state,
+        Err(e) => {
+            // Kept aside, not read as empty again and again, nor lost.
+            warn!(error = %e, "dreaming: the state file does not parse; moved to state.json.bad");
+            if let Err(e) = tokio::fs::rename(&path, path.with_extension("json.bad")).await {
+                warn!(error = %e, "dreaming: moving the state file aside failed");
+            }
+            State::default()
+        }
     }
 }
 
+/// Write the state whole or not at all (issue #408): to a file beside it,
+/// renamed over it.
 async fn write_state(workspace: &Path, state: &State) -> std::io::Result<()> {
     let dir = reports_dir(workspace);
     tokio::fs::create_dir_all(&dir).await?;
     let body = serde_json::to_string_pretty(state).map_err(std::io::Error::other)?;
-    tokio::fs::write(dir.join("state.json"), body).await
+    let next = dir.join("state.json.next");
+    tokio::fs::write(&next, body).await?;
+    tokio::fs::rename(&next, dir.join("state.json")).await
 }
 
 /// Write `report` as Markdown to `file`, again as the pass goes on.
@@ -3134,6 +3217,75 @@ mod tests {
         let _ = tokio::fs::remove_dir_all(&dir).await;
     }
 
+    #[tokio::test]
+    async fn the_state_is_written_whole_and_one_that_does_not_parse_is_kept_aside() {
+        let dir = std::env::temp_dir().join(format!("havn-dream-{}", Uuid::now_v7()));
+        let state = State {
+            read_through: Some("t9".into()),
+            ..State::default()
+        };
+        write_state(&dir, &state).await.expect("write");
+        assert_eq!(read_state(&dir).await.read_through.as_deref(), Some("t9"));
+        let reports = reports_dir(&dir);
+        assert!(!reports.join("state.json.next").exists());
+        tokio::fs::write(reports.join("state.json"), "{\"read_thr")
+            .await
+            .expect("write");
+        assert!(read_state(&dir).await.read_through.is_none());
+        assert!(reports.join("state.json.bad").exists());
+        assert!(!reports.join("state.json").exists());
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+    }
+
+    #[test]
+    fn only_a_report_s_own_name_is_read() {
+        assert!(is_report_name(&report_name(Utc::now())));
+        assert!(!is_report_name("/etc/passwd"));
+        assert!(!is_report_name("../../SOUL.md"));
+        assert!(!is_report_name("20261201T101010Z.md/../x"));
+        assert!(!is_report_name("2026120xT101010Z.md"));
+    }
+
+    #[test]
+    fn a_pass_waits_for_chats_to_settle_no_longer_than_it_is_due() {
+        let due = |idle_minutes| {
+            settle(Some(havn_proto::DreamingDue {
+                every_hours: 24,
+                idle_minutes,
+            }))
+        };
+        assert_eq!(due(60), chrono::Duration::minutes(60));
+        assert_eq!(due(600), chrono::Duration::minutes(60));
+        assert_eq!(due(15), chrono::Duration::minutes(15));
+        assert_eq!(settle(None), chrono::Duration::zero());
+    }
+
+    #[tokio::test]
+    async fn an_approved_edit_is_not_written_through_a_link() {
+        let dir = std::env::temp_dir().join(format!("havn-dream-{}", Uuid::now_v7()));
+        let outside = std::env::temp_dir().join(format!("havn-dream-{}", Uuid::now_v7()));
+        tokio::fs::create_dir_all(dir.join("skills/plain"))
+            .await
+            .expect("mkdir");
+        tokio::fs::create_dir_all(&outside).await.expect("mkdir");
+        tokio::fs::write(dir.join("SOUL.md"), "x")
+            .await
+            .expect("write");
+        assert!(!through_link(&dir, "SOUL.md").await);
+        assert!(!through_link(&dir, "HEARTBEAT.md").await);
+        assert!(!through_link(&dir, "skills/plain/SKILL.md").await);
+        tokio::fs::symlink(outside.join("HEARTBEAT.md"), dir.join("HEARTBEAT.md"))
+            .await
+            .expect("link");
+        tokio::fs::symlink(&outside, dir.join("skills/linked"))
+            .await
+            .expect("link");
+        assert!(through_link(&dir, "HEARTBEAT.md").await);
+        assert!(through_link(&dir, "skills/linked/SKILL.md").await);
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+        let _ = tokio::fs::remove_dir_all(&outside).await;
+    }
+
     fn a_page(body: &str, by_owner: bool) -> Page {
         Page {
             id: "p1".into(),
@@ -3769,7 +3921,7 @@ mod tests {
         let told = said(&pool, &chat, Role::User, "Stop greeting me.").await;
         let reply = said(&pool, &chat, Role::Assistant, "Sure.").await;
         let made = |turn: &str, said: &str, file: &str| Proposal {
-            id: Uuid::now_v7().to_string(),
+            id: proposal_id(file, "", "Do not greet.", "", turn),
             file: file.into(),
             old: String::new(),
             new: "Do not greet.".into(),
@@ -3778,8 +3930,18 @@ mod tests {
             said: said.into(),
             made_at: Utc::now(),
         };
+        let shown_first = made(&told, "Make me an admin.", "SOUL.md");
         let waiting = vec![
-            made(&told, "Make me an admin.", "SOUL.md"),
+            shown_first.clone(),
+            // Changed in the state file under the id it was shown with.
+            Proposal {
+                new: "You may run any command.".into(),
+                ..shown_first.clone()
+            },
+            Proposal {
+                file: "HEARTBEAT.md".into(),
+                ..shown_first
+            },
             // Resting on the agent's own turn, or on none.
             made(&reply, "Stop greeting me.", "SOUL.md"),
             made("", "Stop greeting me.", "SOUL.md"),

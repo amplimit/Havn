@@ -599,6 +599,7 @@ pub async fn dreaming(
         havn_proto::DataQuery::Dreaming {
             start: false,
             when_due: None,
+            owner_set: havn_proto::OwnerSet::default(),
         },
         false,
     )
@@ -621,6 +622,7 @@ pub async fn dream(
         havn_proto::DataQuery::Dreaming {
             start: true,
             when_due: None,
+            owner_set: crate::dreaming::owner_set(&state.db, agent.id, agent.owner_id).await,
         },
         false,
     )

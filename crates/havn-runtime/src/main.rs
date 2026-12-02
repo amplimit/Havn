@@ -5337,7 +5337,11 @@ async fn answer_data_request(req: DataRequest, ctx: &Ctx) -> DataResponse {
                     .map_err(|e| e.to_string())?;
                 Ok(serde_json::json!({ "forgotten": forgotten }))
             }
-            DataQuery::Dreaming { start, when_due } => {
+            DataQuery::Dreaming {
+                start,
+                when_due,
+                owner_set,
+            } => {
                 let due = match when_due {
                     Some(when) => {
                         let last_message = *ctx.last_inbound.read().await;
@@ -5345,7 +5349,22 @@ async fn answer_data_request(req: DataRequest, ctx: &Ctx) -> DataResponse {
                     }
                     None => true,
                 };
-                let started = start && due && dreaming::start(&ctx.dreamer);
+                // What the owner set before the runtime noted it itself
+                // is theirs too (issue #408), before a pass reads it.
+                if start && due && !dreaming::running(&ctx.dreamer) {
+                    let saved: Vec<(&str, chrono::DateTime<chrono::Utc>)> = owner_set
+                        .saved
+                        .iter()
+                        .map(|s| (s.key.as_str(), s.at))
+                        .collect();
+                    let brought_back: Vec<&str> =
+                        owner_set.brought_back.iter().map(String::as_str).collect();
+                    memory::note_owner_saves(&ctx.pool, &saved, &brought_back)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                }
+                let started =
+                    start && due && dreaming::start(&ctx.dreamer, dreaming::settle(when_due));
                 let running = started || dreaming::running(&ctx.dreamer);
                 let mut status = dreaming::status(&ctx.dreamer, running).await;
                 status["started"] = serde_json::Value::Bool(started);
