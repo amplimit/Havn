@@ -666,6 +666,40 @@ pub async fn note_owner_set(pool: &SqlitePool, id: &str) -> Result<()> {
     Ok(())
 }
 
+/// Note as the owner's what the gateway's audit log shows they set (issue
+/// #408), for saves from before [`note_owner_set`] was called on them:
+/// under each key, the active entry made by the time they saved it, and
+/// each entry they brought back that is still active.
+pub async fn note_owner_saves(
+    pool: &SqlitePool,
+    saved: &[(&str, DateTime<Utc>)],
+    brought_back: &[&str],
+) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    for (key, at) in saved {
+        // The audit row is written after the save, by the same clock and to
+        // the millisecond as the entry.
+        let by = at.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
+        sqlx::query(
+            "INSERT OR IGNORE INTO memory_owner_set (memory_id)              SELECT id FROM memory WHERE key = ?1 AND archived_at IS NULL AND created_at <= ?2",
+        )
+        .bind(key)
+        .bind(by)
+        .execute(&mut *tx)
+        .await?;
+    }
+    for id in brought_back {
+        sqlx::query(
+            "INSERT OR IGNORE INTO memory_owner_set (memory_id)              SELECT id FROM memory WHERE id = ?1 AND archived_at IS NULL",
+        )
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
 /// Whether the owner saved or edited entry `id` on the dashboard.
 pub async fn owner_set(pool: &SqlitePool, id: &str) -> Result<bool> {
     let found: Option<i64> =
@@ -1518,6 +1552,36 @@ mod tests {
         .await
         .expect("remember");
         assert!(!owner_set(&pool, &next).await.expect("owner set"));
+    }
+
+    #[tokio::test]
+    async fn what_the_audit_shows_the_owner_saved_is_theirs() {
+        let pool = connect_in_memory().await.expect("connect");
+        let saved = remember(&pool, ev("e.saved", "v")).await.expect("remember");
+        let later = remember(&pool, ev("e.later", "v")).await.expect("remember");
+        let back = remember(&pool, ev("e.back", "v")).await.expect("remember");
+        let old = remember(&pool, ev("e.old", "v")).await.expect("remember");
+        remember(&pool, ev("e.old", "w")).await.expect("remember");
+        let now = Utc::now();
+        note_owner_saves(
+            &pool,
+            &[
+                ("e.saved", now),
+                // Saved by the owner an hour before the agent's entry.
+                ("e.later", now - ChronoDuration::hours(1)),
+                ("e.none", now),
+            ],
+            &[back.as_str(), old.as_str(), "gone"],
+        )
+        .await
+        .expect("note");
+        assert!(owner_set(&pool, &saved).await.expect("saved"));
+        assert!(!owner_set(&pool, &later).await.expect("later"));
+        assert!(owner_set(&pool, &back).await.expect("back"));
+        assert!(!owner_set(&pool, &old).await.expect("old"));
+        note_owner_saves(&pool, &[("e.saved", now)], &[])
+            .await
+            .expect("again");
     }
 
     #[tokio::test]

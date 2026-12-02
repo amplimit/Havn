@@ -131,6 +131,22 @@ pub async fn list(pool: &SqlitePool, filter: ListFilter) -> Result<Vec<AuditEntr
     rows.into_iter().map(AuditEntry::try_from).collect()
 }
 
+/// Every row of agent `agent_id` with action `action`, oldest first.
+pub async fn of_agent(
+    pool: &SqlitePool,
+    agent_id: AgentId,
+    action: &str,
+) -> Result<Vec<AuditEntry>> {
+    let rows: Vec<EntryRow> = sqlx::query_as::<_, EntryRow>(
+        "SELECT id, team_id, user_id, agent_id, action, details, created_at          FROM audit_log WHERE agent_id = ?1 AND action = ?2 ORDER BY created_at",
+    )
+    .bind(agent_id.to_string())
+    .bind(action)
+    .fetch_all(pool)
+    .await?;
+    rows.into_iter().map(AuditEntry::try_from).collect()
+}
+
 async fn fetch_one(pool: &SqlitePool, id: &str) -> Result<AuditEntry> {
     let row: EntryRow = sqlx::query_as::<_, EntryRow>(
         "SELECT id, team_id, user_id, agent_id, action, details, created_at \

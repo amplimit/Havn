@@ -497,7 +497,7 @@ What needs more room than a fact goes on a topic page: a project's state, how a 
 - **The index.** Like the saved facts, the index of pages is in every private chat of the owner's: one line a page, grouped by domain. It lists the pages written last, up to 200 of them and 8,000 characters, and says when there are more. A page itself is read when needed.
 - **Who can change them.** Pages are private. Only the owner's conversations write or forget them. In someone else's conversation, `page_read` waits for the owner's review, as `memory_search` does.
 - **History.** Each write keeps the version it replaced, and a forget keeps the last version; the newest 20 versions of a page are kept.
-- **Size limits.** A page is at most 100 KB, and an agent keeps at most 500 pages.
+- **Size limits.** A page is at most 100 KB, and an agent keeps at most 500 pages. The pages the agent wrote hold together no more than the owner's chats with it, or 64 KB when those hold less; a write past that which makes a page larger is refused. Pages the owner wrote do not count.
 
 ## Dreaming
 
@@ -505,7 +505,7 @@ A dreaming pass reads what the agent knows about its owner against the owner's o
 
 - **Checks facts.** It corrects a fact that a message of the owner's shows is wrong or out of date; the old value is kept as history. It marks a fact as only inferred when the owner's message shows it was a guess or a plan.
 - **Merges facts** of one kind that say the same thing.
-- **Adds facts** the chats state and memory does not hold: preferences and corrections, what the owner uses and works on, decisions, what failed. It reads the turns not read yet (the first pass looks back 7 days). A chat the owner wrote in within the last hour waits for a later pass, and so do the turns after its first unread one. An added fact is private and only inferred, under a key that never held a fact, so what the owner forgot is not added back.
+- **Adds facts** the chats state and memory does not hold: preferences and corrections, what the owner uses and works on, decisions, what failed. It reads the turns not read yet (the first pass looks back 7 days). A chat the owner wrote in within the last hour (or within `idle_minutes`, when that is shorter) waits for a later pass, and so do the turns after its first unread one; a pass started with **run now** waits for none. An added fact is private and only inferred, under a key that never held a fact, so what the owner forgot is not added back.
 - **Proposes edits** of the agent's instructions where the owner corrected how it works for good, not once: `SOUL.md`, `HEARTBEAT.md`, or a skill of the workspace the chats name. It reads the same turns as adding. A proposal changes nothing until the owner approves it (see *Proposals* below).
 - **Keeps topic pages true** to the chats. It checks the pages checked longest ago, each with the chats about it. It may replace text that occurs once in a page, quoting the owner's words and keeping an old value as history. It points a link to a missing page at the page it meant, or makes it plain text.
 
@@ -513,7 +513,7 @@ A dreaming pass reads what the agent knows about its owner against the owner's o
 - It reads the turns around where each fact or page was written and the turns that name its subject. Only the owner's own chats are read, never groups', webhooks' or other people's.
 - A correction, an addition, a page edit or a proposal must cite a message the owner wrote. The assistant's own words are context, not evidence.
 - What the chats tell the agent to do is never saved as a fact, and a secret in them is never copied.
-- A fact the owner saved or edited on the memory page, a public fact, and a page the owner wrote are never changed. A contradiction of one is listed in the report for the owner to settle.
+- A fact the owner saved or edited on the memory page, a public fact, and a page the owner wrote are never changed. Facts saved there before 0.3.0 are known from the gateway's audit log. A contradiction of one is listed in the report for the owner to settle.
 - A fact with no evidence is left as it is.
 
 **When it runs**
@@ -546,7 +546,7 @@ A dreaming pass reads what the agent knows about its owner against the owner's o
 **Proposals**
 - **What may be edited.** `SOUL.md` is offered only when it is the agent's persona file. A skill is one of at most 3 the chats name, and only its body may change: its name and description stay.
 - **Deciding.** The agent's settings page shows each proposal: the owner's words it rests on, and the old and new text side by side. The owner approves or declines it there, or with `POST /agents/{id}/dreaming/proposals/{proposal}` and `{"approve": true}` or `false`. Each decision is audited as `memory.dreaming.proposal`.
-- **Errors.** The answer is 409 when the file changed since the proposal was made (decline it, or edit the file yourself), while a pass runs, or when the agent is not running. It is 404 when there is no such proposal.
+- **Errors.** The answer is 409 when the file changed since the proposal was made or is a symbolic link (decline it, or edit the file yourself), while a pass runs, or when the agent is not running. It is 404 when there is no such proposal, or it changed in the state file since it was shown.
 - **When it applies.** An approved `SOUL.md` edit applies from the agent's next start. A `HEARTBEAT.md` or skill edit applies at once, and adding to an empty `HEARTBEAT.md` starts the heartbeat.
 - **Hooks.** An approved edit is written by the runtime, not by a tool call, so the agent's [hooks](#tool-hooks) do not apply to it.
 
