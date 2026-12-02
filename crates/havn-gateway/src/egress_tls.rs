@@ -18,14 +18,14 @@
 //! host, as a shared front could route it elsewhere.
 //!
 //! The agent never holds a value, so what the host sends back is looked
-//! through as the request is: its headers, its body and trailers, and what
-//! it sends after an upgrade, where a value goes back to its placeholder,
-//! as it is, URL-escaped and base64-encoded (a value within a longer base64
-//! text is not found, nor one the host changes otherwise). For that, the
-//! request asks for no coding (`Accept-Encoding: identity`), no range and
-//! no compressed upgrade, a response in a coding all the same is refused,
-//! and a reason phrase of the host's own is not passed on. Every other
-//! tunnel stays closed to the proxy, as before.
+//! through as well: in its headers, body and trailers a value goes back to
+//! its placeholder in each of its forms ([`forms_of`]); one the host
+//! changes otherwise is not found. What the proxy cannot look through it
+//! refuses: the request asks for no coding and no range, a response in a
+//! coding all the same is answered with 502, and an upgrade (a WebSocket)
+//! is refused, as what comes after one is framed. A reason phrase of the
+//! host's own is not passed on. Every other tunnel stays closed to the
+//! proxy, as before.
 
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -61,8 +61,8 @@ const MAX_LEAVES: usize = 256;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long an opened connection waits for a request's head.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
-/// Values shorter than this are not put back to their placeholders in
-/// response headers, as they would match too much.
+/// Values shorter than this are not looked for in what a host sends back,
+/// as they would match too much; they are still put in requests.
 const MIN_HIDDEN_CHARS: usize = havn_core::secret_ref::MIN_REDACTED_CHARS;
 
 /// A secret of the agent's that goes to the host: what the agent holds,
@@ -82,7 +82,7 @@ impl std::fmt::Debug for Bound {
     }
 }
 
-type Body = Either<Hidden, Full<Bytes>>;
+type Body = Either<Hidden<Incoming>, Full<Bytes>>;
 
 /// The CA, the hosts' certificates made so far, and the TLS the proxy
 /// speaks to the hosts.
@@ -166,6 +166,8 @@ fn read_ca(
     let read = |path: &Path| match std::fs::read_to_string(path) {
         Ok(text) => Ok(Some(text)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        // Bytes that are no text: cut short or overwritten.
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => Ok(Some(String::new())),
         Err(e) => Err(anyhow::Error::new(e).context(format!("reading {}", path.display()))),
     };
     let (cert, key) = match (read(cert_path)?, read(key_path)?) {
@@ -443,21 +445,19 @@ impl Tunnel {
             )));
         }
         let hider = Hider::new(&bound).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        let upgrading = request.headers().contains_key(header::UPGRADE);
         if !hider.is_empty() {
-            // What comes back is looked through for the values, so it comes
-            // in no coding but its own, whole, and on an upgrade not
-            // compressed.
-            let headers = request.headers_mut();
-            headers.insert(
-                header::ACCEPT_ENCODING,
-                HeaderValue::from_static("identity"),
-            );
-            headers.remove(header::RANGE);
-            headers.remove(header::IF_RANGE);
-            headers.remove(header::SEC_WEBSOCKET_EXTENSIONS);
+            if upgrading {
+                return Err(refused(
+                    "a connection to a host a protected secret is bound to takes no upgrade \
+                     (such as a WebSocket): the proxy cannot look through what comes after one \
+                     for the secret's value"
+                        .into(),
+                ));
+            }
+            ask_for_plain(request.headers_mut());
         }
         let head = request.method() == hyper::Method::HEAD;
-        let upgrading = request.headers().contains_key(header::UPGRADE);
         let client_side = upgrading.then(|| hyper::upgrade::on(&mut request));
         let mut slot = self.upstream.lock().await;
         let open = match slot.take() {
@@ -487,36 +487,39 @@ impl Tunnel {
             .remove::<hyper::ext::ReasonPhrase>();
         hider.hide_headers(response.headers_mut());
         if !hider.is_empty() {
-            if let Some(coding) = response.headers().get(header::CONTENT_ENCODING)
-                && !coding.as_bytes().eq_ignore_ascii_case(b"identity")
-            {
-                return Err((
-                    StatusCode::BAD_GATEWAY,
-                    format!(
-                        "{} answered in the {} coding though asked for none, and the proxy \
-                         cannot look through that for a secret's value",
-                        self.host,
-                        String::from_utf8_lossy(coding.as_bytes())
-                    ),
-                ));
-            }
-            // A value hidden changes the body's length.
-            if !head {
+            let status = response.status();
+            let bodiless = head
+                || status.is_informational()
+                || status == StatusCode::NO_CONTENT
+                || status == StatusCode::NOT_MODIFIED;
+            if !bodiless {
+                if let Some(coding) = unplain(response.headers()) {
+                    return Err((
+                        StatusCode::BAD_GATEWAY,
+                        format!(
+                            "{} answered in the {coding} coding though asked for none, and the \
+                             proxy cannot look through that for a secret's value",
+                            self.host
+                        ),
+                    ));
+                }
+                // A value hidden changes the body's length.
                 response.headers_mut().remove(header::CONTENT_LENGTH);
             }
         }
+        // Only with nothing to look for: an upgrade is refused otherwise.
         if response.status() == StatusCode::SWITCHING_PROTOCOLS
             && let Some(client_side) = client_side
         {
             let host_side = hyper::upgrade::on(&mut response);
             let host = self.host.clone();
-            let stream_hider =
-                Hider::new(&bound).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
             tokio::spawn(async move {
                 match (client_side.await, host_side.await) {
                     (Ok(client), Ok(upstream)) => {
+                        let (mut client, mut upstream) =
+                            (TokioIo::new(client), TokioIo::new(upstream));
                         if let Err(e) =
-                            relay(TokioIo::new(client), TokioIo::new(upstream), stream_hider).await
+                            tokio::io::copy_bidirectional(&mut client, &mut upstream).await
                         {
                             debug!(host, error = %e, "an opened upgrade ended");
                         }
@@ -527,14 +530,7 @@ impl Tunnel {
                 }
             });
         }
-        Ok(response.map(|inner| {
-            Either::Left(Hidden {
-                inner,
-                hider,
-                trailers: None,
-                ended: false,
-            })
-        }))
+        Ok(response.map(|inner| Either::Left(Hidden::new(inner, hider))))
     }
 }
 
@@ -704,18 +700,55 @@ fn put_in_headers(headers: &mut HeaderMap, bound: &[Bound]) -> Result<(), String
     Ok(())
 }
 
-/// The forms a value is found in: as it is, URL-escaped and base64-encoded.
-fn forms_of(value: &str) -> [String; 7] {
+/// The forms a value is found in: as it is and escaped as in a JSON or
+/// other quoted string (as output is redacted), URL-escaped (either case),
+/// and base64-encoded (standard or URL-safe, padded or not, alone or within
+/// a longer base64 text, as the proxy sends it in Basic credentials).
+fn forms_of(b: &Bound) -> Vec<String> {
     use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
-    [
-        value.to_string(),
+    let value = b.value.as_str();
+    let mut forms: Vec<String> = havn_core::secret_ref::redaction_list([(&b.name, &b.value)])
+        .into_iter()
+        .map(|(form, _)| form)
+        .collect();
+    // JSON that escapes `/` too, as PHP's does.
+    let json = serde_json::to_string(value).unwrap_or_default();
+    forms.push(
+        json.get(1..json.len().saturating_sub(1))
+            .unwrap_or_default()
+            .replace('/', "\\/"),
+    );
+    forms.extend([
         escaped(value, true),
         escaped(value, false),
         STANDARD.encode(value),
         URL_SAFE.encode(value),
-        STANDARD_NO_PAD.encode(value),
-        URL_SAFE_NO_PAD.encode(value),
-    ]
+    ]);
+    for engine in [&STANDARD_NO_PAD, &URL_SAFE_NO_PAD] {
+        forms.push(engine.encode(value));
+        forms.extend((0..3).map(|offset| base64_within(engine, value.as_bytes(), offset)));
+    }
+    forms.retain(|form| !form.is_empty());
+    forms.sort();
+    forms.dedup();
+    forms
+}
+
+/// The base64 of `value` within a longer text, `offset` bytes (0 to 2) past
+/// the start of a group of three: the characters that depend on its bytes
+/// only, not on those around it.
+fn base64_within(engine: &base64::engine::GeneralPurpose, value: &[u8], offset: usize) -> String {
+    let mut bytes = vec![0u8; offset];
+    bytes.extend_from_slice(value);
+    let encoded = engine.encode(&bytes);
+    // The first characters carry the bytes before; the last, when the value
+    // ends within a group, those after.
+    let front = [0, 2, 3][offset.min(2)];
+    let back = usize::from(bytes.len() % 3 != 0);
+    encoded
+        .get(front..encoded.len().saturating_sub(back))
+        .unwrap_or_default()
+        .to_string()
 }
 
 /// Puts the placeholders of a tunnel's secrets back for their values in
@@ -738,7 +771,7 @@ impl Hider {
             .iter()
             .filter(|b| b.value.chars().count() >= MIN_HIDDEN_CHARS)
         {
-            for form in forms_of(&b.value) {
+            for form in forms_of(b) {
                 forms.push(form.into_bytes());
                 placeholders.push(b.placeholder.as_bytes().to_vec());
             }
@@ -850,21 +883,35 @@ impl Hider {
 
 /// A host's response body, with the values hidden in its data and its
 /// trailers.
-struct Hidden {
-    inner: Incoming,
+struct Hidden<B> {
+    inner: B,
     hider: Hider,
     trailers: Option<HeaderMap>,
     ended: bool,
 }
 
-impl hyper::body::Body for Hidden {
+impl<B> Hidden<B> {
+    fn new(inner: B, hider: Hider) -> Self {
+        Self {
+            inner,
+            hider,
+            trailers: None,
+            ended: false,
+        }
+    }
+}
+
+impl<B> hyper::body::Body for Hidden<B>
+where
+    B: hyper::body::Body<Data = Bytes> + Unpin,
+{
     type Data = Bytes;
-    type Error = hyper::Error;
+    type Error = B::Error;
 
     fn poll_frame(
         mut self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Option<Result<hyper::body::Frame<Bytes>, hyper::Error>>> {
+    ) -> std::task::Poll<Option<Result<hyper::body::Frame<Bytes>, B::Error>>> {
         use hyper::body::Frame;
         use std::task::Poll;
         let this = &mut *self;
@@ -914,32 +961,37 @@ impl hyper::body::Body for Hidden {
     }
 }
 
-/// Copy an upgraded connection both ways, with the values hidden in what
-/// the host sends.
-async fn relay<C, U>(client: C, upstream: U, mut hider: Hider) -> std::io::Result<()>
-where
-    C: tokio::io::AsyncRead + tokio::io::AsyncWrite,
-    U: tokio::io::AsyncRead + tokio::io::AsyncWrite,
-{
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-    let (mut client_read, mut client_write) = tokio::io::split(client);
-    let (mut host_read, mut host_write) = tokio::io::split(upstream);
-    let sent = async {
-        tokio::io::copy(&mut client_read, &mut host_write).await?;
-        host_write.shutdown().await
+/// Ask the host for what the proxy can look through: the body in no coding
+/// (`Accept-Encoding: identity`, and no transfer coding but chunked, which
+/// hyper takes off), and all of it, not a range.
+fn ask_for_plain(headers: &mut HeaderMap) {
+    headers.insert(
+        header::ACCEPT_ENCODING,
+        HeaderValue::from_static("identity"),
+    );
+    headers.remove(header::TE);
+    headers.remove(header::RANGE);
+    headers.remove(header::IF_RANGE);
+}
+
+/// A coding a response's body is in that the proxy cannot look through: a
+/// content coding but `identity`, or a transfer coding but `chunked`, in
+/// any of the header's lines and lists.
+fn unplain(headers: &HeaderMap) -> Option<String> {
+    let codings = |name: header::HeaderName, plain: &'static str| {
+        headers
+            .get_all(name)
+            .iter()
+            .flat_map(|value| {
+                String::from_utf8_lossy(value.as_bytes())
+                    .split(',')
+                    .map(|coding| coding.trim().to_ascii_lowercase())
+                    .collect::<Vec<_>>()
+            })
+            .find(|coding| !coding.is_empty() && coding != plain)
     };
-    let received = async {
-        let mut buffer = vec![0u8; 16 * 1024];
-        loop {
-            let n = host_read.read(&mut buffer).await?;
-            let out = hider.hide(&buffer[..n], n == 0);
-            client_write.write_all(&out).await?;
-            if n == 0 {
-                return client_write.shutdown().await;
-            }
-        }
-    };
-    tokio::try_join!(sent, received).map(|_| ())
+    codings(header::CONTENT_ENCODING, "identity")
+        .or_else(|| codings(header::TRANSFER_ENCODING, "chunked"))
 }
 
 #[cfg(test)]
@@ -1168,26 +1220,134 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn values_are_hidden_in_what_comes_after_an_upgrade() {
-        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-        let (client, mut agent) = tokio::io::duplex(1024);
-        let (upstream, mut host) = tokio::io::duplex(1024);
-        let relayed = tokio::spawn(relay(client, upstream, Hider::new(&github()).unwrap()));
-        agent.write_all(b"hello").await.unwrap();
-        let mut sent = [0u8; 5];
-        host.read_exact(&mut sent).await.unwrap();
-        assert_eq!(&sent, b"hello");
-        host.write_all(b"you are ghp_Real/").await.unwrap();
-        host.write_all(b"Value+1.").await.unwrap();
-        host.shutdown().await.unwrap();
-        agent.shutdown().await.unwrap();
-        let mut received = Vec::new();
-        agent.read_to_end(&mut received).await.unwrap();
+    async fn values_are_hidden_in_a_body_s_data_and_trailers() {
+        use http_body_util::BodyExt as _;
+        let mut trailers = HeaderMap::new();
+        trailers.insert("x-echo", HeaderValue::from_static("ghp_Real/Value+1"));
+        let frames: Vec<Result<hyper::body::Frame<Bytes>, Infallible>> = vec![
+            Ok(hyper::body::Frame::data(Bytes::from_static(
+                b"one ghp_Real",
+            ))),
+            Ok(hyper::body::Frame::data(Bytes::from_static(
+                b"/Value+1 two gh",
+            ))),
+            Ok(hyper::body::Frame::trailers(trailers)),
+        ];
+        let body = http_body_util::StreamBody::new(futures_util::stream::iter(frames));
+        let collected = Hidden::new(body, Hider::new(&github()).unwrap())
+            .collect()
+            .await
+            .unwrap();
+        let trailers = collected.trailers().cloned().unwrap();
+        assert_eq!(trailers["x-echo"], PLACEHOLDER);
         assert_eq!(
-            String::from_utf8(received).unwrap(),
-            format!("you are {PLACEHOLDER}.")
+            String::from_utf8(collected.to_bytes().to_vec()).unwrap(),
+            format!("one {PLACEHOLDER} two gh")
         );
-        relayed.await.unwrap().unwrap();
+    }
+
+    #[test]
+    fn any_split_hides_as_the_whole_does() {
+        let bound = vec![
+            github()[0].clone(),
+            Bound {
+                name: "long".into(),
+                placeholder: "havn-secret-long-000000000000".into(),
+                value: "ghp_Real/Value+1/more".into(),
+            },
+        ];
+        let encoded = base64::engine::general_purpose::STANDARD.encode("me2:ghp_Real/Value+1");
+        let text = format!(
+            "a ghp_Real/Value+1/more b ghp_Real%2fValue%2b1 c {encoded} d \"ghp_Real\\/Value+1\" e"
+        );
+        let text = text.as_bytes();
+        let hider = Hider::new(&bound).unwrap();
+        let whole = hider.hide_whole(text).unwrap();
+        for form in forms_of(&bound[0]) {
+            assert!(
+                !String::from_utf8_lossy(&whole).contains(&form),
+                "{form} left in {}",
+                String::from_utf8_lossy(&whole)
+            );
+        }
+        for i in 0..=text.len() {
+            for j in i..=text.len() {
+                let mut hider = Hider::new(&bound).unwrap();
+                let mut out = hider.hide(&text[..i], false);
+                out.extend(hider.hide(&text[i..j], false));
+                out.extend(hider.hide(&text[j..], false));
+                out.extend(hider.hide(&[], true));
+                assert_eq!(out, whole, "split at {i} and {j}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_value_is_found_within_a_longer_base64_text() {
+        use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+        let hider = Hider::new(&github()).unwrap();
+        for pair in [
+            "ghp_Real/Value+1:",
+            "me2:ghp_Real/Value+1",
+            "me:ghp_Real/Value+1:x",
+            "x-access-token:ghp_Real/Value+1",
+        ] {
+            for encoded in [STANDARD.encode(pair), URL_SAFE_NO_PAD.encode(pair)] {
+                let hidden = hider.hide_whole(encoded.as_bytes()).unwrap();
+                assert!(
+                    String::from_utf8(hidden).unwrap().contains(PLACEHOLDER),
+                    "{pair}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn what_cannot_be_looked_through_is_not_asked_for_or_is_refused() {
+        let mut request = HeaderMap::new();
+        request.insert(
+            header::ACCEPT_ENCODING,
+            HeaderValue::from_static("gzip, br"),
+        );
+        request.insert(header::TE, HeaderValue::from_static("gzip"));
+        request.insert(header::RANGE, HeaderValue::from_static("bytes=0-3"));
+        request.insert(header::IF_RANGE, HeaderValue::from_static("\"e\""));
+        ask_for_plain(&mut request);
+        assert_eq!(request[header::ACCEPT_ENCODING], "identity");
+        for gone in [header::TE, header::RANGE, header::IF_RANGE] {
+            assert!(!request.contains_key(&gone), "{gone}");
+        }
+
+        let response = |lines: &[(&'static str, &'static str)]| {
+            let mut headers = HeaderMap::new();
+            for (name, value) in lines {
+                headers.append(*name, HeaderValue::from_static(value));
+            }
+            unplain(&headers)
+        };
+        assert_eq!(response(&[]), None);
+        assert_eq!(response(&[("content-encoding", "Identity")]), None);
+        assert_eq!(response(&[("transfer-encoding", "chunked")]), None);
+        assert_eq!(
+            response(&[("content-encoding", "gzip")]).as_deref(),
+            Some("gzip")
+        );
+        assert_eq!(
+            response(&[("content-encoding", "identity, br")]).as_deref(),
+            Some("br")
+        );
+        assert_eq!(
+            response(&[
+                ("content-encoding", "identity"),
+                ("content-encoding", "gzip")
+            ])
+            .as_deref(),
+            Some("gzip")
+        );
+        assert_eq!(
+            response(&[("transfer-encoding", "gzip, chunked")]).as_deref(),
+            Some("gzip")
+        );
     }
 
     #[test]
@@ -1200,6 +1360,12 @@ mod tests {
         std::fs::write(&key_path, "-----BEGIN PRIVATE KEY-----\nMIIE").unwrap();
         let second = Opener::load_or_create(dir.path()).unwrap();
         assert_ne!(first.ca_pem(), second.ca_pem());
+
+        // Bytes that are no text.
+        std::fs::write(&cert_path, b"\xff\xfe\x00").unwrap();
+        let again = Opener::load_or_create(dir.path()).unwrap();
+        assert_ne!(second.ca_pem(), again.ca_pem());
+        let second = again;
 
         // The key of another CA.
         let other = tempfile::tempdir().unwrap();
