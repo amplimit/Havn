@@ -1043,7 +1043,7 @@ pub async fn key_known(pool: &SqlitePool, key: &str) -> Result<bool> {
 
 /// Audit helper: list every archived row that ever held this key (the
 /// dashboard's "what did you used to think" view): those under the key
-/// itself and its history ([`history_of`]).
+/// itself and its history.
 pub async fn list_archived_for_key(pool: &SqlitePool, key: &str) -> Result<Vec<Entry>> {
     let rows: Vec<EntryRow> = sqlx::query_as::<_, EntryRow>(sqlx::AssertSqlSafe(format!(
         "SELECT id, key, value, kind, source, ttl_days, archived_at, created_at, updated_at, \
