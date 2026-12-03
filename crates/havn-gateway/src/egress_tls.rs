@@ -92,6 +92,10 @@ pub struct Opener {
     provider: Arc<rustls::crypto::CryptoProvider>,
     leaves: std::sync::Mutex<HashMap<String, (Arc<rustls::ServerConfig>, Instant)>>,
     upstream: tokio_rustls::TlsConnector,
+    /// In tests, where every host is served: a local server, not a public
+    /// address on 443.
+    #[cfg(test)]
+    upstream_at: Option<std::net::SocketAddr>,
 }
 
 impl std::fmt::Debug for Opener {
@@ -263,6 +267,8 @@ impl Opener {
             provider,
             leaves: std::sync::Mutex::default(),
             upstream: tokio_rustls::TlsConnector::from(Arc::new(client)),
+            #[cfg(test)]
+            upstream_at: None,
         })
     }
 
@@ -352,6 +358,12 @@ impl Opener {
 
     /// A connection to `host` for requests.
     async fn connect(&self, host: &str) -> Result<SendRequest<Incoming>, String> {
+        #[cfg(test)]
+        let tcp = match self.upstream_at {
+            Some(at) => TcpStream::connect(at).await.map_err(|e| e.to_string())?,
+            None => crate::egress_proxy::connect_public(host, 443).await?,
+        };
+        #[cfg(not(test))]
         let tcp = crate::egress_proxy::connect_public(host, 443).await?;
         let name = ServerName::try_from(host.to_string()).map_err(|e| e.to_string())?;
         let tls = tokio::time::timeout(HANDSHAKE_TIMEOUT, self.upstream.connect(name, tcp))
@@ -1388,6 +1400,12 @@ mod tests {
         let fourth = Opener::load_or_create(dir.path()).unwrap();
         assert_ne!(fourth.ca_pem(), ending);
 
+        // Its certificate gone, its key left.
+        std::fs::remove_file(&cert_path).unwrap();
+        let fifth = Opener::load_or_create(dir.path()).unwrap();
+        assert_ne!(fifth.ca_pem(), fourth.ca_pem());
+        assert_eq!(std::fs::read_to_string(&cert_path).unwrap(), fifth.ca_pem());
+
         let left: Vec<String> = std::fs::read_dir(dir.path())
             .unwrap()
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
@@ -1460,5 +1478,441 @@ mod tests {
             .expect("the client trusts the host's certificate");
         accept.await.unwrap().unwrap();
         drop(opened);
+    }
+
+    type BoxedBody = http_body_util::combinators::UnsyncBoxBody<Bytes, Infallible>;
+
+    /// The host the tunnels below open, and the value of the secret bound
+    /// to it.
+    const HOST: &str = "api.example.com";
+    const VALUE: &str = "ghp_0123456789abcdef";
+
+    /// A request as the host got it.
+    #[derive(Debug)]
+    struct Got {
+        target: String,
+        headers: HeaderMap,
+        body: String,
+    }
+
+    /// The host: a local server with a certificate for [`HOST`] by a CA of
+    /// its own, noting each connection it takes and each request it gets.
+    struct Host {
+        at: std::net::SocketAddr,
+        roots: rustls::RootCertStore,
+        got: Arc<std::sync::Mutex<Vec<Got>>>,
+        connections: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    /// `parts` as a body sent in chunks, a while apart.
+    fn chunked(parts: Vec<String>) -> BoxedBody {
+        use futures_util::StreamExt as _;
+        let frames = futures_util::stream::iter(parts).then(|part| async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            Ok::<_, Infallible>(hyper::body::Frame::data(Bytes::from(part)))
+        });
+        http_body_util::BodyExt::boxed_unsync(http_body_util::StreamBody::new(frames))
+    }
+
+    /// What the host answers: the `Authorization` it got in `X-Echo`, and
+    /// in its body the credentials of it, cut in two chunks, then the body
+    /// it got.
+    async fn answer(
+        request: Request<Incoming>,
+        got: Arc<std::sync::Mutex<Vec<Got>>>,
+    ) -> Result<Response<BoxedBody>, Infallible> {
+        use http_body_util::BodyExt as _;
+        let (parts, body) = request.into_parts();
+        let body = String::from_utf8(body.collect().await.unwrap().to_bytes().to_vec()).unwrap();
+        let authorization = parts
+            .headers
+            .get(header::AUTHORIZATION)
+            .map(|v| v.to_str().unwrap().to_string())
+            .unwrap_or_default();
+        let credentials = authorization
+            .split_once(' ')
+            .map_or(authorization.as_str(), |(_, credentials)| credentials)
+            .to_string();
+        got.lock().unwrap().push(Got {
+            target: parts.uri.to_string(),
+            headers: parts.headers,
+            body: body.clone(),
+        });
+        let cut = credentials.len() / 2;
+        let mut response = Response::new(chunked(vec![
+            format!("auth={}", &credentials[..cut]),
+            credentials[cut..].to_string(),
+            format!(";body={body}"),
+        ]));
+        response
+            .headers_mut()
+            .insert("x-echo", HeaderValue::from_str(&authorization).unwrap());
+        Ok(response)
+    }
+
+    async fn host() -> Host {
+        let ca_key = rcgen::KeyPair::generate().unwrap();
+        let mut ca = rcgen::CertificateParams::default();
+        ca.distinguished_name
+            .push(rcgen::DnType::CommonName, "A host's CA");
+        ca.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let mut roots = rustls::RootCertStore::empty();
+        roots
+            .add(ca.self_signed(&ca_key).unwrap().der().clone())
+            .unwrap();
+        let issuer = rcgen::Issuer::new(ca, ca_key);
+        let key = rcgen::KeyPair::generate().unwrap();
+        let cert = rcgen::CertificateParams::new(vec![HOST.to_string()])
+            .unwrap()
+            .signed_by(&key, &issuer)
+            .unwrap();
+        let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![cert.der().clone()],
+            PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der())),
+        )
+        .unwrap();
+        config.alpn_protocols = vec![b"http/1.1".to_vec()];
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = listener.local_addr().unwrap();
+        let got = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let connections = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (noted, counted) = (Arc::clone(&got), Arc::clone(&connections));
+        tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let (acceptor, got) = (acceptor.clone(), Arc::clone(&noted));
+                tokio::spawn(async move {
+                    let tls = acceptor.accept(tcp).await.unwrap();
+                    let service = hyper::service::service_fn(move |request| {
+                        answer(request, Arc::clone(&got))
+                    });
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(TokioIo::new(tls), service)
+                        .await;
+                });
+            }
+        });
+        Host {
+            at,
+            roots,
+            got,
+            connections,
+        }
+    }
+
+    /// An opener whose tunnels reach `host`, trusting its CA.
+    fn opener_to(host: &Host, dir: &Path) -> Arc<Opener> {
+        let mut opener = Opener::load_or_create(dir).unwrap();
+        let mut client = rustls::ClientConfig::builder_with_provider(Arc::clone(&opener.provider))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(host.roots.clone())
+            .with_no_client_auth();
+        client.alpn_protocols = vec![b"http/1.1".to_vec()];
+        opener.upstream = tokio_rustls::TlsConnector::from(Arc::new(client));
+        opener.upstream_at = Some(host.at);
+        Arc::new(opener)
+    }
+
+    /// A protected agent with a secret of value [`VALUE`] bound to
+    /// [`HOST`], its runtime started: the store, the agent, and the
+    /// placeholder it holds.
+    async fn protected_agent() -> (crate::secrets::SecretStore, havn_core::AgentId, String) {
+        use havn_db::repo::{agent_secrets, agents, users};
+        let db = havn_db::connect_in_memory().await.unwrap();
+        let owner = users::create(&db, users::NewUser { display_name: "o" })
+            .await
+            .unwrap();
+        let agent = agents::create(
+            &db,
+            agents::NewAgent {
+                owner_id: owner.id,
+                team_id: None,
+                name: "a",
+                config: serde_json::json!({"protect_secrets": true}),
+            },
+        )
+        .await
+        .unwrap();
+        let store = crate::secrets::SecretStore::new(
+            db.clone(),
+            Some(crate::keyring::KeyRing::from_passphrase("test-key")),
+        )
+        .with_egress_ca(Some("CA PEM".into()));
+        store.set(agent.id, "github", VALUE).await.unwrap();
+        assert!(
+            agent_secrets::set_hosts(&db, agent.id, "github", &[HOST.into()])
+                .await
+                .unwrap()
+        );
+        let held = store
+            .for_runtime(&agent, &havn_core::Policy::default())
+            .await;
+        let placeholder = held.values["github"].clone();
+        assert_ne!(placeholder, VALUE);
+        (store, agent.id, placeholder)
+    }
+
+    /// A tunnel to [`HOST`] the agent opens through `opener`, as its tools
+    /// do once the proxy answers its `CONNECT`: TLS trusting the opener's
+    /// CA, then HTTP/1.1.
+    async fn tunnel(
+        opener: &Arc<Opener>,
+        store: &crate::secrets::SecretStore,
+        agent: havn_core::AgentId,
+    ) -> SendRequest<BoxedBody> {
+        use rustls::pki_types::pem::PemObject as _;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let tcp = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (proxied, _) = listener.accept().await.unwrap();
+        tokio::spawn(Arc::clone(opener).open(proxied, HOST.into(), agent, store.clone()));
+        let mut roots = rustls::RootCertStore::empty();
+        roots
+            .add(CertificateDer::from_pem_slice(opener.ca_pem().as_bytes()).unwrap())
+            .unwrap();
+        let mut client = rustls::ClientConfig::builder_with_provider(Arc::clone(&opener.provider))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        client.alpn_protocols = vec![b"http/1.1".to_vec()];
+        let tls = tokio_rustls::TlsConnector::from(Arc::new(client))
+            .connect(ServerName::try_from(HOST).unwrap(), tcp)
+            .await
+            .expect("the agent trusts the opener's certificate for the host");
+        let (sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(tls))
+            .await
+            .unwrap();
+        tokio::spawn(connection);
+        sender
+    }
+
+    fn request(
+        method: hyper::Method,
+        target: &str,
+        headers: &[(&'static str, String)],
+        body: BoxedBody,
+    ) -> Request<BoxedBody> {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(target)
+            .body(body)
+            .unwrap();
+        for (name, value) in headers {
+            request
+                .headers_mut()
+                .append(*name, HeaderValue::from_str(value).unwrap());
+        }
+        request
+    }
+
+    fn get(target: &str, headers: &[(&'static str, String)]) -> Request<BoxedBody> {
+        use http_body_util::BodyExt as _;
+        request(
+            hyper::Method::GET,
+            target,
+            headers,
+            Full::new(Bytes::new()).boxed_unsync(),
+        )
+    }
+
+    /// Send `request` on `sender`: the status, headers and body answered.
+    async fn send(
+        sender: &mut SendRequest<BoxedBody>,
+        request: Request<BoxedBody>,
+    ) -> (StatusCode, HeaderMap, String) {
+        use http_body_util::BodyExt as _;
+        sender.ready().await.unwrap();
+        let response = sender.send_request(request).await.unwrap();
+        let status = response.status();
+        let headers = response.headers().clone();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        (status, headers, String::from_utf8(body.to_vec()).unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_tunnel_keeps_its_connection_and_puts_the_value_in_each_request() {
+        let host = host().await;
+        let dir = tempfile::tempdir().unwrap();
+        let opener = opener_to(&host, dir.path());
+        let (store, agent, placeholder) = protected_agent().await;
+        let mut sender = tunnel(&opener, &store, agent).await;
+
+        let (status, headers, body) = send(
+            &mut sender,
+            get(
+                "/user",
+                &[
+                    ("host", HOST.into()),
+                    ("authorization", format!("Bearer {placeholder}")),
+                    ("accept-encoding", "gzip".into()),
+                ],
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        // The value the host sends back, in a header or cut across chunks,
+        // goes back to its placeholder.
+        assert_eq!(headers["x-echo"], format!("Bearer {placeholder}").as_str());
+        assert_eq!(body, format!("auth={placeholder};body="));
+
+        let (status, headers, body) = send(
+            &mut sender,
+            get(
+                &format!("/search?api_key={placeholder}&q=1"),
+                &[
+                    ("host", format!("{HOST}:443")),
+                    ("authorization", format!("token {placeholder}")),
+                    ("x-api-key", placeholder.clone()),
+                ],
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(headers["x-echo"], format!("token {placeholder}").as_str());
+        assert_eq!(body, format!("auth={placeholder};body="));
+
+        let got = host.got.lock().unwrap();
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].target, "/user");
+        assert_eq!(
+            got[0].headers["authorization"],
+            format!("Bearer {VALUE}").as_str()
+        );
+        assert_eq!(got[0].headers["host"], HOST);
+        assert_eq!(got[0].headers["accept-encoding"], "identity");
+        assert_eq!(got[1].target, format!("/search?api_key={VALUE}&q=1"));
+        assert_eq!(
+            got[1].headers["authorization"],
+            format!("token {VALUE}").as_str()
+        );
+        assert_eq!(got[1].headers["x-api-key"], VALUE);
+        assert_eq!(got[1].headers["host"], HOST);
+        // Both on one connection to the host.
+        assert_eq!(
+            host.connections.load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn a_request_naming_another_host_or_two_is_refused() {
+        let host = host().await;
+        let dir = tempfile::tempdir().unwrap();
+        let opener = opener_to(&host, dir.path());
+        let (store, agent, placeholder) = protected_agent().await;
+        let mut sender = tunnel(&opener, &store, agent).await;
+        let authorization = ("authorization", format!("Bearer {placeholder}"));
+
+        for (target, hosts) in [
+            ("/user", vec!["evil.example.com"]),
+            ("/user", vec![HOST, "evil.example.com"]),
+            ("/user", vec![HOST, HOST]),
+            ("/user", vec![]),
+            ("https://evil.example.com/user", vec![HOST]),
+        ] {
+            let mut headers: Vec<(&'static str, String)> =
+                hosts.iter().map(|h| ("host", (*h).to_string())).collect();
+            headers.push(authorization.clone());
+            let (status, _, body) = send(&mut sender, get(target, &headers)).await;
+            assert_eq!(
+                status,
+                StatusCode::BAD_REQUEST,
+                "{target} {hosts:?}: {body}"
+            );
+            assert!(body.contains(HOST), "{body}");
+        }
+        assert!(host.got.lock().unwrap().is_empty());
+
+        // The tunnel still serves its own host.
+        let (status, _, body) = send(
+            &mut sender,
+            get("/user", &[("host", HOST.into()), authorization.clone()]),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(host.got.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_upgrade_is_refused_while_a_value_is_looked_for() {
+        let host = host().await;
+        let dir = tempfile::tempdir().unwrap();
+        let opener = opener_to(&host, dir.path());
+        let (store, agent, placeholder) = protected_agent().await;
+        let mut sender = tunnel(&opener, &store, agent).await;
+
+        let (status, _, body) = send(
+            &mut sender,
+            get(
+                "/socket",
+                &[
+                    ("host", HOST.into()),
+                    ("authorization", format!("Bearer {placeholder}")),
+                    ("connection", "upgrade".into()),
+                    ("upgrade", "websocket".into()),
+                    ("sec-websocket-version", "13".into()),
+                    ("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==".into()),
+                ],
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(body.contains("upgrade"), "{body}");
+        assert!(host.got.lock().unwrap().is_empty());
+        assert_eq!(
+            host.connections.load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn a_chunked_body_goes_as_it_is_and_a_value_cut_across_chunks_is_hidden() {
+        let host = host().await;
+        let dir = tempfile::tempdir().unwrap();
+        let opener = opener_to(&host, dir.path());
+        let (store, agent, placeholder) = protected_agent().await;
+        let mut sender = tunnel(&opener, &store, agent).await;
+
+        let (status, headers, body) = send(
+            &mut sender,
+            request(
+                hyper::Method::POST,
+                "/echo",
+                &[
+                    ("host", HOST.into()),
+                    ("authorization", format!("Bearer {placeholder}")),
+                ],
+                chunked(vec!["text ".into(), placeholder.clone(), " end".into()]),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(headers["transfer-encoding"], "chunked");
+        assert!(!headers.contains_key("content-length"));
+        assert_eq!(
+            body,
+            format!("auth={placeholder};body=text {placeholder} end")
+        );
+
+        // A body is never touched: what is posted there could be read back.
+        let got = host.got.lock().unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].headers["transfer-encoding"], "chunked");
+        assert_eq!(
+            got[0].headers["authorization"],
+            format!("Bearer {VALUE}").as_str()
+        );
+        assert_eq!(got[0].body, format!("text {placeholder} end"));
     }
 }
