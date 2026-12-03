@@ -1747,6 +1747,17 @@ mod tests {
             .expect("history");
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].value, "v");
+        // An entry of another key's history is not brought back under it.
+        let other = list_archived_for_key(&pool, "contact@work")
+            .await
+            .expect("history")[0]
+            .id
+            .clone();
+        assert!(
+            !undo(&pool, "contact", None, Some(&other))
+                .await
+                .expect("undo")
+        );
     }
 
     #[tokio::test]

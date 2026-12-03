@@ -113,6 +113,26 @@ function Memory({ id }: { id: string }) {
     };
   }, [id]);
 
+  // While a pass runs, the tile looks again every few seconds.
+  useEffect(() => {
+    if (!dreaming?.running) return;
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      api.memory.dreaming(id).then(
+        (d) => {
+          if (!cancelled) setDreaming(d);
+        },
+        () => {
+          if (!cancelled) setDreaming((was) => (was ? { ...was, running: false } : was));
+        },
+      );
+    }, 5000);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [id, dreaming]);
+
   const [entries, setEntries] = useState<MemoryEntry[] | null>(null);
   const [uninitialised, setUninitialised] = useState(false);
   const [error, setError] = useState<string | null>(null);

@@ -1564,9 +1564,7 @@ async fn instruction_files(workspace: &Path, turns: &[ChatTurn]) -> Vec<(String,
         if name == "SOUL.md" && !soul_is_persona(workspace).await {
             continue;
         }
-        let text = tokio::fs::read_to_string(workspace.join(name))
-            .await
-            .unwrap_or_default();
+        let text = read_text(workspace, name).await.unwrap_or_default();
         files.push((name.to_string(), text));
     }
     let said: String = turns
@@ -1590,7 +1588,7 @@ async fn instruction_files(workspace: &Path, turns: &[ChatTurn]) -> Vec<(String,
         {
             continue;
         }
-        if let Ok(text) = tokio::fs::read_to_string(workspace.join(&file)).await {
+        if let Some(text) = read_text(workspace, &file).await.filter(|t| !t.is_empty()) {
             files.push((file, text));
             named += 1;
         }
@@ -1598,14 +1596,14 @@ async fn instruction_files(workspace: &Path, turns: &[ChatTurn]) -> Vec<(String,
     files
 }
 
-/// The text of `path`: empty when there is no such file, `None` when it
-/// cannot be read as text.
-async fn read_text(path: &Path) -> Option<String> {
-    match tokio::fs::read_to_string(path).await {
-        Ok(text) => Some(text),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(String::new()),
-        Err(_) => None,
-    }
+/// [`read_within`] on a blocking thread: not through a link, and not
+/// waiting on a pipe the agent's tools put in a file's place (issue #412).
+async fn read_text(workspace: &Path, file: &str) -> Option<String> {
+    let (root, file) = (workspace.to_path_buf(), file.to_string());
+    tokio::task::spawn_blocking(move || read_within(&root, &file))
+        .await
+        .ok()
+        .flatten()
 }
 
 /// Whether `SOUL.md` is the agent's persona: not empty, or no `SYSTEM.md`
@@ -1614,11 +1612,11 @@ async fn read_text(path: &Path) -> Option<String> {
 async fn soul_is_persona(workspace: &Path) -> bool {
     // A file that cannot be read is taken as saying something.
     let empty = |name: &'static str| async move {
-        read_text(&workspace.join(name))
+        read_text(workspace, name)
             .await
             .is_some_and(|text| text.trim().is_empty())
     };
-    let soul = read_text(&workspace.join("SOUL.md")).await;
+    let soul = read_text(workspace, "SOUL.md").await;
     soul.as_deref().is_some_and(|text| !text.trim().is_empty())
         || (soul.is_some() && empty("SYSTEM.md").await && empty("IDENTITY.md").await)
 }
@@ -1989,9 +1987,7 @@ pub async fn decide(dreamer: &Dreamer, id: &str, approve: bool) -> Decided {
         if through_link(workspace, &proposal.file).await {
             return Decided::Stale;
         }
-        let (root, file) = (workspace.to_path_buf(), proposal.file.clone());
-        let read = tokio::task::spawn_blocking(move || read_within(&root, &file)).await;
-        let Ok(Some(text)) = read else {
+        let Some(text) = read_text(workspace, &proposal.file).await else {
             return Decided::Stale;
         };
         let edited = edited_text(&text, &proposal.old, &proposal.new)
@@ -4206,6 +4202,16 @@ mod tests {
         );
         assert!(write_within(&dir, "../x", b"x").is_err());
         assert!(write_within(&dir, "skills//SKILL.md", b"x").is_err());
+        // A pipe in a file's place is not waited on.
+        let pipe = dir.join("SYSTEM.md");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&pipe)
+                .status()
+                .expect("mkfifo")
+                .success()
+        );
+        assert!(read_text(&dir, "SYSTEM.md").await.is_none());
         let _ = tokio::fs::remove_dir_all(&dir).await;
         let _ = tokio::fs::remove_dir_all(&outside).await;
     }
