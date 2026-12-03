@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Pin } from "lucide-react";
+import { useTranslations } from "use-intl";
 import {
   ApiError,
   api,
@@ -28,7 +29,7 @@ export default function SkillsPage() {
 }
 
 function Skills({ id }: { id: string }) {
-
+  const t = useTranslations("agentSkills");
   const [active, setActive] = useState<SkillView[] | null>(null);
   const [archived, setArchived] = useState<SkillView[]>([]);
   const [uninitialised, setUninitialised] = useState(false);
@@ -79,9 +80,7 @@ function Skills({ id }: { id: string }) {
       await load();
     } catch (e) {
       if (e instanceof ApiError && e.status === 409) {
-        setPinError(
-          "Start the agent before changing pins — skills_index is single-writer.",
-        );
+        setPinError(t("pinStopped"));
       } else {
         setPinError(e instanceof Error ? e.message : String(e));
       }
@@ -98,15 +97,14 @@ function Skills({ id }: { id: string }) {
           className="mb-2 inline-block text-sm"
           style={{ color: "var(--color-body)" }}
         >
-          ← back to chat
+          {t("back")}
         </Link>
-        <h1 className="display-h1">skills + curator log</h1>
+        <h1 className="display-h1">{t("title")}</h1>
         <p
           className="mt-2 max-w-2xl"
           style={{ color: "var(--color-body)", fontSize: 18, lineHeight: 1.4 }}
         >
-          Skills the agent has available, and the curator&apos;s history of what
-          it consolidated or archived.
+          {t("intro")}
         </p>
       </header>
 
@@ -139,16 +137,15 @@ function Skills({ id }: { id: string }) {
           className="card px-4 py-6 text-sm"
           style={{ color: "var(--color-body)" }}
         >
-          loading…
+          {t("loading")}
         </div>
       )}
 
       {active !== null && uninitialised && (
         <div className="card-elevated px-6 py-12 text-center sm:px-8">
-          <p className="display-h3 mb-2">agent never started</p>
+          <p className="display-h3 mb-2">{t("neverStarted.title")}</p>
           <p style={{ color: "var(--color-body)" }}>
-            Skills are indexed when the agent first runs. Start the agent and
-            come back.
+            {t("neverStarted.body")}
           </p>
         </div>
       )}
@@ -157,14 +154,11 @@ function Skills({ id }: { id: string }) {
         <>
           <section className="mb-10">
             <h2 className="display-h3 mb-3">
-              active skills{" "}
-              <span style={{ color: "var(--color-body)" }}>
-                ({active.length})
-              </span>
+              {t.rich("active.heading", { count: String(active.length), muted })}
             </h2>
             {active.length === 0 ? (
               <p style={{ color: "var(--color-body)" }}>
-                no skills installed.
+                {t("active.empty")}
               </p>
             ) : (
               <ul className="grid gap-2">
@@ -188,9 +182,9 @@ function Skills({ id }: { id: string }) {
                         className="shrink-0 text-right text-xs font-mono"
                         style={{ color: "var(--color-body)" }}
                       >
-                        used {s.use_count}×
+                        {t("active.used", { count: String(s.use_count) })}
                         {s.last_used_at && (
-                          <p>last: {formatDate(s.last_used_at)}</p>
+                          <p>{t("active.lastUsed", { date: formatDate(s.last_used_at) })}</p>
                         )}
                         {s.source === "workspace" && (
                           <button
@@ -201,15 +195,15 @@ function Skills({ id }: { id: string }) {
                             style={{ color: "var(--color-purple)" }}
                             title={
                               s.pinned
-                                ? "Allow the curator to consider this skill again."
-                                : "Mark as load-bearing — the curator will skip it."
+                                ? t("active.unpinTitle")
+                                : t("active.pinTitle")
                             }
                           >
                             {pendingPin === s.name
                               ? "…"
                               : s.pinned
-                                ? "unpin"
-                                : "pin"}
+                                ? t("active.unpin")
+                                : t("active.pin")}
                           </button>
                         )}
                       </div>
@@ -223,18 +217,15 @@ function Skills({ id }: { id: string }) {
           {archived.length > 0 && (
             <section className="mb-10">
               <h2 className="display-h3 mb-3">
-                archived (audit){" "}
-                <span style={{ color: "var(--color-body)" }}>
-                  ({archived.length})
-                </span>
+                {t.rich("archived.heading", { count: String(archived.length), muted })}
               </h2>
               <p
                 className="mb-3 text-sm"
                 style={{ color: "var(--color-body)" }}
               >
-                Skills the curator has retired. Files moved to
-                <code className="mx-1 font-mono">.archive/</code>; rows kept
-                so this trail stays visible.
+                {t.rich("archived.body", {
+                  code: (chunks) => <code className="mx-1 font-mono">{chunks}</code>,
+                })}
               </p>
               <ul className="grid gap-2">
                 {archived.map((s) => (
@@ -261,15 +252,11 @@ function Skills({ id }: { id: string }) {
 
           <section>
             <h2 className="display-h3 mb-3">
-              curator log{" "}
-              <span style={{ color: "var(--color-body)" }}>
-                ({reports.length})
-              </span>
+              {t.rich("curator.heading", { count: String(reports.length), muted })}
             </h2>
             {reports.length === 0 ? (
               <p style={{ color: "var(--color-body)" }}>
-                The curator hasn&apos;t run yet for this agent. It runs every 7
-                days when the agent has been idle for at least 2 hours.
+                {t("curator.empty")}
               </p>
             ) : (
               <div className="grid gap-4">
@@ -281,7 +268,7 @@ function Skills({ id }: { id: string }) {
                         className="ml-3 text-xs"
                         style={{ color: "var(--color-body)" }}
                       >
-                        {r.size_bytes} bytes
+                        {t("curator.size", { size: String(r.size_bytes) })}
                       </span>
                     </summary>
                     <pre
@@ -305,47 +292,54 @@ function Skills({ id }: { id: string }) {
   );
 }
 
+/** The count beside a section's heading. */
+function muted(chunks: React.ReactNode) {
+  return <span style={{ color: "var(--color-body)" }}>{chunks}</span>;
+}
+
 function SourcePill({ source }: { source: SkillView["source"] }) {
+  const t = useTranslations("agentSkills");
   if (source === "bundled") {
     return (
       <span
         className="pill"
-        title="ships with havn — immune to the curator"
+        title={t("sources.bundledTitle")}
         style={{
           background: "rgba(100, 116, 141, 0.1)",
           color: "var(--color-body)",
         }}
       >
-        bundled
+        {t("sources.bundled")}
       </span>
     );
   }
   return (
     <span
       className="pill"
-      title="installed in this workspace"
+      title={t("sources.workspaceTitle")}
       style={{
         background: "rgba(83, 58, 253, 0.1)",
         color: "var(--color-purple)",
       }}
     >
-      workspace
+      {t("sources.workspace")}
     </span>
   );
 }
 
 function PinPill() {
+  const t = useTranslations("agentSkills");
   return (
     <span
       className="pill"
-      title="pinned — the curator can't archive or merge this skill"
+      title={t("pinnedTitle")}
       style={{
         background: "rgba(15, 190, 83, 0.12)",
         color: "var(--color-success-text)",
       }}
     >
       <Pin size={12} className="shrink-0" aria-hidden="true" />
-      pinned
+      {t("pinned")}
     </span>
   );
 }

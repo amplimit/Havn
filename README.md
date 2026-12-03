@@ -235,6 +235,14 @@ use it; the management API on `listen` checks the same. From another machine use
 (`ssh -L 3000:127.0.0.1:3000 <server>`) or an authenticating reverse proxy
 (see [Multi-user mode behind an SSO proxy](#multi-user-mode-behind-an-sso-proxy)).
 
+It is in English or 中文, as each user chooses at the foot of the sidebar,
+kept with the user on the gateway (`PUT /me/language` with
+`{"language": "zh"}`, `null` for the browser's) so it follows them to
+another browser; until they choose, the browser's language decides. What the
+gateway answers itself (an error, a refusal) stays as it says it. The
+dashboard's language is apart from an agent's (`config.language`, see
+[Language](#language)), which sets what Havn writes for the agent.
+
 A gateway built from source embeds the dashboard when it is built first
 (`npm ci && npm run build` in `apps/dashboard`, with Node.js 22.13+;
 install.sh does this when it finds npm); without it, the port says how. See

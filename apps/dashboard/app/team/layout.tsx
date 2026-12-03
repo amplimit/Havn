@@ -13,16 +13,19 @@
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
+import { useTranslations } from "use-intl";
 import { api, type TeamView } from "@/lib/api";
 
-const TABS: Array<{ slug: string; label: string; adminOnly: boolean }> = [
+type Tab = "overview" | "agents" | "members" | "roles" | "credentials" | "usage" | "audit";
+
+const TABS: Array<{ slug: string; label: Tab; adminOnly: boolean }> = [
   { slug: "", label: "overview", adminOnly: false },
   { slug: "agents", label: "agents", adminOnly: false },
   { slug: "members", label: "members", adminOnly: true },
   { slug: "roles", label: "roles", adminOnly: true },
   { slug: "credentials", label: "credentials", adminOnly: false },
   { slug: "usage", label: "usage", adminOnly: true },
-  { slug: "audit", label: "audit log", adminOnly: true },
+  { slug: "audit", label: "audit", adminOnly: true },
 ];
 
 export default function TeamLayout({ children }: { children: React.ReactNode }) {
@@ -35,6 +38,7 @@ export default function TeamLayout({ children }: { children: React.ReactNode }) 
 }
 
 function TeamFrame({ id, children }: { id: string; children: React.ReactNode }) {
+  const t = useTranslations("team.layout");
   const pathname = usePathname();
   const [team, setTeam] = useState<TeamView | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -66,10 +70,10 @@ function TeamFrame({ id, children }: { id: string; children: React.ReactNode }) 
           className="mb-2 inline-block text-sm"
           style={{ color: "var(--color-body)" }}
         >
-          ← back to teams
+          {t("back")}
         </Link>
         <div className="flex items-center justify-between">
-          <h1 className="display-h1">{team?.name ?? "loading…"}</h1>
+          <h1 className="display-h1">{team?.name ?? t("loading")}</h1>
           {team?.is_admin && (
             <span
               className="pill"
@@ -78,7 +82,7 @@ function TeamFrame({ id, children }: { id: string; children: React.ReactNode }) 
                 color: "var(--color-purple)",
               }}
             >
-              admin
+              {t("admin")}
             </span>
           )}
         </div>
@@ -93,13 +97,13 @@ function TeamFrame({ id, children }: { id: string; children: React.ReactNode }) 
         className="mb-6 flex gap-1 overflow-x-auto border-b"
         style={{ borderColor: "var(--color-border-default)" }}
       >
-        {TABS.filter((t) => !t.adminOnly || team?.is_admin).map((t) => {
-          const path = `/team${t.slug ? `/${t.slug}` : ""}`;
+        {TABS.filter((tab) => !tab.adminOnly || team?.is_admin).map((tab) => {
+          const path = `/team${tab.slug ? `/${tab.slug}` : ""}`;
           const href = `${path}?id=${id}`;
           const active = pathname === path;
           return (
             <Link
-              key={t.slug}
+              key={tab.slug}
               href={href}
               className="px-3 py-2 text-sm transition-colors"
               style={{
@@ -111,7 +115,7 @@ function TeamFrame({ id, children }: { id: string; children: React.ReactNode }) 
                   : "var(--color-body)",
               }}
             >
-              {t.label}
+              {t(`tabs.${tab.label}`)}
             </Link>
           );
         })}

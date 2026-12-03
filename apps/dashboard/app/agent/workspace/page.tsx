@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Download, File, Folder, Link2 } from "lucide-react";
+import { useFormatter, useTranslations } from "use-intl";
 import {
   ApiError,
   api,
@@ -20,10 +21,6 @@ function sizeText(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
-}
-
-function timeText(seconds?: number): string {
-  return seconds ? new Date(seconds * 1000).toLocaleString() : "";
 }
 
 /** What is shown of a file. */
@@ -46,6 +43,19 @@ export default function WorkspacePage() {
 }
 
 function Workspace({ id, path }: { id: string; path: string }) {
+  const t = useTranslations("agentWorkspace");
+  const format = useFormatter();
+  const timeText = (seconds?: number): string =>
+    seconds
+      ? format.dateTime(new Date(seconds * 1000), {
+          year: "numeric",
+          month: "numeric",
+          day: "numeric",
+          hour: "numeric",
+          minute: "numeric",
+          second: "numeric",
+        })
+      : "";
   const router = useRouter();
   const [listing, setListing] = useState<WorkspaceListing | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -62,7 +72,7 @@ function Workspace({ id, path }: { id: string; path: string }) {
       (e: unknown) => {
         if (cancelled) return;
         if (e instanceof ApiError && e.status === 403) {
-          setError("Workspace browsing is off for this agent; it is turned on in its settings.");
+          setError(t("browsingOff"));
         } else {
           setError(e instanceof Error ? e.message : String(e));
         }
@@ -71,7 +81,7 @@ function Workspace({ id, path }: { id: string; path: string }) {
     return () => {
       cancelled = true;
     };
-  }, [id, path]);
+  }, [id, path, t]);
 
   const go = useCallback(
     (to: string) =>
@@ -90,7 +100,7 @@ function Workspace({ id, path }: { id: string; path: string }) {
       return;
     }
     if ((entry.size ?? 0) > MAX_PREVIEW_BYTES) {
-      setPreview({ path: full, kind: "none", why: "too large to show here" });
+      setPreview({ path: full, kind: "none", why: t("preview.tooLarge") });
       return;
     }
     try {
@@ -99,11 +109,11 @@ function Workspace({ id, path }: { id: string; path: string }) {
       const bytes = new Uint8Array(await resp.arrayBuffer());
       // It may have grown since it was listed.
       if (bytes.length > MAX_PREVIEW_BYTES) {
-        settle({ path: full, kind: "none", why: "too large to show here" });
+        settle({ path: full, kind: "none", why: t("preview.tooLarge") });
         return;
       }
       if (bytes.subarray(0, 8192).includes(0)) {
-        settle({ path: full, kind: "none", why: "not text" });
+        settle({ path: full, kind: "none", why: t("preview.notText") });
         return;
       }
       settle({ path: full, kind: "text", text: new TextDecoder().decode(bytes) });
@@ -118,13 +128,13 @@ function Workspace({ id, path }: { id: string; path: string }) {
     <div className="mx-auto max-w-5xl px-6 py-8">
       <p className="mb-2 text-sm">
         <Link href={`/agent?id=${id}`} className="underline">
-          back to the chat
+          {t("back")}
         </Link>
       </p>
-      <h1 className="display-h2 mb-4">workspace</h1>
-      <nav aria-label="folder" className="mb-4 flex flex-wrap items-center gap-1 font-mono text-sm">
+      <h1 className="display-h2 mb-4">{t("title")}</h1>
+      <nav aria-label={t("folder")} className="mb-4 flex flex-wrap items-center gap-1 font-mono text-sm">
         <button type="button" className="underline" onClick={() => go("")}>
-          workspace
+          {t("root")}
         </button>
         {crumbs.map((name, i) => (
           <span key={i} className="inline-flex items-center gap-1">
@@ -146,16 +156,16 @@ function Workspace({ id, path }: { id: string; path: string }) {
       )}
       {listing && listing.entries.length === 0 && (
         <p className="text-sm" style={muted}>
-          This folder is empty.
+          {t("empty")}
         </p>
       )}
       {listing && listing.entries.length > 0 && (
-        <table className="w-full text-sm" aria-label="files">
+        <table className="w-full text-sm" aria-label={t("files.label")}>
           <thead>
             <tr className="text-left" style={muted}>
-              <th className="py-1 font-normal">name</th>
-              <th className="py-1 font-normal">size</th>
-              <th className="py-1 font-normal">modified</th>
+              <th className="py-1 font-normal">{t("files.name")}</th>
+              <th className="py-1 font-normal">{t("files.size")}</th>
+              <th className="py-1 font-normal">{t("files.modified")}</th>
               <th />
             </tr>
           </thead>
@@ -190,11 +200,11 @@ function Workspace({ id, path }: { id: string; path: string }) {
                     {entry.kind === "link" && (
                       <span
                         className="inline-flex items-center gap-1.5"
-                        title="a link: shown, never followed"
+                        title={t("files.linkTitle")}
                       >
                         <Link2 size={14} aria-hidden="true" /> {entry.name}
                         <span className="font-mono text-xs" style={muted}>
-                          &rarr; {entry.target ?? "?"} (link, not followed)
+                          {t("files.linkTarget", { target: entry.target ?? "?" })}
                         </span>
                       </span>
                     )}
@@ -212,9 +222,9 @@ function Workspace({ id, path }: { id: string; path: string }) {
                         href={workspaceFileUrl(id, full)}
                         download={entry.name}
                         className="inline-flex items-center gap-1 underline"
-                        aria-label={`download ${entry.name}`}
+                        aria-label={t("files.downloadLabel", { name: entry.name })}
                       >
-                        <Download size={14} aria-hidden="true" /> download
+                        <Download size={14} aria-hidden="true" /> {t("files.download")}
                       </a>
                     )}
                   </td>
@@ -226,11 +236,11 @@ function Workspace({ id, path }: { id: string; path: string }) {
       )}
       {listing?.truncated && (
         <p className="mt-2 text-xs" style={muted}>
-          This folder has more entries than are listed here.
+          {t("truncated")}
         </p>
       )}
       {preview && (
-        <section className="mt-6 card px-4 py-4" aria-label="preview">
+        <section className="mt-6 card px-4 py-4" aria-label={t("preview.label")}>
           <p className="mb-2 font-mono text-sm wrap-anywhere">{preview.path}</p>
           {preview.kind === "text" && (
             <pre className="max-h-[60vh] overflow-auto whitespace-pre-wrap break-words text-xs">
@@ -247,7 +257,7 @@ function Workspace({ id, path }: { id: string; path: string }) {
           )}
           {preview.kind === "none" && (
             <p className="text-sm" style={muted}>
-              Not shown here ({preview.why}); download it instead.
+              {t("preview.notShown", { why: preview.why })}
             </p>
           )}
         </section>

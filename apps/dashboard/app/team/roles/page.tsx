@@ -17,15 +17,13 @@
  */
 
 import { useEffect, useState } from "react";
+import { useTranslations } from "use-intl";
 import { useSearchParams } from "next/navigation";
 import { ApiError, api, type RoleView } from "@/lib/api";
 import { confirmed } from "@/components/Confirm";
 
-const POLICY_HINT = `Edit the JSON below. Required top-level keys (see havn-core::Policy):
-  max_agents, allowed_models, resource_limits, budget, permissions,
-  network_policy, context_toolsets, admin_visibility.
-Optional: mcp_servers, hooks ({"pre_tool_use": [{"tool": "shell", "deny": ["^rm -rf"]}]}).
-Save validates by deserialising — broken JSON yields a 400 with the parse error.`;
+// The hooks example in the policy hint, as it is written in JSON.
+const HOOKS_EXAMPLE = `{"pre_tool_use": [{"tool": "shell", "deny": ["^rm -rf"]}]}`;
 
 export default function RolesPage() {
   const id = useSearchParams().get("id") ?? "";
@@ -33,6 +31,7 @@ export default function RolesPage() {
 }
 
 function Roles({ id }: { id: string }) {
+  const t = useTranslations("team.roles");
   const [roles, setRoles] = useState<RoleView[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
@@ -91,7 +90,7 @@ function Roles({ id }: { id: string }) {
     try {
       policy = JSON.parse(draft);
     } catch (e) {
-      setError(`policy is not valid JSON: ${e instanceof Error ? e.message : e}`);
+      setError(t("invalidJson", { error: e instanceof Error ? e.message : String(e) }));
       return;
     }
     try {
@@ -109,13 +108,13 @@ function Roles({ id }: { id: string }) {
 
   async function onDelete(role: RoleView) {
     if (role.name === "admin" || role.name === "member") {
-      setError(`the seeded ${role.name} role can be edited but not deleted`);
+      setError(t("seeded", { name: role.name }));
       return;
     }
     if (
       !(await confirmed({
-        title: `Delete the role ${role.name}?`,
-        action: "delete",
+        title: t("deleteTitle", { name: role.name }),
+        action: t("delete"),
         danger: true,
       }))
     )
@@ -125,9 +124,7 @@ function Roles({ id }: { id: string }) {
       await load();
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
-        setError(
-          "Role still has members assigned. Re-assign them on the members page first.",
-        );
+        setError(t("stillMembers"));
       } else {
         setError(err instanceof Error ? err.message : String(err));
       }
@@ -149,30 +146,29 @@ function Roles({ id }: { id: string }) {
       )}
 
       <section className="card px-4 py-4">
-        <h2 className="display-h3 mb-3">create role</h2>
+        <h2 className="display-h3 mb-3">{t("createTitle")}</h2>
         <p className="mb-3 text-sm" style={{ color: "var(--color-body)" }}>
-          New roles get a narrow default policy. Click &quot;edit policy&quot; on
-          the role below to broaden permissions.
+          {t("createBody")}
         </p>
         <form onSubmit={onCreate} className="flex items-end gap-3">
           <input
             type="text"
             value={newName}
             onChange={(e) => setNewName(e.target.value)}
-            placeholder="e.g. auditor, ops-readonly"
+            placeholder={t("namePlaceholder")}
             className="flex-1 bg-transparent text-base"
             style={{ borderBottom: "1px solid var(--color-border-default)" }}
           />
           <button type="submit" className="btn-primary" disabled={creating}>
-            {creating ? "creating…" : "create"}
+            {creating ? t("creating") : t("create")}
           </button>
         </form>
       </section>
 
       <section>
-        <h2 className="display-h3 mb-3">roles</h2>
+        <h2 className="display-h3 mb-3">{t("listTitle")}</h2>
         {roles === null ? (
-          <p style={{ color: "var(--color-body)" }}>loading…</p>
+          <p style={{ color: "var(--color-body)" }}>{t("loading")}</p>
         ) : (
           <ul className="grid gap-3">
             {roles.map((r) => (
@@ -194,7 +190,7 @@ function Roles({ id }: { id: string }) {
                         onClick={() => onEdit(r)}
                         className="btn-ghost text-sm"
                       >
-                        edit policy
+                        {t("editPolicy")}
                       </button>
                     )}
                     {r.name !== "admin" && r.name !== "member" && (
@@ -204,7 +200,7 @@ function Roles({ id }: { id: string }) {
                         className="text-sm underline"
                         style={{ color: "var(--color-ruby)" }}
                       >
-                        delete
+                        {t("delete")}
                       </button>
                     )}
                   </div>
@@ -216,7 +212,7 @@ function Roles({ id }: { id: string }) {
                       className="mb-2 text-xs"
                       style={{ color: "var(--color-body)" }}
                     >
-                      {POLICY_HINT}
+                      {t("hint", { example: HOOKS_EXAMPLE })}
                     </p>
                     <textarea
                       value={draft}
@@ -237,14 +233,14 @@ function Roles({ id }: { id: string }) {
                         onClick={() => onSave(r.id)}
                         className="btn-primary"
                       >
-                        save
+                        {t("save")}
                       </button>
                       <button
                         type="button"
                         onClick={() => setEditingId(null)}
                         className="btn-ghost"
                       >
-                        cancel
+                        {t("cancel")}
                       </button>
                     </div>
                   </div>
@@ -254,7 +250,7 @@ function Roles({ id }: { id: string }) {
                       className="cursor-pointer text-xs"
                       style={{ color: "var(--color-body)" }}
                     >
-                      show policy JSON
+                      {t("showPolicy")}
                     </summary>
                     <pre
                       className="mt-2 overflow-x-auto text-xs leading-relaxed"

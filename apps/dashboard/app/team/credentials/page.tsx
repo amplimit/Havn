@@ -18,6 +18,7 @@
 import { useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { Lock } from "lucide-react";
+import { useTranslations } from "use-intl";
 import { ApiError, api, type CredentialView, type TeamView } from "@/lib/api";
 import { confirmed } from "@/components/Confirm";
 
@@ -27,9 +28,12 @@ export default function TeamCredentialsPage() {
 }
 
 function TeamCredentials({ id }: { id: string }) {
+  const t = useTranslations("team.credentials");
   const [team, setTeam] = useState<TeamView | null>(null);
   const [creds, setCreds] = useState<CredentialView[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // The gateway refused: said in the dashboard's language as it is now.
+  const [denied, setDenied] = useState(false);
   const [adding, setAdding] = useState(false);
   const [provider, setProvider] = useState("anthropic");
   const [apiKey, setApiKey] = useState("");
@@ -40,7 +44,8 @@ function TeamCredentials({ id }: { id: string }) {
 
   function fail(e: unknown) {
     if (e instanceof ApiError && e.status === 403) {
-      setError("Members only — you're not in this team.");
+      setError(null);
+      setDenied(true);
     } else {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -48,13 +53,14 @@ function TeamCredentials({ id }: { id: string }) {
 
   async function load() {
     try {
-      const [t, c] = await Promise.all([
+      const [found, c] = await Promise.all([
         api.teams.get(id),
         api.teams.credentials.list(id),
       ]);
-      setTeam(t);
+      setTeam(found);
       setCreds(c);
       setError(null);
+      setDenied(false);
     } catch (e) {
       fail(e);
     }
@@ -63,11 +69,12 @@ function TeamCredentials({ id }: { id: string }) {
   useEffect(() => {
     let cancelled = false;
     Promise.all([api.teams.get(id), api.teams.credentials.list(id)]).then(
-      ([t, c]) => {
+      ([found, c]) => {
         if (cancelled) return;
-        setTeam(t);
+        setTeam(found);
         setCreds(c);
         setError(null);
+        setDenied(false);
       },
       (e) => {
         if (!cancelled) fail(e);
@@ -122,9 +129,9 @@ function TeamCredentials({ id }: { id: string }) {
   async function onDelete(c: CredentialView) {
     if (
       !(await confirmed({
-        title: `Delete this ${c.provider} credential?`,
-        body: "Members lose this fallback at once.",
-        action: "delete",
+        title: t("deleteTitle", { provider: c.provider }),
+        body: t("deleteBody"),
+        action: t("delete"),
         danger: true,
       }))
     ) {
@@ -140,7 +147,7 @@ function TeamCredentials({ id }: { id: string }) {
 
   return (
     <div className="grid gap-6">
-      {error && (
+      {(error || denied) && (
         <div
           className="card px-4 py-3 text-sm"
           style={{
@@ -148,7 +155,7 @@ function TeamCredentials({ id }: { id: string }) {
             borderColor: "rgba(234, 34, 97, 0.3)",
           }}
         >
-          {error}
+          {error ?? t("notMember")}
         </div>
       )}
 
@@ -159,39 +166,35 @@ function TeamCredentials({ id }: { id: string }) {
           color: "var(--color-stripe-purple)",
           border: "1px solid rgba(83, 58, 253, 0.18)",
         }}
-        title="Stored as age-encrypted ciphertext. The gateway needs HAVN_AGE_KEY in its environment to decrypt at use time."
+        title={t("encryptedTitle")}
       >
         <Lock size={14} className="shrink-0" aria-hidden="true" />
-        keys are encrypted at rest with age (HAVN_AGE_KEY)
+        {t("encrypted")}
       </div>
 
       {team?.is_admin && (
         <section className="card px-4 py-4">
-          <h2 className="display-h3 mb-3">add team credential</h2>
+          <h2 className="display-h3 mb-3">{t("addTitle")}</h2>
           <p className="mb-3 text-sm" style={{ color: "var(--color-body)" }}>
-            Members&apos; personal agents and this team&apos;s agents use
-            these after their owner&apos;s own keys. Per-user caps keep one
-            user from using up the team&apos;s daily quota. The provider is an
-            LLM provider (anthropic, openai, openrouter, gemini) or a web search
-            backend (search:brave, search:tavily, search:exa).
+            {t("addBody")}
           </p>
           <form onSubmit={onCreate} className="grid gap-3">
             <div className="grid gap-3 sm:grid-cols-3">
               <FormField
-                label="provider"
+                label={t("provider")}
                 value={provider}
                 onChange={setProvider}
                 placeholder="anthropic, search:brave, ..."
               />
               <FormField
-                label="api key"
+                label={t("apiKey")}
                 value={apiKey}
                 onChange={setApiKey}
                 placeholder="sk-..."
                 type="password"
               />
               <FormField
-                label="priority"
+                label={t("priority")}
                 value={String(priority)}
                 onChange={(v) => setPriority(Number(v) || 0)}
                 placeholder="10"
@@ -203,35 +206,35 @@ function TeamCredentials({ id }: { id: string }) {
                 className="cursor-pointer text-sm"
                 style={{ color: "var(--color-body)" }}
               >
-                limits (optional)
+                {t("limitsOptional")}
               </summary>
               <div className="mt-3 grid gap-3 sm:grid-cols-3">
                 <FormField
                   label="max_tokens_per_day"
                   value={maxTokensPerDay}
                   onChange={setMaxTokensPerDay}
-                  placeholder="0 = unlimited"
+                  placeholder={t("unlimited")}
                   type="number"
                 />
                 <FormField
-                  label="per_user max tokens / day"
+                  label={t("perUserTokens")}
                   value={perUserTokens}
                   onChange={setPerUserTokens}
-                  placeholder="0 = unlimited"
+                  placeholder={t("unlimited")}
                   type="number"
                 />
                 <FormField
-                  label="per_user max requests / minute"
+                  label={t("perUserRequests")}
                   value={perUserRpm}
                   onChange={setPerUserRpm}
-                  placeholder="0 = unlimited"
+                  placeholder={t("unlimited")}
                   type="number"
                 />
               </div>
             </details>
             <div>
               <button type="submit" className="btn-primary" disabled={adding}>
-                {adding ? "creating…" : "create credential"}
+                {adding ? t("creating") : t("create")}
               </button>
             </div>
           </form>
@@ -239,11 +242,11 @@ function TeamCredentials({ id }: { id: string }) {
       )}
 
       <section>
-        <h2 className="display-h3 mb-3">team credentials</h2>
+        <h2 className="display-h3 mb-3">{t("listTitle")}</h2>
         {creds === null ? (
-          <p style={{ color: "var(--color-body)" }}>loading…</p>
+          <p style={{ color: "var(--color-body)" }}>{t("loading")}</p>
         ) : creds.length === 0 ? (
-          <p style={{ color: "var(--color-body)" }}>(none)</p>
+          <p style={{ color: "var(--color-body)" }}>{t("none")}</p>
         ) : (
           <ul className="grid gap-2">
             {creds.map((c) => (
@@ -260,7 +263,7 @@ function TeamCredentials({ id }: { id: string }) {
                         className="ml-3 text-xs"
                         style={{ color: "var(--color-body)" }}
                       >
-                        priority {c.priority}
+                        {t("priorityValue", { priority: String(c.priority) })}
                       </span>
                     </p>
                     <p
@@ -274,7 +277,7 @@ function TeamCredentials({ id }: { id: string }) {
                         className="cursor-pointer text-xs"
                         style={{ color: "var(--color-body)" }}
                       >
-                        limits
+                        {t("limits")}
                       </summary>
                       <pre
                         className="mt-1 overflow-x-auto text-xs"
@@ -296,7 +299,7 @@ function TeamCredentials({ id }: { id: string }) {
                         className="underline"
                         style={{ color: "var(--color-body)" }}
                       >
-                        {c.enabled ? "disable" : "enable"}
+                        {c.enabled ? t("disable") : t("enable")}
                       </button>
                       <button
                         type="button"
@@ -304,7 +307,7 @@ function TeamCredentials({ id }: { id: string }) {
                         className="underline"
                         style={{ color: "var(--color-ruby)" }}
                       >
-                        delete
+                        {t("delete")}
                       </button>
                     </div>
                   )}

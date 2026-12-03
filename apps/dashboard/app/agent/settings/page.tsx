@@ -31,6 +31,7 @@ import {
 } from "lucide-react";
 import { Sheet, Tile } from "@/components/Widgets";
 import Link from "next/link";
+import { useFormatter, useTranslations } from "use-intl";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   ApiError,
@@ -44,7 +45,6 @@ import {
   type DreamingProposal,
   type DreamingStatus,
   DREAMING_EVERY,
-  dreamingEvery,
   type EmbeddingStatus,
   type McpAuth,
   type McpServerConfig,
@@ -68,6 +68,8 @@ import {
   type SecretsView,
 } from "@/lib/api";
 import { confirmed } from "@/components/Confirm";
+
+type Words = ReturnType<typeof useTranslations<"agentSettings">>;
 
 function useFlash(ms = 4000): [boolean, () => void] {
   const [on, setOn] = useState(false);
@@ -93,6 +95,7 @@ export default function SettingsPage() {
 
 function Settings({ id }: { id: string }) {
   const router = useRouter();
+  const t = useTranslations("agentSettings");
 
   const [agent, setAgent] = useState<AgentView | null>(null);
   const [embedding, setEmbedding] = useState<EmbeddingStatus | null>(null);
@@ -231,7 +234,7 @@ function Settings({ id }: { id: string }) {
   async function saveBasics(part: "general" | "model" | "heartbeat") {
     if (!agent) return;
     if (part === "general" && !name.trim()) {
-      setSaveError("Name can't be empty.");
+      setSaveError(t("page.nameEmpty"));
       return;
     }
     setBusy(true);
@@ -287,9 +290,9 @@ function Settings({ id }: { id: string }) {
     if (!agent) return;
     if (
       !(await confirmed({
-        title: `Delete ${agent.name}?`,
-        body: "Its workspace, chats, memory and skills are all removed. This cannot be undone.",
-        action: "delete agent",
+        title: t("page.deleteTitle", { name: agent.name }),
+        body: t("page.deleteBody"),
+        action: t("page.deleteAgent"),
         danger: true,
         typeToConfirm: agent.name,
       }))
@@ -321,7 +324,7 @@ function Settings({ id }: { id: string }) {
   if (!agent) {
     return (
       <div className="px-4 py-8 sm:px-8 sm:py-12" style={{ color: "var(--color-body)" }}>
-        loading…
+        {t("loading")}
       </div>
     );
   }
@@ -331,10 +334,10 @@ function Settings({ id }: { id: string }) {
     <div className="grid gap-2">
       <div className="flex items-center gap-3">
         <button type="submit" className="btn-primary" disabled={busy}>
-          {busy ? "saving…" : "save"}
+          {busy ? t("actions.saving") : t("actions.save")}
         </button>
         <span className="text-xs" style={{ color: "var(--color-success-text)" }} role="status">
-          {saved ? "saved · the agent uses it from its next start" : ""}
+          {saved ? t("page.savedNextStart") : ""}
         </span>
       </div>
       {saveError && (
@@ -353,16 +356,16 @@ function Settings({ id }: { id: string }) {
           className="mb-2 inline-block text-sm"
           style={{ color: "var(--color-body)" }}
         >
-          ← back to chat
+          {t("page.backToChat")}
         </Link>
         <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
           <h1 className="display-h1">{agent.name}</h1>
           <span className={`pill ${running ? "pill-running" : agent.status === "error" ? "pill-error" : "pill-stopped"}`}>
-            {running ? "running" : agent.status === "error" ? "failed" : "stopped"}
+            {running ? t("page.running") : agent.status === "error" ? t("page.failed") : t("page.stopped")}
           </span>
           <div className="flex w-full gap-2 sm:ml-auto sm:w-auto">
             <Link href={`/agent?id=${id}`} className="btn-ghost flex-1 text-center sm:flex-none">
-              open chat
+              {t("page.openChat")}
             </Link>
             <button
               type="button"
@@ -370,7 +373,13 @@ function Settings({ id }: { id: string }) {
               disabled={switching}
               onClick={() => void toggleRunning()}
             >
-              {switching ? (running ? "stopping…" : "starting…") : running ? "stop" : "start"}
+              {switching
+                ? running
+                  ? t("page.stopping")
+                  : t("page.starting")
+                : running
+                  ? t("page.stop")
+                  : t("page.start")}
             </button>
           </div>
         </div>
@@ -388,54 +397,59 @@ function Settings({ id }: { id: string }) {
 
       <div className="tile-grid">
         <ToolsTile summary={summary} onOpen={() => open("tools")} />
-        <Tile size="s" icon={Cpu} label="model" onOpen={() => open("model")}>
-          <span className="datum datum-words">{modelName(model || models?.effective_default || "", models)}</span>
+        <Tile size="s" icon={Cpu} label={t("sections.model")} onOpen={() => open("model")}>
+          <span className="datum datum-words">{modelName(model || models?.effective_default || "", models, t)}</span>
           <span className="caption">
-            {[providerOf(model || models?.effective_default || ""), model ? "chosen for this agent" : "the gateway's default"]
+            {[providerOf(model || models?.effective_default || ""), model ? t("tiles.modelChosen") : t("tiles.modelDefault")]
               .filter(Boolean)
               .join(" · ")}
           </span>
         </Tile>
-        <Tile size="s" icon={Activity} label="heartbeat" onOpen={() => open("heartbeat")}>
+        <Tile size="s" icon={Activity} label={t("sections.heartbeat")} onOpen={() => open("heartbeat")}>
           <span className="datum">
             {heartbeatMin.trim() || "30"}
-            <span className="datum-unit">min</span>
+            <span className="datum-unit">{t("tiles.minutes")}</span>
           </span>
-          <span className="caption">{deliverLabel(heartbeatTo)}</span>
+          <span className="caption">{deliverLabel(heartbeatTo, t)}</span>
         </Tile>
         <Tile
           size="m"
           icon={Layers}
-          label="memory"
+          label={t("sections.memory")}
           pill={
             (summary.dreaming?.proposals?.length ?? 0) > 0 ? (
-              <span className="pill pill-attention">needs you</span>
+              <span className="pill pill-attention">{t("tiles.needsYou")}</span>
             ) : undefined
           }
           onOpen={() => open("memory")}
         >
           <span className="datum">
             {summary.facts ?? "—"}
-            <span className="datum-unit">facts</span>
+            <span className="datum-unit">{t("tiles.facts")}</span>
           </span>
           <span className="caption">
             {summary.dreaming === undefined
               ? ""
               : summary.dreaming.running
-                ? "dreaming now"
+                ? t("tiles.dreamingNow")
                 : summary.dreaming.last_ran_at
-                ? `dreaming ${ago(summary.dreaming.last_ran_at)}${changesNote(summary.dreaming)}`
-                : "dreaming has not run yet"}
+                ? changeCount(summary.dreaming) === 0
+                  ? t("tiles.dreamingNothing", { ago: ago(summary.dreaming.last_ran_at, t) })
+                  : t("tiles.dreamingChanges", {
+                      ago: ago(summary.dreaming.last_ran_at, t),
+                      count: changeCount(summary.dreaming),
+                    })
+                : t("tiles.dreamingNever")}
           </span>
         </Tile>
-        <Tile size="m" icon={MessageSquare} label="chat apps" onOpen={() => open("chat-apps")}>
+        <Tile size="m" icon={MessageSquare} label={t("sections.chatApps")} onOpen={() => open("chat-apps")}>
           {!linksKnown ? (
             <span className="datum">—</span>
           ) : linked.length > 0 ? (
             <>
               <span className="datum">
                 {linked.length}
-                <span className="datum-unit">linked to you</span>
+                <span className="datum-unit">{t("tiles.linkedToYou")}</span>
               </span>
               <span className="tile-apps">
                 {linked.map((c) => (
@@ -447,45 +461,47 @@ function Settings({ id }: { id: string }) {
             </>
           ) : (
             <>
-              <span className="datum datum-words">none linked</span>
-              <span className="caption">Pair a chat app to talk to the agent there.</span>
+              <span className="datum datum-words">{t("tiles.noneLinked")}</span>
+              <span className="caption">{t("tiles.pairHint")}</span>
             </>
           )}
         </Tile>
         <ScheduleTile jobs={summary.cron} onOpen={() => open("schedule")} />
-        <Tile size="m" icon={FileText} label="soul" onOpen={() => open("soul")}>
+        <Tile size="m" icon={FileText} label={t("sections.soul")} onOpen={() => open("soul")}>
           {summary.soul ? (
             <>
               <span className="datum datum-quote">“{summary.soul}”</span>
-              <span className="caption">SOUL.md, in the prompt of every chat</span>
+              <span className="caption">{t("tiles.soulCaption")}</span>
             </>
           ) : (
             <>
-              <span className="datum datum-words">empty</span>
-              <span className="caption">SOUL.md: who the agent is, in the prompt of every chat</span>
+              <span className="datum datum-words">{t("tiles.soulEmpty")}</span>
+              <span className="caption">{t("tiles.soulEmptyCaption")}</span>
             </>
           )}
         </Tile>
         <Tile
           size="s"
           icon={Lock}
-          label="secrets"
-          pill={secretsAsked(summary.secrets) > 0 ? <span className="pill pill-attention">needs you</span> : undefined}
+          label={t("sections.secrets")}
+          pill={
+            secretsAsked(summary.secrets) > 0 ? <span className="pill pill-attention">{t("tiles.needsYou")}</span> : undefined
+          }
           onOpen={() => open("secrets")}
         >
           <span className="datum">{summary.secrets?.secrets.filter((s) => s.set).length ?? "—"}</span>
           <span className="caption">
             {secretsAsked(summary.secrets) > 0
-              ? `${secretsAsked(summary.secrets)} asked for, not set`
-              : "for shell commands and MCP"}
+              ? t("tiles.secretsAsked", { count: secretsAsked(summary.secrets) })
+              : t("tiles.secretsFor")}
           </span>
         </Tile>
-        <Tile size="s" icon={Globe} label="general" onOpen={() => open("general")}>
+        <Tile size="s" icon={Globe} label={t("sections.general")} onOpen={() => open("general")}>
           <span className="datum datum-words">{language === "zh" ? "中文" : "English"}</span>
           <span className="caption">
             {[
               summary.timezone ? zoneName(summary.timezone.timezone) : null,
-              summary.titles ? `chat titles ${summary.titles.enabled ? "on" : "off"}` : null,
+              summary.titles ? t(summary.titles.enabled ? "tiles.chatTitlesOn" : "tiles.chatTitlesOff") : null,
             ]
               .filter(Boolean)
               .join(" · ")}
@@ -494,20 +510,20 @@ function Settings({ id }: { id: string }) {
       </div>
 
       <h2 className="mb-2.5 mt-8 text-sm font-medium" style={{ color: "var(--color-label)" }}>
-        more
+        {t("page.more")}
       </h2>
       <div className="row-list">
         <button type="button" className="row-link" aria-haspopup="dialog" onClick={() => open("webhooks")}>
           <Zap aria-hidden="true" />
-          <span className="row-link-label">webhooks</span>
+          <span className="row-link-label">{t("sections.webhooks")}</span>
           <span className="row-link-value">{summary.webhooks ?? ""}</span>
           <ChevronRight aria-hidden="true" />
         </button>
         <button type="button" className="row-link" aria-haspopup="dialog" onClick={() => open("retrieval")}>
           <Search aria-hidden="true" />
-          <span className="row-link-label">memory search</span>
+          <span className="row-link-label">{t("sections.memorySearch")}</span>
           <span className="row-link-value">
-            {embedding ? (embedding.hybrid_enabled ? "keywords and meaning" : "keywords") : ""}
+            {embedding ? (embedding.hybrid_enabled ? t("page.keywordsAndMeaning") : t("page.keywords")) : ""}
           </span>
           <ChevronRight aria-hidden="true" />
         </button>
@@ -519,30 +535,30 @@ function Settings({ id }: { id: string }) {
       >
         <p className="m-0 min-w-0 flex-1 basis-64">
           <span className="block font-medium" style={{ color: "var(--color-heading)" }}>
-            delete this agent
+            {t("page.deleteHeading")}
           </span>
-          Its workspace, chats, memory, skills and scheduled tasks go with it. It cannot be undone.
+          {t("page.deleteAbout")}
         </p>
         <button type="button" className="btn-danger" onClick={onDelete}>
-          delete agent
+          {t("page.deleteAgent")}
         </button>
       </div>
 
-      <SettingsSheet id="general" title="general" icon={Globe} open={sheet === "general"} onClose={close}>
+      <SettingsSheet id="general" title={t("sections.general")} icon={Globe} open={sheet === "general"} onClose={close}>
         <form onSubmit={(e) => { e.preventDefault(); void saveBasics("general"); }} className="grid gap-6">
-          <Field label="Name" hint="Shown in the sidebar and conversation header.">
+          <Field label={t("general.nameLabel")} hint={t("general.nameHint")}>
             <input
               type="text"
               value={name}
               onChange={(e) => setName(e.target.value)}
               className="input"
-              placeholder="e.g. dev assistant"
+              placeholder={t("general.namePlaceholder")}
               required
             />
           </Field>
           <Field
-            label="Language"
-            hint="What Havn writes for this agent: the parts of the prompt it adds, and its own messages, such as replies to /model or /new and approval notices. The agent answers people in their own language either way; tool descriptions stay English."
+            label={t("general.languageLabel")}
+            hint={t("general.languageHint")}
           >
             <select
               value={language}
@@ -560,15 +576,17 @@ function Settings({ id }: { id: string }) {
         <TitlesEditor agentId={id} />
       </SettingsSheet>
 
-      <SettingsSheet id="model" title="model" icon={Cpu} open={sheet === "model"} onClose={close}>
+      <SettingsSheet id="model" title={t("sections.model")} icon={Cpu} open={sheet === "model"} onClose={close}>
         <form onSubmit={(e) => { e.preventDefault(); void saveBasics("model"); }} className="grid gap-6">
           <Field
-            label="Model"
-            hint="Used for every LLM call of this agent. The list is the gateway's [[llm.models]]; your role's policy may allow only some of them."
+            label={t("model.label")}
+            hint={t("model.hint")}
           >
             <select value={model} onChange={(e) => setModel(e.target.value)} className="input font-mono">
               <option value="">
-                {models?.effective_default ? `gateway default (${models.effective_default})` : "gateway default"}
+                {models?.effective_default
+                  ? t("model.gatewayDefaultNamed", { model: models.effective_default })
+                  : t("model.gatewayDefault")}
               </option>
               {(models?.models ?? []).map((m) => (
                 <option key={m.id} value={m.id}>
@@ -576,12 +594,12 @@ function Settings({ id }: { id: string }) {
                 </option>
               ))}
               {model && !models?.models.some((m) => m.id === model) && (
-                <option value={model}>{model} (not in the model list)</option>
+                <option value={model}>{t("model.notListed", { model })}</option>
               )}
             </select>
             <p className="mt-1.5 text-xs" style={{ color: "var(--color-body)" }}>
               <Link href="/models" className="underline">
-                Manage the model list
+                {t("model.manage")}
               </Link>
             </p>
           </Field>
@@ -589,11 +607,11 @@ function Settings({ id }: { id: string }) {
         </form>
       </SettingsSheet>
 
-      <SettingsSheet id="heartbeat" title="heartbeat" icon={Activity} open={sheet === "heartbeat"} onClose={close}>
+      <SettingsSheet id="heartbeat" title={t("sections.heartbeat")} icon={Activity} open={sheet === "heartbeat"} onClose={close}>
         <form onSubmit={(e) => { e.preventDefault(); void saveBasics("heartbeat"); }} className="grid gap-6">
           <Field
-            label="Interval (minutes)"
-            hint="How often the agent's heartbeat tick fires (a proactive tick that reads HEARTBEAT.md). Empty = use the default 30 min. Lower bound 1 min."
+            label={t("heartbeat.intervalLabel")}
+            hint={t("heartbeat.intervalHint")}
           >
             <input
               type="number"
@@ -606,8 +624,8 @@ function Settings({ id }: { id: string }) {
             />
           </Field>
           <Field
-            label="Messages go to"
-            hint="Where a heartbeat that has something to say sends it. Each one is also kept in the Heartbeat chat of your web chat. A chat app needs your account there connected (see chat apps)."
+            label={t("heartbeat.toLabel")}
+            hint={t("heartbeat.toHint")}
           >
             <select
               value={heartbeatTo}
@@ -615,8 +633,8 @@ function Settings({ id }: { id: string }) {
               className="input"
               style={{ maxWidth: 280 }}
             >
-              <option value="last">Where you wrote last</option>
-              <option value="web">The web chat only</option>
+              <option value="last">{t("heartbeat.toLast")}</option>
+              <option value="web">{t("heartbeat.toWeb")}</option>
               {[...new Set([...linked, ...(["last", "web"].includes(heartbeatTo) ? [] : [heartbeatTo])])].map((c) => (
                 <option key={c} value={c}>
                   {c}
@@ -629,32 +647,34 @@ function Settings({ id }: { id: string }) {
         <BootstrapEditor agentId={id} only="heartbeat" />
       </SettingsSheet>
 
-      <SettingsSheet id="memory" title="memory" icon={Layers} open={sheet === "memory"} onClose={close}>
+      <SettingsSheet id="memory" title={t("sections.memory")} icon={Layers} open={sheet === "memory"} onClose={close}>
         <div className="row-list">
           <Link href={`/agent/memory?id=${id}`} className="row-link">
             <Layers aria-hidden="true" />
-            <span className="row-link-label">open the memory page</span>
-            <span className="row-link-value">{summary.facts !== undefined ? `${summary.facts} facts` : ""}</span>
+            <span className="row-link-label">{t("memory.openPage")}</span>
+            <span className="row-link-value">
+              {summary.facts !== undefined ? t("memory.facts", { count: summary.facts }) : ""}
+            </span>
             <ChevronRight aria-hidden="true" />
           </Link>
         </div>
         <DreamingEditor key={running ? "running" : "stopped"} agentId={id} />
       </SettingsSheet>
 
-      <SettingsSheet id="soul" title="soul" icon={FileText} open={sheet === "soul"} onClose={close}>
+      <SettingsSheet id="soul" title={t("sections.soul")} icon={FileText} open={sheet === "soul"} onClose={close}>
         <BootstrapEditor agentId={id} only="system" />
       </SettingsSheet>
 
-      <SettingsSheet id="schedule" title="scheduled tasks" icon={Clock} open={sheet === "schedule"} onClose={close}>
+      <SettingsSheet id="schedule" title={t("sections.schedule")} icon={Clock} open={sheet === "schedule"} onClose={close}>
         <ScheduledTasks agentId={id} />
       </SettingsSheet>
 
-      <SettingsSheet id="chat-apps" title="chat apps" icon={MessageSquare} open={sheet === "chat-apps"} onClose={close}>
+      <SettingsSheet id="chat-apps" title={t("sections.chatApps")} icon={MessageSquare} open={sheet === "chat-apps"} onClose={close}>
         <ChannelPairing agentId={id} />
         <BotAccess agentId={id} />
       </SettingsSheet>
 
-      <SettingsSheet id="tools" title="tools and permissions" icon={Shield} open={sheet === "tools"} onClose={close}>
+      <SettingsSheet id="tools" title={t("sections.tools")} icon={Shield} open={sheet === "tools"} onClose={close}>
         <ApprovalsEditor agentId={id} />
         <AccessEditor agentId={id} />
         <WebAccessEditor agentId={id} />
@@ -663,15 +683,15 @@ function Settings({ id }: { id: string }) {
         <McpEditor key={running ? "running" : "stopped"} agentId={id} />
       </SettingsSheet>
 
-      <SettingsSheet id="secrets" title="secrets" icon={Lock} open={sheet === "secrets"} onClose={close}>
+      <SettingsSheet id="secrets" title={t("sections.secrets")} icon={Lock} open={sheet === "secrets"} onClose={close}>
         <SecretsEditor agentId={id} />
       </SettingsSheet>
 
-      <SettingsSheet id="webhooks" title="webhooks" icon={Zap} open={sheet === "webhooks"} onClose={close}>
+      <SettingsSheet id="webhooks" title={t("sections.webhooks")} icon={Zap} open={sheet === "webhooks"} onClose={close}>
         <Webhooks agentId={id} />
       </SettingsSheet>
 
-      <SettingsSheet id="retrieval" title="memory search" icon={Search} open={sheet === "retrieval"} onClose={close}>
+      <SettingsSheet id="retrieval" title={t("sections.memorySearch")} icon={Search} open={sheet === "retrieval"} onClose={close}>
         {embedding && <RetrievalEditor embedding={embedding} onChange={(next) => setEmbedding(next)} />}
       </SettingsSheet>
     </div>
@@ -805,19 +825,18 @@ function firstLine(text: string | null): string | null {
 }
 
 /** How long ago `iso` was, as a tile says it. */
-function ago(iso: string): string {
+function ago(iso: string, t: Words): string {
   const minutes = Math.round((Date.now() - new Date(iso).getTime()) / 60000);
-  if (minutes < 1) return "just now";
-  if (minutes < 60) return `${minutes} min ago`;
+  if (minutes < 1) return t("ago.justNow");
+  if (minutes < 60) return t("ago.minutes", { minutes });
   const hours = Math.round(minutes / 60);
-  if (hours < 48) return `${hours} h ago`;
-  return `${Math.round(hours / 24)} days ago`;
+  if (hours < 48) return t("ago.hours", { hours });
+  return t("ago.days", { days: Math.round(hours / 24) });
 }
 
-function changesNote(status: DreamingStatus): string {
-  const n = (status.last_changes?.length ?? 0) + (status.last_page_changes?.length ?? 0);
-  if (n === 0) return ", nothing changed";
-  return `, ${n} ${n === 1 ? "change" : "changes"}`;
+/** How many entries and pages the last dreaming pass changed. */
+function changeCount(status: DreamingStatus): number {
+  return (status.last_changes?.length ?? 0) + (status.last_page_changes?.length ?? 0);
 }
 
 /** A time zone as a person reads it: UTC for `Etc/UTC`, a city's name with spaces. */
@@ -827,8 +846,8 @@ function zoneName(zone: string): string {
 }
 
 /** A model's name without its provider: its label when the list has one. */
-function modelName(id: string, models: ModelsView | null): string {
-  if (!id) return "gateway default";
+function modelName(id: string, models: ModelsView | null, t: Words): string {
+  if (!id) return t("model.gatewayDefault");
   const listed = models?.models.find((m) => m.id === id);
   if (listed?.label) return listed.label;
   return id.includes(":") ? id.slice(id.indexOf(":") + 1) : id;
@@ -839,10 +858,10 @@ function providerOf(id: string): string | null {
   return id.includes(":") ? id.slice(0, id.indexOf(":")) : null;
 }
 
-function deliverLabel(to: string): string {
-  if (to === "last") return "to where you wrote last";
-  if (to === "web") return "to the web chat";
-  return `to ${to}`;
+function deliverLabel(to: string, t: Words): string {
+  if (to === "last") return t("heartbeat.deliverLast");
+  if (to === "web") return t("heartbeat.deliverWeb");
+  return t("heartbeat.deliverTo", { channel: to });
 }
 
 function secretsAsked(secrets: SecretsView | undefined): number {
@@ -851,6 +870,7 @@ function secretsAsked(secrets: SecretsView | undefined): number {
 
 /** What the agent may do without asking, and what it asks about. */
 function ToolsTile({ summary, onOpen }: { summary: Summary; onOpen: () => void }) {
+  const t = useTranslations("agentSettings");
   // The role's tools ask first too.
   const asking = summary.approvals
     ? new Set([...summary.approvals.tools, ...summary.approvals.inherited]).size
@@ -858,50 +878,53 @@ function ToolsTile({ summary, onOpen }: { summary: Summary; onOpen: () => void }
   const servers = summary.mcp ? Object.keys(summary.mcp.servers).length : undefined;
   const connected = summary.mcp?.status?.filter((s) => s.connected).length;
   const web = summary.web
-    ? [summary.web.can_search_web && "search", summary.web.can_fetch_web && "fetch"].filter(Boolean).join(", ") ||
-      "off"
+    ? [summary.web.can_search_web && t("tiles.webSearch"), summary.web.can_fetch_web && t("tiles.webFetch")]
+        .filter(Boolean)
+        .join(", ") || t("actions.off")
     : "—";
   return (
-    <Tile size="l" icon={Shield} label="tools and permissions" onOpen={onOpen}>
+    <Tile size="l" icon={Shield} label={t("sections.tools")} onOpen={onOpen}>
       {asking === undefined ? (
         <span className="datum">—</span>
       ) : asking > 0 ? (
         <span className="datum">
           {asking}
-          <span className="datum-unit">{asking === 1 ? "tool asks first" : "tools ask first"}</span>
+          <span className="datum-unit">{t("tiles.toolsAskFirst", { count: asking })}</span>
         </span>
       ) : (
-        <span className="datum datum-words">no tool asks first</span>
+        <span className="datum datum-words">{t("tiles.noToolAsks")}</span>
       )}
-      <span className="caption">
-        {asking
-          ? "In your own chats, these wait for your approval. In other people's chats, what reads or runs waits for you."
-          : "In your own chats it runs tools without asking. In other people's chats, what reads or runs still waits for you."}
-      </span>
+      <span className="caption">{asking ? t("tiles.toolsAsking") : t("tiles.toolsNotAsking")}</span>
       <span className="tile-facts">
         <span className="tile-fact">
-          <span>always allowed</span>
-          <span>{summary.access === undefined ? "—" : `${summary.access} ${summary.access === 1 ? "rule" : "rules"}`}</span>
+          <span>{t("tiles.alwaysAllowed")}</span>
+          <span>{summary.access === undefined ? "—" : t("tiles.rules", { count: summary.access })}</span>
         </span>
         <span className="tile-fact">
-          <span>web</span>
+          <span>{t("tiles.web")}</span>
           <span>{web}</span>
         </span>
         <span className="tile-fact">
-          <span>MCP servers</span>
+          <span>{t("tiles.mcpServers")}</span>
           <span>
             {servers === undefined
               ? "—"
               : servers === 0
-                ? "none"
+                ? t("tiles.none")
                 : connected !== undefined
-                  ? `${connected} of ${servers} connected`
+                  ? t("tiles.connectedOf", { connected, servers })
                   : `${servers}`}
           </span>
         </span>
         <span className="tile-fact">
-          <span>subagents</span>
-          <span>{summary.capabilities ? (summary.capabilities.subagents.enabled ? "on" : "off") : "—"}</span>
+          <span>{t("tiles.subagents")}</span>
+          <span>
+            {summary.capabilities
+              ? summary.capabilities.subagents.enabled
+                ? t("actions.on")
+                : t("actions.off")
+              : "—"}
+          </span>
         </span>
       </span>
     </Tile>
@@ -910,29 +933,29 @@ function ToolsTile({ summary, onOpen }: { summary: Summary; onOpen: () => void }
 
 /** When the next scheduled task runs. */
 function ScheduleTile({ jobs, onOpen }: { jobs: CronJobView[] | undefined; onOpen: () => void }) {
+  const t = useTranslations("agentSettings");
+  const format = useFormatter();
   const next = (jobs ?? [])
     .filter((j) => j.enabled)
     .sort((a, b) => a.next_run_at.localeCompare(b.next_run_at))[0];
   return (
-    <Tile size="m" icon={Clock} label="scheduled tasks" onOpen={onOpen}>
+    <Tile size="m" icon={Clock} label={t("sections.schedule")} onOpen={onOpen}>
       {next ? (
         <>
           <span className="datum">
-            {new Date(next.next_run_at).toLocaleString(undefined, {
+            {format.dateTime(new Date(next.next_run_at), {
               weekday: "short",
               hour: "2-digit",
               minute: "2-digit",
             })}
-            <span className="datum-unit">next</span>
+            <span className="datum-unit">{t("tiles.next")}</span>
           </span>
-          <span className="caption">
-            {next.name} · {jobs?.length} {jobs?.length === 1 ? "task" : "tasks"} in all
-          </span>
+          <span className="caption">{t("tiles.tasksInAll", { name: next.name, count: jobs?.length ?? 0 })}</span>
         </>
       ) : (
         <>
-          <span className="datum datum-words">{jobs === undefined ? "—" : "none scheduled"}</span>
-          <span className="caption">The agent schedules tasks when you ask it to.</span>
+          <span className="datum datum-words">{jobs === undefined ? "—" : t("tiles.noneScheduled")}</span>
+          <span className="caption">{t("tiles.schedulesWhenAsked")}</span>
         </>
       )}
     </Tile>
@@ -948,7 +971,8 @@ function SettingsSheet(props: {
   onClose: () => void;
   children: React.ReactNode;
 }) {
-  return <Sheet {...props} note="each part has its own save · applies on the agent's next start" />;
+  const t = useTranslations("agentSettings");
+  return <Sheet {...props} note={t("sections.note")} />;
 }
 
 /**
@@ -967,6 +991,7 @@ function SettingsSheet(props: {
  * (issue #309): the memory page edits it.
  */
 function BootstrapEditor({ agentId, only }: { agentId: string; only: "system" | "heartbeat" }) {
+  const t = useTranslations("agentSettings");
   const [loaded, setLoaded] = useState<BootstrapView | null>(null);
   const [system, setSystem] = useState("");
   const [heartbeat, setHeartbeat] = useState("");
@@ -1027,13 +1052,11 @@ function BootstrapEditor({ agentId, only }: { agentId: string; only: "system" | 
       {only === "system" && (
         <>
           <p className="mb-4 text-sm" role="note" style={{ color: "var(--color-warning-text)" }}>
-            SOUL.md is in the agent&apos;s prompt in every chat: other people&apos;s it is open to, and
-            groups&apos;, as well as yours. Write in it only what anyone who can talk to the bot may
-            know. An empty file is deleted.
+            {t("bootstrap.soulWarning")}
           </p>
           <BootstrapFileEditor
-            title="SOUL.md — persona + identity"
-            hint="Tone, values, name, purpose. Frozen into the system prompt at session start; edits take effect on the agent's next start."
+            title={t("bootstrap.soulTitle")}
+            hint={t("bootstrap.soulHint")}
             value={system}
             onChange={setSystem}
             loaded={loaded?.system ?? ""}
@@ -1042,22 +1065,24 @@ function BootstrapEditor({ agentId, only }: { agentId: string; only: "system" | 
             justSaved={savedSystem}
           />
           <p className="text-xs" style={{ color: "var(--color-body)" }}>
-            Facts about you are in the agent&apos;s memory, each private (in your own private chats
-            only) or public (in every chat, other people&apos;s and groups&apos; too: your name, how
-            to address you, your language). If the agent had a USER.md, it became a public memory
-            under the key USER.md, and the old file is kept in its workspace as USER.md.bak, where
-            the agent&apos;s file tools can still read it in any chat: delete it if what it says
-            should not stay there.{" "}
-            <Link href={`/agent/memory?id=${agentId}`} className="underline" style={{ color: "var(--color-purple)" }}>
-              see and edit them on the memory page
-            </Link>
+            {t.rich("bootstrap.factsAbout", {
+              link: (chunks) => (
+                <Link
+                  href={`/agent/memory?id=${agentId}`}
+                  className="underline"
+                  style={{ color: "var(--color-purple)" }}
+                >
+                  {chunks}
+                </Link>
+              ),
+            })}
           </p>
         </>
       )}
       {only === "heartbeat" && (
         <BootstrapFileEditor
-          title="HEARTBEAT.md — what a heartbeat does"
-          hint="Re-read on every heartbeat tick (unlike the system prompt, which is fixed while the agent runs). Edits take effect on the next tick. An empty file is deleted, and a heartbeat then does nothing."
+          title={t("bootstrap.heartbeatTitle")}
+          hint={t("bootstrap.heartbeatHint")}
           value={heartbeat}
           onChange={setHeartbeat}
           loaded={loaded?.heartbeat ?? ""}
@@ -1089,6 +1114,7 @@ function BootstrapFileEditor({
   saving: boolean;
   justSaved: boolean;
 }) {
+  const t = useTranslations("agentSettings");
   const dirty = value !== loaded;
   return (
     <div className="mb-5">
@@ -1104,7 +1130,7 @@ function BootstrapFileEditor({
           onChange={(e) => onChange(e.target.value)}
           className="input font-mono"
           rows={6}
-          placeholder="(empty)"
+          placeholder={t("bootstrap.empty")}
           style={{ minHeight: 90, fontSize: 12, resize: "vertical" }}
         />
         <div
@@ -1125,19 +1151,19 @@ function BootstrapFileEditor({
             cursor: saving || !dirty ? "not-allowed" : "pointer",
           }}
         >
-          {saving ? "saving…" : "save"}
+          {saving ? t("actions.saving") : t("actions.save")}
         </button>
         {justSaved && (
           <span
             className="text-xs"
             style={{ color: "var(--color-success-text)" }}
           >
-            saved
+            {t("actions.saved")}
           </span>
         )}
         {dirty && !saving && !justSaved && (
           <span className="text-xs" style={{ color: "var(--color-body)" }}>
-            unsaved
+            {t("actions.unsaved")}
           </span>
         )}
       </div>
@@ -1145,19 +1171,16 @@ function BootstrapFileEditor({
   );
 }
 
-/** How long an invite made here lasts, in hours, and how it is shown. */
-const INVITE_HOURS: [number, string][] = [
-  [1, "1 hour"],
-  [24, "1 day"],
-  [24 * 7, "7 days"],
-  [24 * 30, "30 days"],
-];
+/** How long an invite made here lasts, in hours. */
+const INVITE_HOURS: number[] = [1, 24, 24 * 7, 24 * 30];
 
 /**
  * Who can reach this agent's bots (issue #231): invite codes, the senders
  * let in, those turned away, and whether the owner is told about them.
  */
 function BotAccess({ agentId }: { agentId: string }) {
+  const t = useTranslations("agentSettings");
+  const format = useFormatter();
   const [view, setView] = useState<ChannelAccessView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -1205,17 +1228,15 @@ function BotAccess({ agentId }: { agentId: string }) {
     });
   }
   const muted = { color: "var(--color-body)" };
-  const when = (at: string) => new Date(at).toLocaleString();
+  const when = (at: string) => format.dateTime(new Date(at), { dateStyle: "medium", timeStyle: "short" });
   if (view && view.accounts.length === 0) return null;
   return (
     <section className="mt-10 card px-4 py-4" aria-labelledby="bot-access-title">
       <h3 id="bot-access-title" className="display-h3 mb-2">
-        who can reach the bot
+        {t("botAccess.title")}
       </h3>
       <p className="mb-3 text-sm" style={muted}>
-        On an allowlist bot, only the people let in reach the agent: those in config.toml, those who
-        sent an invite code, and those you let in here. Someone who writes without being let in is
-        turned away and listed below.
+        {t("botAccess.about")}
       </p>
       {error && (
         <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-ruby)" }}>
@@ -1230,26 +1251,33 @@ function BotAccess({ agentId }: { agentId: string }) {
             disabled={busy}
             onChange={(e) => void setNotify(e.target.checked)}
           />
-          Tell me in my connected chat with the bot when someone not let in writes, with a button to let
-          them in (once a day per person, a few an hour at most; you must have started that bot)
+          {t("botAccess.notify")}
         </label>
       )}
       {made && (
         <div className="mb-4 rounded border px-3 py-2 text-sm" role="status">
           <div>
-            Invite code for {made.channel} · {made.account_id}, shown once:{" "}
-            <span className="font-mono text-base tracking-wider">{made.code}</span>
+            {t.rich("botAccess.inviteMade", {
+              channel: made.channel,
+              account: made.account_id,
+              value: made.code,
+              code: (chunks) => <span className="font-mono text-base tracking-wider">{chunks}</span>,
+            })}
           </div>
           {made.link && (
             <div className="wrap-anywhere">
-              or the link{" "}
-              <a className="underline" href={made.link} target="_blank" rel="noreferrer">
-                {made.link}
-              </a>
+              {t.rich("botAccess.inviteLink", {
+                url: made.link,
+                link: (chunks) => (
+                  <a className="underline" href={made.link} target="_blank" rel="noreferrer">
+                    {chunks}
+                  </a>
+                ),
+              })}
             </div>
           )}
           <div className="text-xs" style={muted}>
-            Works once, until {when(made.expires_at)}. Send it to the person over a channel you trust.
+            {t("botAccess.inviteWorks", { until: when(made.expires_at) })}
           </div>
         </div>
       )}
@@ -1267,28 +1295,35 @@ function BotAccess({ agentId }: { agentId: string }) {
         const refusedBlock = (
           <>
             <h4 className="mt-3 text-xs uppercase" style={muted}>
-              turned away recently
+              {t("botAccess.turnedAway")}
             </h4>
             {account.refused.length === 0 ? (
               <p className="text-sm" style={muted}>
-                No one.
+                {t("botAccess.noOne")}
               </p>
             ) : (
               <ul className="flex flex-col gap-2 text-sm">
                 {account.refused.map((r) => (
                   <li key={r.sender_id}>
                     {r.group && (
-                      <span className="text-xs uppercase">{r.space ? "channel " : "group "}</span>
+                      <span className="text-xs uppercase">
+                        {r.space ? t("botAccess.channel") : t("botAccess.group")}{" "}
+                      </span>
                     )}
                     {r.title && <span>{r.title} </span>}
                     <span className="font-mono">{r.sender_id}</span>{" "}
                     <span className="text-xs" style={muted}>
-                      {r.count} {r.count === 1 ? "message" : "messages"}, last {when(r.last_at)}
+                      {t("botAccess.refusedCount", { count: r.count, last: when(r.last_at) })}
                     </span>
                     {r.space && (
                       <div className="text-xs" style={muted}>
-                        in the server {r.space.title || r.space.id}
-                        {r.space.title && <span className="font-mono"> ({r.space.id})</span>}
+                        {r.space.title
+                          ? t.rich("botAccess.inServerWithId", {
+                              name: r.space.title,
+                              id: r.space.id,
+                              code: (chunks) => <span className="font-mono">{chunks}</span>,
+                            })
+                          : t("botAccess.inServer", { name: r.space.id })}
                       </div>
                     )}
                     {r.said && <div className="text-xs wrap-anywhere">&ldquo;{r.said}&rdquo;</div>}
@@ -1300,25 +1335,25 @@ function BotAccess({ agentId }: { agentId: string }) {
                           disabled={busy || account.group_policy === "off"}
                           title={
                             account.group_policy === "off"
-                              ? "turn groups on first"
-                              : "Every channel of the server, those made later too, for everyone in it"
+                              ? t("botAccess.groupsOff")
+                              : t("botAccess.wholeServerTitle")
                           }
                           onClick={() => {
                             const space = r.space;
                             if (space) void run(() => api.channels.allow(agentId, who(space.id, true)));
                           }}
                         >
-                          let in the whole server
+                          {t("botAccess.letInServer")}
                         </button>
                       )}
                       <button
                         type="button"
                         className="btn-ghost"
                         disabled={busy || (r.group && account.group_policy === "off")}
-                        title={r.group && account.group_policy === "off" ? "turn groups on first" : undefined}
+                        title={r.group && account.group_policy === "off" ? t("botAccess.groupsOff") : undefined}
                         onClick={() => void run(() => api.channels.allow(agentId, who(r.sender_id, r.group)))}
                       >
-                        {r.space ? "let in this channel" : "let in"}
+                        {r.space ? t("botAccess.letInChannel") : t("actions.letIn")}
                       </button>
                       <button
                         type="button"
@@ -1326,7 +1361,7 @@ function BotAccess({ agentId }: { agentId: string }) {
                         disabled={busy}
                         onClick={() => void run(() => api.channels.forget(agentId, who(r.sender_id, r.group)))}
                       >
-                        dismiss
+                        {t("actions.dismiss")}
                       </button>
                     </div>
                   </li>
@@ -1338,25 +1373,16 @@ function BotAccess({ agentId }: { agentId: string }) {
         const groups = (
           <>
             <h4 className="mt-3 text-xs uppercase" style={muted}>
-              groups (
-              {account.group_policy === "open"
-                ? "open: every group it is added to"
-                : account.group_policy === "allowlist"
-                  ? "those let in"
-                  : "off: group messages are not used"}
-              )
+              {t("botAccess.groupsHeading", { policy: account.group_policy })}
             </h4>
             {account.groups.some((g) => g.sees_all === false) && (
               <p className="text-sm" style={muted}>
-                In the groups marked &quot;mentions do not reach it&quot;, the bot does not see every message, so a
-                mention that is not a reply does not reach it: members reply to its messages or send it commands. On
-                Telegram, turn its privacy mode off with BotFather (/setprivacy), then remove the bot from each such
-                group and add it again.
+                {t("botAccess.mentionsAbout")}
               </p>
             )}
             {account.allow_groups.length === 0 && account.groups.length === 0 ? (
               <p className="text-sm" style={muted}>
-                None yet.
+                {t("actions.noneYet")}
               </p>
             ) : (
               <ul className="flex flex-col gap-1 text-sm">
@@ -1364,36 +1390,35 @@ function BotAccess({ agentId }: { agentId: string }) {
                   <li key={`toml-group-${g}`}>
                     <span className="font-mono">{g}</span>{" "}
                     <span className="text-xs" style={muted}>
-                      in config.toml (allow_groups)
+                      {t("botAccess.inConfigGroups")}
                     </span>
                   </li>
                 ))}
                 {account.groups.map((g) => (
                   <li key={`group-${g.group_id}`} className="flex flex-wrap items-center gap-2">
                     {g.space && (
-                      <span className="pill pill-stopped" title="Every channel of the server, those made later too">
-                        server
+                      <span className="pill pill-stopped" title={t("botAccess.serverTitle")}>
+                        {t("botAccess.server")}
                       </span>
                     )}
                     <span className="font-mono">{g.group_id}</span>
                     {g.title && <span>{g.title}</span>}
                     {g.in_space && (
                       <span className="text-xs" style={muted}>
-                        in the server {g.in_space.title || g.in_space.id}
+                        {t("botAccess.inServer", { name: g.in_space.title || g.in_space.id })}
                       </span>
                     )}
                     {g.sees_all === false && (
                       <span className="text-xs" style={muted}>
-                        mentions do not reach it
+                        {t("botAccess.mentionsNoReach")}
                       </span>
                     )}
                     <span className="text-xs" style={muted}>
                       {g.source === "owner"
-                        ? "let in by you"
+                        ? t("botAccess.groupByYou", { since: when(g.since) })
                         : account.group_policy === "open"
-                          ? "used while open"
-                          : "used while open; no longer counts"}{" "}
-                      since {when(g.since)}
+                          ? t("botAccess.groupWhileOpen", { since: when(g.since) })
+                          : t("botAccess.groupNoLonger", { since: when(g.since) })}
                     </span>
                     <button
                       type="button"
@@ -1401,7 +1426,7 @@ function BotAccess({ agentId }: { agentId: string }) {
                       disabled={busy}
                       onClick={() => void run(() => api.channels.remove(agentId, who(g.group_id, true)))}
                     >
-                      remove
+                      {t("actions.remove")}
                     </button>
                   </li>
                 ))}
@@ -1416,7 +1441,7 @@ function BotAccess({ agentId }: { agentId: string }) {
             </h4>
             <div className="mb-2 flex flex-wrap items-center gap-3 text-sm">
               <label className="flex items-center gap-1">
-                private chats
+                {t("botAccess.privateChats")}
                 <select
                   className="input"
                   style={{ maxWidth: 200 }}
@@ -1427,9 +1452,9 @@ function BotAccess({ agentId }: { agentId: string }) {
                     if (
                       next === "open" &&
                       !(await confirmed({
-                        title: "Let anyone write to this bot?",
-                        body: "Anyone on the platform can then chat with the agent through it.",
-                        action: "let anyone",
+                        title: t("botAccess.anyoneTitle"),
+                        body: t("botAccess.anyoneBody"),
+                        action: t("botAccess.anyoneAction"),
                         danger: true,
                       }))
                     )
@@ -1437,12 +1462,12 @@ function BotAccess({ agentId }: { agentId: string }) {
                     void run(() => api.channels.policy(agentId, account, { dm_policy: next }));
                   }}
                 >
-                  <option value="allowlist">those let in</option>
-                  <option value="open">anyone</option>
+                  <option value="allowlist">{t("botAccess.thoseLetIn")}</option>
+                  <option value="open">{t("botAccess.anyone")}</option>
                 </select>
               </label>
               <label className="flex items-center gap-1">
-                groups
+                {t("botAccess.groups")}
                 <select
                   className="input"
                   style={{ maxWidth: 220 }}
@@ -1453,9 +1478,9 @@ function BotAccess({ agentId }: { agentId: string }) {
                     if (
                       next === "open" &&
                       !(await confirmed({
-                        title: "Let every group use this bot?",
-                        body: "Any group it is added to can then use the agent.",
-                        action: "let every group",
+                        title: t("botAccess.everyGroupTitle"),
+                        body: t("botAccess.everyGroupBody"),
+                        action: t("botAccess.everyGroupAction"),
                         danger: true,
                       }))
                     )
@@ -1463,21 +1488,21 @@ function BotAccess({ agentId }: { agentId: string }) {
                     void run(() => api.channels.policy(agentId, account, { group_policy: next }));
                   }}
                 >
-                  <option value="off">off</option>
-                  <option value="allowlist">those let in</option>
-                  <option value="open">any group it is added to</option>
+                  <option value="off">{t("actions.off")}</option>
+                  <option value="allowlist">{t("botAccess.thoseLetIn")}</option>
+                  <option value="open">{t("botAccess.anyGroup")}</option>
                 </select>
               </label>
               {!view?.editable && (
                 <span className="text-xs" style={muted}>
-                  set in config.toml (trust_header is on)
+                  {t("botAccess.setInConfig")}
                 </span>
               )}
             </div>
             {account.dm_policy === "open" ? (
               <>
                 <p className="text-sm" style={muted}>
-                  Open: anyone can write to this bot.
+                  {t("botAccess.open")}
                 </p>
                 {groups}
                 {account.refused.length > 0 && refusedBlock}
@@ -1493,11 +1518,11 @@ function BotAccess({ agentId }: { agentId: string }) {
                       const lasts = Number(e.target.value);
                       setHours((h) => ({ ...h, [key]: lasts }));
                     }}
-                    aria-label="how long the invite lasts"
+                    aria-label={t("botAccess.inviteLastsLabel")}
                   >
-                    {INVITE_HOURS.map(([h, label]) => (
+                    {INVITE_HOURS.map((h) => (
                       <option key={h} value={h}>
-                        {label}
+                        {t("botAccess.inviteLasts", { hours: h })}
                       </option>
                     ))}
                   </select>
@@ -1507,18 +1532,18 @@ function BotAccess({ agentId }: { agentId: string }) {
                     disabled={busy}
                     onClick={() => void invite(account, hours[key] ?? 24)}
                   >
-                    make an invite code
+                    {t("botAccess.makeInvite")}
                   </button>
                 </div>
                 <div className="mb-2 flex flex-wrap items-center gap-2 text-sm">
                   <input
                     className="input font-mono"
                     style={{ maxWidth: 220 }}
-                    placeholder="sender id, such as tg:123"
+                    placeholder={t("botAccess.senderPlaceholder")}
                     value={typed[key] ?? ""}
                     onChange={(e) => {
                       const value = e.target.value;
-                      setTyped((t) => ({ ...t, [key]: value }));
+                      setTyped((was) => ({ ...was, [key]: value }));
                     }}
                   />
                   <button
@@ -1527,22 +1552,22 @@ function BotAccess({ agentId }: { agentId: string }) {
                     disabled={busy || !(typed[key] ?? "").trim()}
                     onClick={() =>
                       void run(() => api.channels.allow(agentId, who((typed[key] ?? "").trim()))).then((ok) => {
-                        if (ok) setTyped((t) => ({ ...t, [key]: "" }));
+                        if (ok) setTyped((was) => ({ ...was, [key]: "" }));
                       })
                     }
                   >
-                    let in
+                    {t("actions.letIn")}
                   </button>
                 </div>
 
                 {refusedBlock}
 
                 <h5 className="mt-3 text-xs uppercase" style={muted}>
-                  let in
+                  {t("actions.letIn")}
                 </h5>
                 {account.allow_from.length === 0 && account.allowed.length === 0 ? (
                   <p className="text-sm" style={muted}>
-                    No one yet.
+                    {t("botAccess.noOneYet")}
                   </p>
                 ) : (
                   <ul className="flex flex-col gap-1 text-sm">
@@ -1550,7 +1575,7 @@ function BotAccess({ agentId }: { agentId: string }) {
                       <li key={`toml-${s}`}>
                         <span className="font-mono">{s}</span>{" "}
                         <span className="text-xs" style={muted}>
-                          in config.toml (allow_from)
+                          {t("botAccess.inConfigFrom")}
                         </span>
                       </li>
                     ))}
@@ -1558,8 +1583,11 @@ function BotAccess({ agentId }: { agentId: string }) {
                       <li key={a.sender_id} className="flex flex-wrap items-center gap-2">
                         <span className="font-mono">{a.sender_id}</span>
                         <span className="text-xs" style={muted}>
-                          {a.yours ? "you, connected; " : a.connected ? "connected to a Havn account, " : ""}
-                          {a.by_code ? "by a code" : "by you"} since {when(a.since)}
+                          {t("botAccess.allowedBy", {
+                            who: a.yours ? "yours" : a.connected ? "connected" : "other",
+                            how: a.by_code ? "code" : "owner",
+                            since: when(a.since),
+                          })}
                         </span>
                         {!a.yours && (
                           <button
@@ -1568,7 +1596,7 @@ function BotAccess({ agentId }: { agentId: string }) {
                             disabled={busy}
                             onClick={() => void run(() => api.channels.remove(agentId, who(a.sender_id)))}
                           >
-                            remove
+                            {t("actions.remove")}
                           </button>
                         )}
                       </li>
@@ -1581,16 +1609,20 @@ function BotAccess({ agentId }: { agentId: string }) {
                 {account.invites.length > 0 && (
                   <>
                     <h5 className="mt-3 text-xs uppercase" style={muted}>
-                      invite codes
+                      {t("botAccess.inviteCodes")}
                     </h5>
                     <ul className="flex flex-col gap-1 text-sm">
                       {account.invites.map((i) => (
                         <li key={i.id} className="flex flex-wrap items-center gap-2">
-                          <span>{i.status}</span>
+                          <span>{t("botAccess.inviteStatus", { status: i.status })}</span>
                           <span className="text-xs" style={muted}>
-                            made {when(i.created_at)}
-                            {i.status === "active" && `, until ${when(i.expires_at)}`}
-                            {i.used_by && `, used by ${i.used_by}`}
+                            {t("botAccess.inviteInfo", {
+                              made: when(i.created_at),
+                              active: i.status === "active" ? "yes" : "no",
+                              until: when(i.expires_at),
+                              used: i.used_by ? "yes" : "no",
+                              usedBy: i.used_by ?? "",
+                            })}
                           </span>
                           {i.status === "active" && (
                             <button
@@ -1603,7 +1635,7 @@ function BotAccess({ agentId }: { agentId: string }) {
                                 })
                               }
                             >
-                              revoke
+                              {t("actions.revoke")}
                             </button>
                           )}
                         </li>
@@ -1625,6 +1657,8 @@ function BotAccess({ agentId }: { agentId: string }) {
  * account through this agent's bots, and see or remove those links.
  */
 function ChannelPairing({ agentId }: { agentId: string }) {
+  const t = useTranslations("agentSettings");
+  const format = useFormatter();
   const [codes, setCodes] = useState<PairingCode[] | null>(null);
   const [links, setLinks] = useState<ChannelLinkView[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -1670,12 +1704,10 @@ function ChannelPairing({ agentId }: { agentId: string }) {
   return (
     <section className="mt-10 card px-4 py-4" aria-labelledby="pairing-title">
       <h3 id="pairing-title" className="display-h3 mb-2">
-        chat apps
+        {t("pairing.title")}
       </h3>
       <p className="mb-3 text-sm" style={muted}>
-        Connect your Telegram account to your Havn account: then this agent&apos;s bot (and your
-        other agents&apos; bots) answers you without a code from the server, and you can use the
-        admin commands there, such as /model and /approve.
+        {t("pairing.about")}
       </p>
       {error && (
         <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-ruby)" }}>
@@ -1683,10 +1715,10 @@ function ChannelPairing({ agentId }: { agentId: string }) {
         </p>
       )}
       <button type="button" className="btn-ghost" disabled={busy} onClick={() => void connect()}>
-        {codes ? "make new codes" : "connect"}
+        {codes ? t("pairing.makeNewCodes") : t("actions.connect")}
       </button>
       {codes && (
-        <ul className="mt-3 grid gap-2 text-sm" aria-label="pairing codes">
+        <ul className="mt-3 grid gap-2 text-sm" aria-label={t("pairing.codes")}>
           {codes.map((c) => (
             <li key={`${c.channel}/${c.account_id}`} className="rounded border px-3 py-2" style={{ borderColor: "var(--color-hairline)" }}>
               <p className="font-mono text-xs" style={muted}>
@@ -1694,25 +1726,30 @@ function ChannelPairing({ agentId }: { agentId: string }) {
               </p>
               {c.link ? (
                 <p>
-                  Open{" "}
-                  <a href={c.link} target="_blank" rel="noreferrer" className="underline">
-                    {c.link}
-                  </a>{" "}
-                  and press Start, or send the bot <span className="font-mono">/start</span> and this
-                  code:
+                  {t.rich("pairing.openLink", {
+                    url: c.link,
+                    link: (chunks) => (
+                      <a href={c.link} target="_blank" rel="noreferrer" className="underline">
+                        {chunks}
+                      </a>
+                    ),
+                    code: (chunks) => <span className="font-mono">{chunks}</span>,
+                  })}
                 </p>
               ) : (
                 <p>
-                  Send the bot <span className="font-mono">/start</span> and this code:
+                  {t.rich("pairing.sendStart", {
+                    code: (chunks) => <span className="font-mono">{chunks}</span>,
+                  })}
                 </p>
               )}
-              <p className="font-mono text-base tracking-wider" aria-label="pairing code">
+              <p className="font-mono text-base tracking-wider" aria-label={t("pairing.code")}>
                 {c.code}
               </p>
               <p className="text-xs" style={muted}>
                 {Date.parse(c.expires_at) > now
-                  ? `Works once, until ${new Date(c.expires_at).toLocaleTimeString()}.`
-                  : "Expired: make new codes."}
+                  ? t("pairing.worksUntil", { time: format.dateTime(new Date(c.expires_at), { timeStyle: "short" }) })
+                  : t("pairing.expired")}
               </p>
             </li>
           ))}
@@ -1721,15 +1758,15 @@ function ChannelPairing({ agentId }: { agentId: string }) {
       {links && links.length > 0 && (
         <div className="mt-4">
           <p className="mb-1 text-sm" style={muted}>
-            Connected to your Havn account (for all your agents):
+            {t("pairing.connectedTo")}
           </p>
-          <ul className="grid gap-1 text-sm" aria-label="connected accounts">
+          <ul className="grid gap-1 text-sm" aria-label={t("pairing.connectedAccounts")}>
             {links.map((l) => (
               <li key={`${l.channel}/${l.sender_id}`} className="flex flex-wrap items-center gap-3">
                 <span className="font-mono">{l.sender_id}</span>
                 <span style={muted}>{l.channel}</span>
                 <button type="button" className="text-xs underline" onClick={() => void remove(l)}>
-                  disconnect
+                  {t("actions.disconnect")}
                 </button>
               </li>
             ))}
@@ -1742,6 +1779,7 @@ function ChannelPairing({ agentId }: { agentId: string }) {
 
 /** Whether the agent's workspace can be browsed from the dashboard. */
 function WorkspaceAccessEditor({ agentId }: { agentId: string }) {
+  const t = useTranslations("agentSettings");
   const [view, setView] = useState<WorkspaceAccess | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -1774,11 +1812,10 @@ function WorkspaceAccessEditor({ agentId }: { agentId: string }) {
   return (
     <section className="mt-10 card px-4 py-4" aria-labelledby="workspace-title">
       <h3 id="workspace-title" className="display-h3 mb-2">
-        workspace browsing
+        {t("workspace.title")}
       </h3>
       <p className="mb-3 text-sm" style={{ color: "var(--color-body)" }}>
-        A read-only page of the files in the agent&apos;s workspace: folders, previews of text
-        and images, downloads. Only you see it.
+        {t("workspace.about")}
       </p>
       {error && (
         <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-ruby)" }}>
@@ -1792,13 +1829,11 @@ function WorkspaceAccessEditor({ agentId }: { agentId: string }) {
           disabled={saving || (!view.gateway && !view.agent)}
           onChange={(e) => void toggle(e.target.checked)}
         />
-        let me browse this agent&apos;s workspace
+        {t("workspace.toggle")}
       </label>
       {!view.gateway && (
         <p className="mt-1 text-xs" style={{ color: "var(--color-body)" }}>
-          Workspace browsing is off for this gateway; it is turned on in the gateway&apos;s
-          settings ([workspace] browse in config.toml). You can still turn it off here, so
-          this agent stays closed when the gateway allows it.
+          {t("workspace.gatewayOff")}
         </p>
       )}
     </section>
@@ -1807,6 +1842,7 @@ function WorkspaceAccessEditor({ agentId }: { agentId: string }) {
 
 /** Whether a model titles the agent's new chats. */
 function TitlesEditor({ agentId }: { agentId: string }) {
+  const t = useTranslations("agentSettings");
   const [view, setView] = useState<TitlesView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -1839,14 +1875,15 @@ function TitlesEditor({ agentId }: { agentId: string }) {
   return (
     <section className="mt-10 card px-4 py-4" aria-labelledby="titles-title">
       <h3 id="titles-title" className="display-h3 mb-2">
-        chat titles
+        {t("titles.title")}
       </h3>
       <p className="mb-3 text-sm" style={{ color: "var(--color-body)" }}>
-        A model names each new chat from its first message, while the agent answers it.
-        Off, a chat is named after the start of its first message. Written by{" "}
-        {view.model ? <span className="font-mono">{view.model}</span> : "the agent's own model"}
-        ; the gateway&apos;s title model is set on the models page. Applies on the
-        agent&apos;s next start.
+        {view.model
+          ? t.rich("titles.aboutModel", {
+              model: view.model,
+              code: (chunks) => <span className="font-mono">{chunks}</span>,
+            })
+          : t("titles.aboutOwn")}
       </p>
       {error && (
         <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-ruby)" }}>
@@ -1860,25 +1897,16 @@ function TitlesEditor({ agentId }: { agentId: string }) {
           disabled={saving || (view.locked && !view.enabled)}
           onChange={(e) => void toggle(e.target.checked)}
         />
-        let a model title new chats
+        {t("titles.toggle")}
       </label>
       {view.locked && (
         <p className="mt-1 text-xs" style={{ color: "var(--color-body)" }}>
-          Your role has chat titles off; a team admin can turn them on.
+          {t("titles.locked")}
         </p>
       )}
     </section>
   );
 }
-
-/** What each change of a dreaming pass reads as. */
-const DREAMING_ACTION: Record<DreamingChange["what"], string> = {
-  corrected: "corrected",
-  marked_inferred: "marked as only inferred",
-  merged_into: "merged into",
-  merged_away: "merged away",
-  added: "added from your chats",
-};
 
 /**
  * Dreaming (issue #336): how often the agent checks what it saved about you
@@ -1887,6 +1915,8 @@ const DREAMING_ACTION: Record<DreamingChange["what"], string> = {
  * Start one now, and read the last report.
  */
 function DreamingEditor({ agentId }: { agentId: string }) {
+  const t = useTranslations("agentSettings");
+  const format = useFormatter();
   // null: the gateway's.
   const [every, setEvery] = useState<number | null>(null);
   const [savedEvery, setSavedEvery] = useState<number | null>(null);
@@ -1913,13 +1943,13 @@ function DreamingEditor({ agentId }: { agentId: string }) {
         (e: unknown): [DreamingStatus | null, string | null] => [
           null,
           e instanceof ApiError && e.status === 409
-            ? "Start the agent to run a pass or read the last report."
+            ? t("dreaming.notRunning")
             : e instanceof Error
               ? e.message
               : String(e),
         ],
       ),
-    [agentId],
+    [agentId, t],
   );
 
   useEffect(() => {
@@ -1978,7 +2008,7 @@ function DreamingEditor({ agentId }: { agentId: string }) {
     if (idle.trim()) {
       const minutes = Number(idle);
       if (!Number.isInteger(minutes) || minutes < 0) {
-        setError("The wait is a whole number of minutes, or empty for the gateway's.");
+        setError(t("dreaming.idleInvalid"));
         return;
       }
       setting.idle_minutes = minutes;
@@ -2007,7 +2037,7 @@ function DreamingEditor({ agentId }: { agentId: string }) {
     } catch (e) {
       setError(
         e instanceof ApiError && e.status === 409 && !/not running/.test(e.message)
-          ? `Already undone, or ${c.key} changed since: undo its newer change above first, or edit it on the memory page.`
+          ? t("dreaming.alreadyUndone", { key: c.key })
           : e instanceof Error
             ? e.message
             : String(e),
@@ -2038,7 +2068,7 @@ function DreamingEditor({ agentId }: { agentId: string }) {
     try {
       const s = await api.memory.dream(agentId);
       setStatus(s);
-      if (!s.started) setError("A pass is already running.");
+      if (!s.started) setError(t("dreaming.alreadyRunning"));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -2047,25 +2077,16 @@ function DreamingEditor({ agentId }: { agentId: string }) {
   // The listed choices, and the one saved if it is not listed.
   const choices = [...DREAMING_EVERY];
   for (const hours of [every, savedEvery]) {
-    if (hours !== null && !choices.some((c) => c.hours === hours)) {
-      choices.push({ hours, label: dreamingEvery(hours) });
-    }
+    if (hours !== null && !choices.includes(hours)) choices.push(hours);
   }
   const off = (every ?? defaults?.every_hours) === 0;
   return (
     <section className="mt-10 card px-4 py-4" aria-labelledby="dreaming-title">
       <h3 id="dreaming-title" className="display-h3 mb-2">
-        dreaming
+        {t("dreaming.title")}
       </h3>
       <p className="mb-3 text-sm" style={{ color: "var(--color-body)" }}>
-        The agent reads what it knows about you against your own chats with it: it corrects what
-        you have since said differently, marks what you only guessed, merges what it saved twice,
-        adds what you said and it did not save, and keeps its topic pages true. Where you
-        corrected how it works, it proposes an edit of its instructions, made only when you
-        approve it here. What you saved or edited on the memory page is never changed; a
-        contradiction of it is listed in the report for you. It runs on the agent&apos;s model,
-        when you wrote since the last pass and the agent has had no message for a while. Left to
-        the gateway, a setting follows the gateway settings page.
+        {t("dreaming.about")}
       </p>
       {error && (
         <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-ruby)" }}>
@@ -2074,7 +2095,7 @@ function DreamingEditor({ agentId }: { agentId: string }) {
       )}
       <div className="flex flex-wrap items-end gap-4">
         <label className="grid gap-1 text-sm">
-          how often
+          {t("dreaming.howOften")}
           <select
             value={every === null ? "gateway" : String(every)}
             onChange={(e) => setEvery(e.target.value === "gateway" ? null : Number(e.target.value))}
@@ -2083,24 +2104,26 @@ function DreamingEditor({ agentId }: { agentId: string }) {
             disabled={!loaded}
           >
             <option value="gateway">
-              the gateway&apos;s{defaults ? ` (${dreamingEvery(defaults.every_hours)})` : ""}
+              {defaults
+                ? t("dreaming.gatewayNamed", { every: t("dreaming.every", { hours: defaults.every_hours }) })
+                : t("dreaming.gateway")}
             </option>
-            {choices.map((c) => (
-              <option key={c.hours} value={c.hours}>
-                {c.label}
+            {choices.map((hours) => (
+              <option key={hours} value={hours}>
+                {t("dreaming.every", { hours })}
               </option>
             ))}
           </select>
         </label>
         <label className="grid gap-1 text-sm">
-          after no message for (minutes)
+          {t("dreaming.idleLabel")}
           <input
             type="number"
             min={0}
             max={10080}
             value={idle}
             onChange={(e) => setIdle(e.target.value)}
-            placeholder={defaults ? String(defaults.idle_minutes) : "the gateway's"}
+            placeholder={defaults ? String(defaults.idle_minutes) : t("dreaming.gateway")}
             className="input"
             style={{ maxWidth: 160 }}
             disabled={!loaded || off}
@@ -2114,7 +2137,7 @@ function DreamingEditor({ agentId }: { agentId: string }) {
           disabled={busy || !loaded}
           onClick={() => void save()}
         >
-          {busy ? "saving…" : "save"}
+          {busy ? t("actions.saving") : t("actions.save")}
         </button>
         <button
           type="button"
@@ -2122,10 +2145,10 @@ function DreamingEditor({ agentId }: { agentId: string }) {
           disabled={!status || status.running}
           onClick={() => void runNow()}
         >
-          {status?.running ? "running…" : "run now"}
+          {status?.running ? t("dreaming.running") : t("actions.runNow")}
         </button>
         <span className="text-xs" style={{ color: "var(--color-success-text)" }} role="status">
-          {saved ? "saved" : ""}
+          {saved ? t("actions.saved") : ""}
         </span>
       </div>
       {statusError && (
@@ -2137,36 +2160,43 @@ function DreamingEditor({ agentId }: { agentId: string }) {
         <div className="mt-3 text-sm">
           <p style={{ color: "var(--color-body)" }}>
             {status.last_ran_at
-              ? `Last pass: ${new Date(status.last_ran_at).toLocaleString()}`
-              : "No pass has run yet."}
+              ? t("dreaming.lastPass", {
+                  time: format.dateTime(new Date(status.last_ran_at), { dateStyle: "medium", timeStyle: "short" }),
+                })
+              : t("dreaming.noPass")}
           </p>
           {!status.running && status.last_changes && status.last_changes.length > 0 && (
-            <ul className="mt-2 grid gap-2" aria-label="what the last pass changed, newest first">
+            <ul className="mt-2 grid gap-2" aria-label={t("dreaming.changes")}>
               {[...status.last_changes].reverse().map((c) => {
                 // The entry it replaced, or added: one change each in a pass.
                 const id = c.before ?? c.after ?? `${c.what}:${c.key}`;
+                const action = t("dreaming.action", { what: c.what });
+                const detail =
+                  c.what === "marked_inferred" ? c.was : c.what === "added" ? c.now : `${c.was} → ${c.now}`;
                 return (
                   <li key={id} className="break-words text-xs">
                     <span className="font-mono">{c.key}</span>{" "}
                     <span style={{ color: "var(--color-body)" }}>
-                      {DREAMING_ACTION[c.what]}:{" "}
-                      {c.what === "marked_inferred" ? c.was : c.what === "added" ? c.now : `${c.was} → ${c.now}`}
-                      {c.why ? ` (${c.why})` : ""}
+                      {c.why
+                        ? t("dreaming.changeWhy", { action, detail, why: c.why })
+                        : t("dreaming.change", { action, detail })}
                     </span>{" "}
                     {c.before || c.what === "added" ? (
                       <button
                         type="button"
                         className="btn-ghost"
                         disabled={undone.has(id) || undoing !== null}
-                        aria-label={`undo: ${DREAMING_ACTION[c.what]} ${c.key}`}
+                        aria-label={t("dreaming.undoLabel", { action, key: c.key })}
                         onClick={() => void undo(id, c)}
                       >
-                        {undone.has(id) ? "undone" : undoing === id ? "undoing…" : "undo"}
+                        {undone.has(id)
+                          ? t("dreaming.undone")
+                          : undoing === id
+                            ? t("dreaming.undoing")
+                            : t("dreaming.undo")}
                       </button>
                     ) : (
-                      <span style={{ color: "var(--color-body)" }}>
-                        (save it again on the memory page to mark it told)
-                      </span>
+                      <span style={{ color: "var(--color-body)" }}>{t("dreaming.saveAgain")}</span>
                     )}
                   </li>
                 );
@@ -2174,13 +2204,12 @@ function DreamingEditor({ agentId }: { agentId: string }) {
             </ul>
           )}
           {(status.proposals?.length ?? 0) > 0 && (
-            <div className="mt-4 grid gap-3" aria-label="proposals waiting for you">
+            <div className="mt-4 grid gap-3" aria-label={t("dreaming.proposals")}>
               <p className="font-medium" style={{ color: "var(--color-heading)" }}>
-                proposed changes to its instructions
+                {t("dreaming.proposalsHeading")}
               </p>
               <p className="text-xs" style={{ color: "var(--color-body)" }}>
-                Nothing changes until you approve one. An approved change to SOUL.md applies on the
-                agent&apos;s next start; HEARTBEAT.md and skills, at once.
+                {t("dreaming.proposalsAbout")}
               </p>
               {status.proposals?.map((p) => (
                 <div key={p.id} className="card grid gap-2 px-3 py-3 text-xs">
@@ -2191,34 +2220,29 @@ function DreamingEditor({ agentId }: { agentId: string }) {
                     {p.why && <span style={{ color: "var(--color-body)" }}>{p.why}</span>}
                   </div>
                   <p style={{ color: "var(--color-body)" }}>
-                    you said: <q>{p.said}</q>
+                    {t.rich("dreaming.youSaid", { said: p.said, q: (chunks) => <q>{chunks}</q> })}
                   </p>
                   {p.file === "SOUL.md" && (
-                    <p style={{ color: "var(--color-attention-text)" }}>
-                      SOUL.md is in every chat, other people&apos;s and groups&apos; too: nothing
-                      private belongs in it.
-                    </p>
+                    <p style={{ color: "var(--color-attention-text)" }}>{t("dreaming.soulWarning")}</p>
                   )}
                   {p.file === "HEARTBEAT.md" && !p.old && (
-                    <p style={{ color: "var(--color-attention-text)" }}>
-                      Added to an empty HEARTBEAT.md, this starts the agent&apos;s periodic runs.
-                    </p>
+                    <p style={{ color: "var(--color-attention-text)" }}>{t("dreaming.heartbeatStarts")}</p>
                   )}
                   <div className="grid gap-2 sm:grid-cols-2">
                     <div className="min-w-0">
                       <p className="mb-1" style={{ color: "var(--color-label)" }}>
-                        now
+                        {t("dreaming.now")}
                       </p>
                       <pre
                         className="whitespace-pre-wrap break-words rounded p-2"
                         style={{ background: "rgba(234, 34, 97, 0.05)" }}
                       >
-                        {p.old || "(added at the end)"}
+                        {p.old || t("dreaming.addedAtEnd")}
                       </pre>
                     </div>
                     <div className="min-w-0">
                       <p className="mb-1" style={{ color: "var(--color-label)" }}>
-                        proposed
+                        {t("dreaming.proposed")}
                       </p>
                       <pre
                         className="whitespace-pre-wrap break-words rounded p-2"
@@ -2235,7 +2259,7 @@ function DreamingEditor({ agentId }: { agentId: string }) {
                       disabled={deciding !== null || status.running}
                       onClick={() => void decide(p, true)}
                     >
-                      {deciding === p.id ? "applying…" : "approve"}
+                      {deciding === p.id ? t("dreaming.applying") : t("dreaming.approve")}
                     </button>
                     <button
                       type="button"
@@ -2243,7 +2267,7 @@ function DreamingEditor({ agentId }: { agentId: string }) {
                       disabled={deciding !== null || status.running}
                       onClick={() => void decide(p, false)}
                     >
-                      decline
+                      {t("dreaming.decline")}
                     </button>
                   </div>
                 </div>
@@ -2252,7 +2276,7 @@ function DreamingEditor({ agentId }: { agentId: string }) {
           )}
           {status.last_report && (
             <details className="mt-2">
-              <summary className="cursor-pointer">last report</summary>
+              <summary className="cursor-pointer">{t("dreaming.lastReport")}</summary>
               <pre
                 className="mt-2 overflow-x-auto whitespace-pre-wrap text-xs leading-relaxed"
                 style={{
@@ -2287,6 +2311,7 @@ const READING_TOOLS = ["memory_search", "page_read", "file_read", "file_find", "
  * tool's results, or one exact call, each with its rule for what not to say.
  */
 function AccessEditor({ agentId }: { agentId: string }) {
+  const t = useTranslations("agentSettings");
   const [allowed, setAllowed] = useState<Access[] | null>(null);
   const [rules, setRules] = useState<Record<string, string>>({});
   const [everyTool, setEveryTool] = useState(READING_TOOLS[0]);
@@ -2332,26 +2357,24 @@ function AccessEditor({ agentId }: { agentId: string }) {
   return (
     <section className="mt-10 card px-4 py-4" aria-labelledby="access-title">
       <h3 id="access-title" className="display-h3 mb-2">
-        tools in other people&apos;s conversations
+        {t("access.title")}
       </h3>
       <p className="mb-3 text-sm" style={muted}>
-        When someone other than you is talking to the agent, you decide before it runs or changes
-        anything, and before it uses what it read (memory, files). These are always allowed, with your
-        rule for what not to say there. Revoke one to be asked again.
+        {t("access.about")}
       </p>
       <div className="mb-4 text-sm">
-        <div className="mb-1">Allow a reading tool in every conversation with this agent:</div>
+        <div className="mb-1">{t("access.allowEvery")}</div>
         <div className="flex flex-wrap items-start gap-2">
           <select
             className="input"
             style={{ maxWidth: 200 }}
             value={everyTool}
             onChange={(e) => setEveryTool(e.target.value)}
-            aria-label="tool to allow everywhere"
+            aria-label={t("access.toolLabel")}
           >
-            {READING_TOOLS.map((t) => (
-              <option key={t} value={t}>
-                {t}
+            {READING_TOOLS.map((tool) => (
+              <option key={tool} value={tool}>
+                {tool}
               </option>
             ))}
           </select>
@@ -2359,7 +2382,7 @@ function AccessEditor({ agentId }: { agentId: string }) {
             className="input"
             style={{ flex: "1 1 220px" }}
             maxLength={1000}
-            placeholder="what not to say (optional)"
+            placeholder={t("access.rulePlaceholder")}
             value={everyRule}
             onChange={(e) => setEveryRule(e.target.value)}
           />
@@ -2373,12 +2396,12 @@ function AccessEditor({ agentId }: { agentId: string }) {
               })
             }
           >
-            allow everywhere
+            {t("access.allowEverywhere")}
           </button>
         </div>
         {allowedEverywhere && (
           <div className="mt-1 text-xs" style={muted}>
-            Already allowed everywhere: change its rule below.
+            {t("access.alreadyEverywhere")}
           </div>
         )}
       </div>
@@ -2389,7 +2412,7 @@ function AccessEditor({ agentId }: { agentId: string }) {
       )}
       {allowed === null ? null : allowed.length === 0 ? (
         <p className="text-sm" style={muted}>
-          None yet.
+          {t("actions.noneYet")}
         </p>
       ) : (
         <ul className="flex flex-col gap-3">
@@ -2399,27 +2422,28 @@ function AccessEditor({ agentId }: { agentId: string }) {
               <li key={key} className="text-sm">
                 <div className="font-mono wrap-anywhere">
                   {a.scope === EVERY_CONVERSATION
-                    ? "every conversation"
+                    ? t("access.everyConversation")
                     : a.channel
                       ? `${a.channel} · ${a.account} · ${a.sender}`
                       : a.scope}
                 </div>
                 <div className="text-xs wrap-anywhere" style={muted}>
-                  <span className="font-mono">{a.tool}</span>
-                  {a.input ? (
-                    <>
-                      {" "}
-                      only with <span className="font-mono">{a.input}</span>
-                    </>
-                  ) : (
-                    " results"
-                  )}
+                  {a.input
+                    ? t.rich("access.onlyWith", {
+                        tool: a.tool,
+                        input: a.input,
+                        code: (chunks) => <span className="font-mono">{chunks}</span>,
+                      })
+                    : t.rich("access.results", {
+                        tool: a.tool,
+                        code: (chunks) => <span className="font-mono">{chunks}</span>,
+                      })}
                 </div>
                 <textarea
                   className="input mt-1 w-full"
                   rows={2}
                   maxLength={1000}
-                  placeholder="what not to say here (optional)"
+                  placeholder={t("access.ruleHerePlaceholder")}
                   value={rules[key] ?? ""}
                   onChange={(e) => setRules({ ...rules, [key]: e.target.value })}
                 />
@@ -2430,10 +2454,10 @@ function AccessEditor({ agentId }: { agentId: string }) {
                     disabled={saving || (rules[key] ?? "") === a.rule}
                     onClick={() => void save(a, rules[key] ?? "")}
                   >
-                    save rule
+                    {t("access.saveRule")}
                   </button>
                   <button type="button" className="btn-ghost" disabled={saving} onClick={() => void save(a, null)}>
-                    revoke
+                    {t("actions.revoke")}
                   </button>
                 </div>
               </li>
@@ -2447,6 +2471,7 @@ function AccessEditor({ agentId }: { agentId: string }) {
 
 /** What the agent may do beyond its own turn: subagents, and asking other agents. */
 function CapabilitiesEditor({ agentId }: { agentId: string }) {
+  const t = useTranslations("agentSettings");
   const [view, setView] = useState<CapabilitiesView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -2479,26 +2504,24 @@ function CapabilitiesEditor({ agentId }: { agentId: string }) {
   const rows: { key: keyof CapabilitiesView; label: string; about: string; locked: string }[] = [
     {
       key: "subagents",
-      label: "hand tasks to subagents",
-      about:
-        "The agent can split work into tasks that run at once, each on a model and thinking it picks, with or without the chat so far. They show in the chat's steps, not as chats of their own. Each costs model calls.",
-      locked: "Your role has subagents off; a team admin can turn them on.",
+      label: t("capabilities.subagentsLabel"),
+      about: t("capabilities.subagentsAbout"),
+      locked: t("capabilities.subagentsLocked"),
     },
     {
       key: "agent_queries",
-      label: "ask your other agents",
-      about:
-        "The agent can put a question to another agent of yours and use its answer. The other agent answers from its own memory and tools, on its own model.",
-      locked: "Your role does not let agents ask each other; a team admin can allow it.",
+      label: t("capabilities.queriesLabel"),
+      about: t("capabilities.queriesAbout"),
+      locked: t("capabilities.queriesLocked"),
     },
   ];
   return (
     <section className="mt-10 card px-4 py-4" aria-labelledby="capabilities-title">
       <h3 id="capabilities-title" className="display-h3 mb-2">
-        working with other agents
+        {t("capabilities.title")}
       </h3>
       <p className="mb-3 text-sm" style={{ color: "var(--color-body)" }}>
-        Applies on the agent&apos;s next start.
+        {t("capabilities.nextStart")}
       </p>
       {error && (
         <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-ruby)" }}>
@@ -2538,6 +2561,7 @@ function CapabilitiesEditor({ agentId }: { agentId: string }) {
  * one MCP server. Applies on the agent's next start.
  */
 function ApprovalsEditor({ agentId }: { agentId: string }) {
+  const t = useTranslations("agentSettings");
   const [view, setView] = useState<ApprovalsView | null>(null);
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -2564,8 +2588,8 @@ function ApprovalsEditor({ agentId }: { agentId: string }) {
     try {
       const tools = text
         .split(/[\s,]+/)
-        .map((t) => t.trim())
-        .filter((t) => t.length > 0);
+        .map((name) => name.trim())
+        .filter((name) => name.length > 0);
       const v = await api.approvals.put(agentId, tools);
       setView(v);
       setText(v.tools.join("\n"));
@@ -2579,15 +2603,12 @@ function ApprovalsEditor({ agentId }: { agentId: string }) {
   return (
     <section className="mt-10 card px-4 py-4" aria-labelledby="approvals-title">
       <h3 id="approvals-title" className="display-h3 mb-2">
-        tools that need your approval
+        {t("approvals.title")}
       </h3>
       <p className="mb-3 text-sm" style={{ color: "var(--color-body)" }}>
-        Every call of these tools waits until you approve it in the chat, or with
-        /approve in a channel; unanswered calls are refused after 10 minutes, and
-        scheduled runs cannot use them. One name per line, such as{" "}
-        <code className="font-mono">shell</code> or{" "}
-        <code className="font-mono">mcp__github__*</code>. Applies on the agent&apos;s next
-        start.
+        {t.rich("approvals.about", {
+          code: (chunks) => <code className="font-mono">{chunks}</code>,
+        })}
       </p>
       {error && (
         <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-ruby)" }}>
@@ -2600,11 +2621,14 @@ function ApprovalsEditor({ agentId }: { agentId: string }) {
         value={text}
         disabled={saving}
         onChange={(e) => setText(e.target.value)}
-        aria-label="tools that need approval"
+        aria-label={t("approvals.label")}
       />
       {view.inherited.length > 0 && (
         <p className="mt-1 text-xs" style={{ color: "var(--color-body)" }}>
-          Also, from your role: <span className="font-mono">{view.inherited.join(", ")}</span>
+          {t.rich("approvals.fromRole", {
+            tools: view.inherited.join(", "),
+            code: (chunks) => <span className="font-mono">{chunks}</span>,
+          })}
         </p>
       )}
       <div className="mt-2">
@@ -2614,7 +2638,7 @@ function ApprovalsEditor({ agentId }: { agentId: string }) {
           disabled={saving || text === view.tools.join("\n")}
           onClick={save}
         >
-          save
+          {t("actions.save")}
         </button>
       </div>
     </section>
@@ -2627,6 +2651,8 @@ function ApprovalsEditor({ agentId }: { agentId: string }) {
  * delete them here.
  */
 function ScheduledTasks({ agentId }: { agentId: string }) {
+  const t = useTranslations("agentSettings");
+  const format = useFormatter();
   const [jobs, setJobs] = useState<CronJobView[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -2652,12 +2678,10 @@ function ScheduledTasks({ agentId }: { agentId: string }) {
   return (
     <section className="mt-10 card px-4 py-4" aria-labelledby="tasks-title">
       <h3 id="tasks-title" className="display-h3 mb-2">
-        scheduled tasks
+        {t("schedule.title")}
       </h3>
       <p className="mb-3 text-sm" style={{ color: "var(--color-body)" }}>
-        Reminders and recurring jobs. Ask the agent in chat to create one, such as
-        &quot;remind me at 17:00 to call Anna&quot; or &quot;every weekday at 9, summarise
-        the news&quot;.
+        {t("schedule.about")}
       </p>
       {error && (
         <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-ruby)" }}>
@@ -2666,7 +2690,7 @@ function ScheduledTasks({ agentId }: { agentId: string }) {
       )}
       {jobs.length === 0 ? (
         <p className="text-sm" style={{ color: "var(--color-body)" }}>
-          No scheduled tasks.
+          {t("schedule.none")}
         </p>
       ) : (
         <ul className="grid gap-3 text-sm">
@@ -2676,15 +2700,19 @@ function ScheduledTasks({ agentId }: { agentId: string }) {
                 <strong>{job.name}</strong>{" "}
                 <span style={{ color: "var(--color-body)" }}>{job.summary}</span>
                 <div className="text-xs" style={{ color: "var(--color-body)" }}>
-                  {job.enabled
-                    ? `next ${new Date(job.next_run_at).toLocaleString()}`
-                    : job.summary.startsWith("once") && new Date(job.next_run_at) <= new Date()
-                      ? "done"
-                      : "paused"}
-                  {job.last_run &&
-                    (job.last_run.error
-                      ? `; last run failed: ${job.last_run.error}`
-                      : `; last run ${new Date(job.last_run.started_at).toLocaleString()}`)}
+                  {t("schedule.status", {
+                    state: job.enabled
+                      ? "next"
+                      : job.summary.startsWith("once") && new Date(job.next_run_at) <= new Date()
+                        ? "done"
+                        : "paused",
+                    time: format.dateTime(new Date(job.next_run_at), { dateStyle: "medium", timeStyle: "short" }),
+                    last: job.last_run ? (job.last_run.error ? "failed" : "ran") : "none",
+                    error: job.last_run?.error ?? "",
+                    lastTime: job.last_run
+                      ? format.dateTime(new Date(job.last_run.started_at), { dateStyle: "medium", timeStyle: "short" })
+                      : "",
+                  })}
                 </div>
                 <div className="truncate text-xs" title={job.prompt}>
                   {job.prompt}
@@ -2695,10 +2723,10 @@ function ScheduledTasks({ agentId }: { agentId: string }) {
                   type="button"
                   className="btn-ghost"
                   disabled={busy}
-                  title="run it now; a recurring task keeps its schedule, a one-shot is done"
+                  title={t("schedule.runNowTitle")}
                   onClick={() => act(() => api.cron.runNow(agentId, job.id))}
                 >
-                  run now
+                  {t("actions.runNow")}
                 </button>
                 <button
                   type="button"
@@ -2706,7 +2734,7 @@ function ScheduledTasks({ agentId }: { agentId: string }) {
                   disabled={busy}
                   onClick={() => act(() => api.cron.setEnabled(agentId, job.id, !job.enabled))}
                 >
-                  {job.enabled ? "pause" : "resume"}
+                  {job.enabled ? t("schedule.pause") : t("schedule.resume")}
                 </button>
                 <button
                   type="button"
@@ -2714,7 +2742,7 @@ function ScheduledTasks({ agentId }: { agentId: string }) {
                   disabled={busy}
                   onClick={() => act(() => api.cron.remove(agentId, job.id))}
                 >
-                  delete
+                  {t("actions.delete")}
                 </button>
               </div>
             </li>
@@ -2725,14 +2753,10 @@ function ScheduledTasks({ agentId }: { agentId: string }) {
   );
 }
 
-/** Where a webhook's results go, as its select names them. */
-const WEBHOOK_DELIVER: [string, string][] = [
-  ["web", "its chat in the web chat"],
-  ["last", "also where you wrote last"],
-];
-
 /** An agent's webhooks (issue #236): addresses outside systems call. */
 function Webhooks({ agentId }: { agentId: string }) {
+  const t = useTranslations("agentSettings");
+  const format = useFormatter();
   const [hooks, setHooks] = useState<WebhookView[] | null>(null);
   const [channels, setChannels] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -2766,23 +2790,23 @@ function Webhooks({ agentId }: { agentId: string }) {
     }
   }
   const muted = { color: "var(--color-body)" };
-  const options = [...WEBHOOK_DELIVER, ...channels.map((c): [string, string] => [c, `also to you on ${c}`])];
+  // Where a webhook's results go, as its select names them.
+  const options: [string, string][] = [
+    ["web", t("webhooks.deliverWeb")],
+    ["last", t("webhooks.deliverLast")],
+    ...channels.map((c): [string, string] => [c, t("webhooks.deliverChannel", { channel: c })]),
+  ];
   const origin = typeof window === "undefined" ? "" : window.location.origin;
   if (!hooks) return error ? <p className="mt-10 text-sm" role="alert">{error}</p> : null;
   return (
     <section className="mt-10 card px-4 py-4" aria-labelledby="webhooks-title">
       <h3 id="webhooks-title" className="display-h3 mb-2">
-        webhooks
+        {t("webhooks.title")}
       </h3>
       <p className="mb-3 text-sm" style={muted}>
-        An address that other systems (an alert, a CI build, a form) call to have the agent act on what they send.
-        What a call brings is treated as from someone other than you: reading tools and calls that run things wait
-        for your approval, nothing is saved to your memory, and it cannot make tasks or ask other agents. Each
-        webhook has its own chat in the web chat. It is served under the gateway&apos;s{" "}
-        <span className="font-mono">listen</span> address (put it behind your proxy for outside callers); a caller
-        sends the secret as <span className="font-mono">Authorization: Bearer</span> or{" "}
-        <span className="font-mono">X-Havn-Token</span>, or signs the body with it (
-        <span className="font-mono">X-Hub-Signature-256</span>, as GitHub does).
+        {t.rich("webhooks.about", {
+          code: (chunks) => <span className="font-mono">{chunks}</span>,
+        })}
       </p>
       {error && (
         <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-ruby)" }}>
@@ -2792,14 +2816,21 @@ function Webhooks({ agentId }: { agentId: string }) {
       {made && (
         <div className="mb-4 rounded border px-3 py-2 text-sm" role="status">
           <div>
-            Webhook <span className="font-mono">{made.name}</span>: call{" "}
-            <span className="font-mono wrap-anywhere">POST {made.path}</span>
+            {t.rich("webhooks.made", {
+              name: made.name,
+              path: made.path,
+              code: (chunks) => <span className="font-mono">{chunks}</span>,
+              call: (chunks) => <span className="font-mono wrap-anywhere">{chunks}</span>,
+            })}
           </div>
           <div>
-            Secret, shown once: <span className="font-mono wrap-anywhere">{made.secret}</span>
+            {t.rich("webhooks.secret", {
+              secret: made.secret ?? "",
+              code: (chunks) => <span className="font-mono wrap-anywhere">{chunks}</span>,
+            })}
           </div>
           <div className="text-xs" style={muted}>
-            For example:{" "}
+            {t("webhooks.example")}{" "}
             <span className="font-mono wrap-anywhere">
               curl -X POST -H &quot;Authorization: Bearer {made.secret}&quot; --data &quot;hello&quot; http://
               {"<listen>"}
@@ -2813,7 +2844,7 @@ function Webhooks({ agentId }: { agentId: string }) {
           <input
             className="input"
             style={{ maxWidth: 200 }}
-            placeholder="name, such as alerts"
+            placeholder={t("webhooks.namePlaceholder")}
             value={name}
             onChange={(e) => setName(e.target.value)}
           />
@@ -2828,7 +2859,7 @@ function Webhooks({ agentId }: { agentId: string }) {
         <textarea
           className="input"
           rows={2}
-          placeholder="what to do with a call, such as: tell me which service is down and why"
+          placeholder={t("webhooks.instructionsPlaceholder")}
           value={instructions}
           onChange={(e) => setInstructions(e.target.value)}
         />
@@ -2848,13 +2879,13 @@ function Webhooks({ agentId }: { agentId: string }) {
               })
             }
           >
-            make a webhook
+            {t("webhooks.make")}
           </button>
         </div>
       </div>
       {hooks.length === 0 ? (
         <p className="text-sm" style={muted}>
-          None yet.
+          {t("actions.noneYet")}
         </p>
       ) : (
         <ul className="flex flex-col gap-3 text-sm">
@@ -2865,8 +2896,14 @@ function Webhooks({ agentId }: { agentId: string }) {
                 <span className="text-xs" style={muted}>
                   POST {hook.path} ·{" "}
                   {hook.last_called_at
-                    ? `called ${hook.calls} ${hook.calls === 1 ? "time" : "times"}, last ${new Date(hook.last_called_at).toLocaleString()}`
-                    : "not called yet"}
+                    ? t("webhooks.called", {
+                        count: hook.calls,
+                        last: format.dateTime(new Date(hook.last_called_at), {
+                          dateStyle: "medium",
+                          timeStyle: "short",
+                        }),
+                      })
+                    : t("webhooks.notCalled")}
                 </span>
               </div>
               {hook.instructions && <div className="text-xs wrap-anywhere">{hook.instructions}</div>}
@@ -2881,7 +2918,7 @@ function Webhooks({ agentId }: { agentId: string }) {
                       api.webhooks.update(agentId, hook.id, { instructions: hook.instructions, deliver: e.target.value }),
                     )
                   }
-                  aria-label="where its results go"
+                  aria-label={t("webhooks.deliverLabel")}
                 >
                   {(options.some(([v]) => v === hook.deliver)
                     ? options
@@ -2899,9 +2936,9 @@ function Webhooks({ agentId }: { agentId: string }) {
                   onClick={async () => {
                     if (
                       await confirmed({
-                        title: "Delete this webhook?",
-                        body: `Calls to ${hook.name} are refused from now on.`,
-                        action: "delete",
+                        title: t("webhooks.deleteTitle"),
+                        body: t("webhooks.deleteBody", { name: hook.name }),
+                        action: t("actions.delete"),
                         danger: true,
                       })
                     ) {
@@ -2911,7 +2948,7 @@ function Webhooks({ agentId }: { agentId: string }) {
                     }
                   }}
                 >
-                  delete
+                  {t("actions.delete")}
                 </button>
               </div>
             </li>
@@ -2920,7 +2957,7 @@ function Webhooks({ agentId }: { agentId: string }) {
       )}
       {origin && (
         <p className="mt-3 text-xs" style={muted}>
-          The path is on the gateway&apos;s API address, not this page&apos;s ({origin}).
+          {t("webhooks.pathNote", { origin })}
         </p>
       )}
     </section>
@@ -2929,6 +2966,7 @@ function Webhooks({ agentId }: { agentId: string }) {
 
 /** The caller's time zone, which all their agents tell the time in. */
 function TimezoneEditor() {
+  const t = useTranslations("agentSettings");
   const [view, setView] = useState<TimezoneView | null>(null);
   const [draft, setDraft] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -2974,12 +3012,10 @@ function TimezoneEditor() {
   return (
     <section className="mt-10 card px-4 py-4" aria-labelledby="timezone-title">
       <h3 id="timezone-title" className="display-h3 mb-2">
-        your time zone
+        {t("timezone.title")}
       </h3>
       <p className="mb-3 text-sm" style={{ color: "var(--color-body)" }}>
-        All your agents tell the time in it, and read &quot;tomorrow at 9&quot; in it. It
-        applies at once.{" "}
-        {view.chosen ? "" : `Not set: the gateway's zone, ${view.host}, is used.`}
+        {view.chosen ? t("timezone.about") : t("timezone.aboutNotSet", { zone: view.host })}
       </p>
       {error && (
         <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-ruby)" }}>
@@ -2993,7 +3029,7 @@ function TimezoneEditor() {
           value={draft}
           disabled={saving}
           onChange={(e) => setDraft(e.target.value)}
-          aria-label="time zone"
+          aria-label={t("timezone.label")}
           style={{ minWidth: 240 }}
         />
         <datalist id="timezone-names">
@@ -3007,7 +3043,7 @@ function TimezoneEditor() {
           disabled={saving || !draft.trim() || draft === view.timezone}
           onClick={() => save(draft.trim())}
         >
-          save
+          {t("actions.save")}
         </button>
         {browser && browser !== view.timezone && (
           <button
@@ -3016,7 +3052,7 @@ function TimezoneEditor() {
             disabled={saving}
             onClick={() => save(browser)}
           >
-            use this browser&apos;s ({browser})
+            {t("timezone.useBrowser", { zone: browser })}
           </button>
         )}
         {view.chosen && (
@@ -3026,7 +3062,7 @@ function TimezoneEditor() {
             disabled={saving}
             onClick={() => save(null)}
           >
-            use the gateway&apos;s
+            {t("timezone.useGateway")}
           </button>
         )}
       </div>
@@ -3036,6 +3072,7 @@ function TimezoneEditor() {
 
 // Web search and network egress, two switches in the agent's policy.
 function WebAccessEditor({ agentId }: { agentId: string }) {
+  const t = useTranslations("agentSettings");
   const [view, setView] = useState<AgentWebView | null>(null);
   const [error, setError] = useState<string | null>(null);
   // A gateway older than these settings has no /agents/{id}/web.
@@ -3085,12 +3122,12 @@ function WebAccessEditor({ agentId }: { agentId: string }) {
   return (
     <section className="mt-10 card px-4 py-4" aria-labelledby="web-access-title">
       <h3 id="web-access-title" className="display-h3 mb-2">
-        web access
+        {t("web.title")}
       </h3>
       <p className="mb-3 text-sm" style={{ color: "var(--color-body)" }}>
-        Changes apply on the agent&apos;s next start.
+        {t("web.nextStart")}
         <span className="ml-2" style={{ color: "var(--color-success-text)" }} role="status">
-          {justSaved ? "saved" : ""}
+          {justSaved ? t("actions.saved") : ""}
         </span>
       </p>
       {error && (
@@ -3108,7 +3145,7 @@ function WebAccessEditor({ agentId }: { agentId: string }) {
         </div>
       )}
       {!view ? (
-        !error && <p style={{ color: "var(--color-body)" }}>loading…</p>
+        !error && <p style={{ color: "var(--color-body)" }}>{t("loading")}</p>
       ) : (
         <div className="grid gap-4">
           <label className="flex items-start gap-3 text-sm">
@@ -3120,21 +3157,17 @@ function WebAccessEditor({ agentId }: { agentId: string }) {
               onChange={(e) => save({ can_search_web: e.target.checked })}
             />
             <span>
-              <strong>web search</strong>: the gateway searches for the agent, so it
-              works without network access and the search key stays out of the
-              sandbox. Queries go to the search provider.{" "}
-              {view.search_backend ? (
-                <>Searches use {view.search_backend}.</>
-              ) : (
-                <>
-                  No search backend is set up yet: add a key on the{" "}
-                  <Link href="/credentials" className="underline" style={{ color: "var(--color-stripe-purple)" }}>
-                    credentials
-                  </Link>{" "}
-                  page.
-                </>
-              )}
-              {!view.search_permitted && " Your role does not allow it."}
+              {t.rich("web.search", { b: (chunks) => <strong>{chunks}</strong> })}
+              {view.search_backend
+                ? t("web.searchBackend", { backend: view.search_backend })
+                : t.rich("web.noBackend", {
+                    link: (chunks) => (
+                      <Link href="/credentials" className="underline" style={{ color: "var(--color-stripe-purple)" }}>
+                        {chunks}
+                      </Link>
+                    ),
+                  })}
+              {!view.search_permitted && t("web.roleDenies")}
             </span>
           </label>
           <label className="flex items-start gap-3 text-sm">
@@ -3146,11 +3179,8 @@ function WebAccessEditor({ agentId }: { agentId: string }) {
               onChange={(e) => save({ can_fetch_web: e.target.checked })}
             />
             <span>
-              <strong>read web pages</strong>: the gateway reads a page or PDF for the
-              agent and answers its question about it with a model call, so it works
-              without network access. The agent can read only links you sent it, search
-              results and links on pages it read.
-              {!view.fetch_permitted && " Your role does not allow it."}
+              {t.rich("web.fetch", { b: (chunks) => <strong>{chunks}</strong> })}
+              {!view.fetch_permitted && t("web.roleDenies")}
             </span>
           </label>
           <label className="flex items-start gap-3 text-sm">
@@ -3162,11 +3192,9 @@ function WebAccessEditor({ agentId }: { agentId: string }) {
               onChange={(e) => save({ can_transcribe: e.target.checked })}
             />
             <span>
-              <strong>transcribe audio</strong>: the gateway sends an audio file of the
-              agent&apos;s workspace to the transcription service and gives the agent its
-              transcript, counted against the agent&apos;s budget.
-              {!view.transcription && " The gateway has no [transcription] set up, so it is not offered."}
-              {!view.transcribe_permitted && " Your role does not allow it."}
+              {t.rich("web.transcribe", { b: (chunks) => <strong>{chunks}</strong> })}
+              {!view.transcription && t("web.noTranscription")}
+              {!view.transcribe_permitted && t("web.roleDenies")}
             </span>
           </label>
           <label className="flex items-start gap-3 text-sm">
@@ -3178,18 +3206,15 @@ function WebAccessEditor({ agentId }: { agentId: string }) {
               onChange={(e) => save({ can_watch_video: e.target.checked })}
             />
             <span>
-              <strong>watch videos</strong>: the gateway sends a video of the agent&apos;s
-              workspace and the agent&apos;s question to the gateway&apos;s video model and gives
-              the agent its answer, counted against the agent&apos;s budget.
-              {!view.video && " The gateway has no [video] set up, so it is not offered."}
-              {!view.watch_video_permitted && " Your role does not allow it."}
+              {t.rich("web.video", { b: (chunks) => <strong>{chunks}</strong> })}
+              {!view.video && t("web.noVideo")}
+              {!view.watch_video_permitted && t("web.roleDenies")}
             </span>
           </label>
           <label className="grid gap-1 text-sm">
             <span>
-              <strong>network access</strong> of the agent&apos;s shell tools (pip, npm, git,
-              curl). Private, link-local and gateway-host addresses stay blocked.
-              {!view.egress_permitted && " Your role does not allow it."}
+              {t.rich("web.egress", { b: (chunks) => <strong>{chunks}</strong> })}
+              {!view.egress_permitted && t("web.roleDenies")}
             </span>
             <select
               className="input"
@@ -3205,21 +3230,19 @@ function WebAccessEditor({ agentId }: { agentId: string }) {
               }}
               style={{ maxWidth: 420 }}
             >
-              <option value="off">off</option>
-              <option value="allowlist">
-                allowed domains; ask me about each new one
-              </option>
-              <option value="all">every public address</option>
+              <option value="off">{t("actions.off")}</option>
+              <option value="allowlist">{t("web.egressAllowlist")}</option>
+              <option value="all">{t("web.egressAll")}</option>
             </select>
           </label>
           <DomainLists
             key={`${view.allowed_domains.join(",")}|${view.blocked_domains.join(",")}`}
-            title="this agent"
+            title={t("web.thisAgent")}
             allowed={view.allowed_domains}
             blocked={view.blocked_domains}
             inheritedAllowed={view.inherited_allowed_domains}
             inheritedBlocked={view.inherited_blocked_domains}
-            inheritedLabel="from you, your role and the operator"
+            inheritedLabel={t("web.fromAll")}
             saving={saving}
             onSave={(allowed_domains, blocked_domains) =>
               save({ allowed_domains, blocked_domains })
@@ -3270,6 +3293,7 @@ function DomainLists({
   saving: boolean;
   onSave: (allowed: string[], blocked: string[]) => void | Promise<void>;
 }) {
+  const t = useTranslations("agentSettings");
   const [allowedText, setAllowedText] = useState(allowed.join("\n"));
   const [blockedText, setBlockedText] = useState(blocked.join("\n"));
   const changed =
@@ -3278,19 +3302,21 @@ function DomainLists({
   const inherited = (list: string[]) =>
     list.length > 0 && (
       <p className="mt-1 text-xs" style={{ color: "var(--color-body)" }}>
-        Also, {inheritedLabel}: <span className="font-mono">{list.join(", ")}</span>
+        {t.rich("domains.also", {
+          from: inheritedLabel,
+          list: list.join(", "),
+          code: (chunks) => <span className="font-mono">{chunks}</span>,
+        })}
       </p>
     );
   return (
     <fieldset className="grid gap-2 text-sm">
       <legend className="mb-1">
-        <strong>domains for {title}</strong>: one per line; a domain covers its
-        subdomains. Allowed domains can be read without appearing in the
-        conversation first; blocked domains are never read, even when allowed.
+        {t.rich("domains.legend", { title, b: (chunks) => <strong>{chunks}</strong> })}
       </legend>
       <div className="grid gap-3 sm:grid-cols-2">
         <label className="grid gap-1">
-          <span>allowed</span>
+          <span>{t("domains.allowed")}</span>
           <textarea
             className="input font-mono text-xs"
             rows={4}
@@ -3302,7 +3328,7 @@ function DomainLists({
           {inherited(inheritedAllowed)}
         </label>
         <label className="grid gap-1">
-          <span>blocked</span>
+          <span>{t("domains.blocked")}</span>
           <textarea
             className="input font-mono text-xs"
             rows={4}
@@ -3321,7 +3347,7 @@ function DomainLists({
           disabled={saving || !changed}
           onClick={() => onSave(parseDomains(allowedText), parseDomains(blockedText))}
         >
-          save domains
+          {t("domains.save")}
         </button>
       </div>
     </fieldset>
@@ -3330,6 +3356,7 @@ function DomainLists({
 
 /** The caller's own domain lists, added to every agent they own. */
 function MyDomainsEditor({ onSaved }: { onSaved: () => void }) {
+  const t = useTranslations("agentSettings");
   const [view, setView] = useState<MyDomainsView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -3369,12 +3396,12 @@ function MyDomainsEditor({ onSaved }: { onSaved: () => void }) {
       )}
       <DomainLists
         key={`${view.allowed_domains.join(",")}|${view.blocked_domains.join(",")}`}
-        title="all your agents"
+        title={t("web.allAgents")}
         allowed={view.allowed_domains}
         blocked={view.blocked_domains}
         inheritedAllowed={view.admin_allowed_domains}
         inheritedBlocked={view.admin_blocked_domains}
-        inheritedLabel="from your role and the operator"
+        inheritedLabel={t("web.fromRole")}
         saving={saving}
         onSave={save}
       />
@@ -3395,6 +3422,7 @@ function MyDomainsEditor({ onSaved }: { onSaved: () => void }) {
  * holds it for the rest of the session).
  */
 function McpEditor({ agentId }: { agentId: string }) {
+  const t = useTranslations("agentSettings");
   const params = useSearchParams();
   const [view, setView] = useState<McpView | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -3448,10 +3476,10 @@ function McpEditor({ agentId }: { agentId: string }) {
   const backFailed = params.get("mcp_oauth_error");
   const notice =
     backServer && params.get("mcp_oauth") === "connected"
-      ? `"${backServer}" is connected. The agent uses it from its next start: stop and start it to use it now.`
+      ? t("mcp.connected", { server: backServer })
       : null;
   const shownError =
-    error ?? (backServer && backFailed ? `Connecting "${backServer}" failed: ${backFailed}` : null);
+    error ?? (backServer && backFailed ? t("mcp.connectFailed", { server: backServer, error: backFailed }) : null);
 
   async function setEnabled(can_use_mcp: boolean) {
     setSaving(true);
@@ -3556,18 +3584,18 @@ function McpEditor({ agentId }: { agentId: string }) {
     if (!view) return;
     const trimmed = draftName.trim();
     if (!trimmed) {
-      setError("server name is required");
+      setError(t("mcp.nameRequired"));
       return;
     }
     if (trimmed !== editing && view.servers[trimmed]) {
-      setError(`server name "${trimmed}" already exists`);
+      setError(t("mcp.nameExists", { name: trimmed }));
       return;
     }
     const kept = editing ? view.servers[editing] : undefined;
     let cfg: McpServerConfig;
     if (kind === "stdio") {
       if (!draftBinary) {
-        setError("pick a binary (operator must install it under /usr/share/havn/mcp-servers/ first)");
+        setError(t("mcp.pickBinary"));
         return;
       }
       cfg = {
@@ -3583,10 +3611,10 @@ function McpEditor({ agentId }: { agentId: string }) {
     } else {
       const url = draftUrl.trim();
       if (!hostOf(url)) {
-        setError("the URL must be http:// or https:// with a host");
+        setError(t("mcp.badUrl"));
         return;
       }
-      const headers = parseHeaders(draftHeaders);
+      const headers = parseHeaders(draftHeaders, t);
       if (typeof headers === "string") {
         setError(headers);
         return;
@@ -3594,13 +3622,13 @@ function McpEditor({ agentId }: { agentId: string }) {
       let auth: McpAuth = { type: "none" };
       if (draftAuth === "bearer") {
         if (!draftToken.trim()) {
-          setError("a bearer token is required, best as secret:<name>");
+          setError(t("mcp.bearerRequired", { ref: "secret:<name>" }));
           return;
         }
         auth = { type: "bearer", token: draftToken.trim() };
       } else if (draftAuth === "oauth") {
         if (!url.startsWith("https://")) {
-          setError("OAuth needs an https URL");
+          setError(t("mcp.oauthHttps"));
           return;
         }
         auth = { type: "oauth" };
@@ -3636,7 +3664,7 @@ function McpEditor({ agentId }: { agentId: string }) {
       // Only ever to an https page: a URL the server's metadata made up must
       // not run as script here.
       if (!isHttpsUrl(authorization_url)) {
-        setError("the authorization server's address is not an https URL; not following it");
+        setError(t("mcp.authNotHttps"));
         return;
       }
       window.location.assign(authorization_url);
@@ -3648,9 +3676,9 @@ function McpEditor({ agentId }: { agentId: string }) {
   async function disconnect(name: string) {
     if (
       !(await confirmed({
-        title: `Disconnect ${name}?`,
-        body: "Its OAuth tokens are forgotten, and the agent loses the server at its next start. Revoke the grant at the provider too.",
-        action: "disconnect",
+        title: t("mcp.disconnectTitle", { name }),
+        body: t("mcp.disconnectBody"),
+        action: t("actions.disconnect"),
         danger: true,
       }))
     )
@@ -3681,25 +3709,23 @@ function McpEditor({ agentId }: { agentId: string }) {
 
   const serverEntries = view ? Object.entries(view.servers) : [];
   const literal = [
-    ...Object.entries(parseHeadersLoose(draftHeaders))
+    ...Object.entries(parseHeadersLoose(draftHeaders, t))
       .filter(([, v]) => looksLikeSecret(v))
-      .map(([k]) => `header ${k}`),
-    ...(draftAuth === "bearer" && looksLikeSecret(draftToken) ? ["the bearer token"] : []),
-    ...(draftAuth === "oauth" && looksLikeSecret(draftClientSecret) ? ["the client secret"] : []),
+      .map(([k]) => t("mcp.literalHeader", { name: k })),
+    ...(draftAuth === "bearer" && looksLikeSecret(draftToken) ? [t("mcp.literalBearer")] : []),
+    ...(draftAuth === "oauth" && looksLikeSecret(draftClientSecret) ? [t("mcp.literalClientSecret")] : []),
   ];
   const plainHttp =
     draftUrl.trim().startsWith("http://") && (draftAuth !== "none" || draftHeaders.trim() !== "");
 
   return (
     <section className="mt-10 card px-4 py-4">
-      <h3 className="display-h3 mb-2">MCP servers</h3>
+      <h3 className="display-h3 mb-2">{t("mcp.title")}</h3>
       <p className="mb-3 text-sm" style={{ color: "var(--color-body)" }}>
-        Model Context Protocol servers the agent can invoke as
-        <code className="font-mono"> mcp__&lt;server&gt;__&lt;tool&gt;</code>:
-        stdio binaries the operator installed under{" "}
-        <code className="font-mono">/usr/share/havn/mcp-servers/</code>, and
-        remote servers at a URL, which the agent reaches through its network
-        access like any other host. Changes apply on the agent&apos;s next start.
+        {t.rich("mcp.about", {
+          pattern: "mcp__<server>__<tool>",
+          code: (chunks) => <code className="font-mono">{chunks}</code>,
+        })}
       </p>
       {notice && (
         <div
@@ -3727,7 +3753,7 @@ function McpEditor({ agentId }: { agentId: string }) {
         </div>
       )}
       {!view ? (
-        <p style={{ color: "var(--color-body)" }}>loading…</p>
+        <p style={{ color: "var(--color-body)" }}>{t("loading")}</p>
       ) : (
         <>
           <label className="mb-4 flex items-center gap-2 text-sm">
@@ -3737,12 +3763,7 @@ function McpEditor({ agentId }: { agentId: string }) {
               disabled={saving}
               onChange={(e) => setEnabled(e.target.checked)}
             />
-            <span>
-              <strong>can_use_mcp</strong> — master gate. When off, the
-              runtime ignores every server below (defence-in-depth: the
-              policy gate makes the tool registry unaware of MCP, even
-              if servers are configured).
-            </span>
+            <span>{t.rich("mcp.gate", { b: (chunks) => <strong>{chunks}</strong> })}</span>
           </label>
 
           {serverEntries.length === 0 ? (
@@ -3750,10 +3771,9 @@ function McpEditor({ agentId }: { agentId: string }) {
               className="mb-4 text-sm"
               style={{ color: "var(--color-body)" }}
             >
-              No servers configured yet.{" "}
               {view.available_binaries.length === 0
-                ? "No binaries detected at /usr/share/havn/mcp-servers/."
-                : `${view.available_binaries.length} binary/-ies detected on host.`}
+                ? t("mcp.noServers")
+                : t("mcp.noServersBinaries", { count: view.available_binaries.length })}
             </p>
           ) : (
             <ul className="mb-4 grid gap-2 text-sm">
@@ -3780,7 +3800,7 @@ function McpEditor({ agentId }: { agentId: string }) {
               className="cursor-pointer text-sm"
               style={{ color: "var(--color-stripe-purple)" }}
             >
-              {editing ? `edit ${editing}` : "add a server"}
+              {editing ? t("mcp.editing", { name: editing }) : t("mcp.add")}
             </summary>
             <form
               onSubmit={addServer}
@@ -3791,40 +3811,40 @@ function McpEditor({ agentId }: { agentId: string }) {
               }}
             >
               <Field
-                label="name"
-                hint="Your alias. Becomes the prefix in mcp__<name>__<tool>; must be unique within this agent."
+                label={t("mcp.nameLabel")}
+                hint={t("mcp.nameHint", { pattern: "mcp__<name>__<tool>" })}
               >
                 <input
                   type="text"
                   value={draftName}
                   onChange={(e) => setDraftName(e.target.value)}
                   className="input font-mono"
-                  placeholder="e.g. filesystem"
+                  placeholder={t("mcp.namePlaceholder")}
                 />
               </Field>
               <Field
-                label="kind"
-                hint="A binary the operator installed, run in the agent's sandbox, or a server at a URL."
+                label={t("mcp.kindLabel")}
+                hint={t("mcp.kindHint")}
               >
                 <select
                   value={kind}
                   onChange={(e) => setKind(e.target.value as "stdio" | "remote")}
                   className="input"
                 >
-                  <option value="stdio">stdio binary</option>
+                  <option value="stdio">{t("mcp.kindStdio")}</option>
                   <option value="remote" disabled={!view.remote.allowed}>
-                    remote URL{view.remote.allowed ? "" : " (not allowed by the operator)"}
+                    {view.remote.allowed ? t("mcp.kindRemote") : t("mcp.kindRemoteRefused")}
                   </option>
                 </select>
               </Field>
               {kind === "stdio" ? (
                 <>
                   <Field
-                    label="binary"
+                    label={t("mcp.binaryLabel")}
                     hint={
                       view.available_binaries.length === 0
-                        ? "No binaries detected. Install one at /usr/share/havn/mcp-servers/<name> on the host before configuring."
-                        : "File name under /usr/share/havn/mcp-servers/ — never a path."
+                        ? t("mcp.binaryNone", { path: "/usr/share/havn/mcp-servers/<name>" })
+                        : t("mcp.binaryHint")
                     }
                   >
                     <select
@@ -3843,7 +3863,7 @@ function McpEditor({ agentId }: { agentId: string }) {
                   </Field>
                   <Field
                     label="args"
-                    hint="Space-separated. Leave empty for none. Quoting / shell expansion is NOT supported — args go straight to execve."
+                    hint={t("mcp.argsHint")}
                   >
                     <input
                       type="text"
@@ -3855,7 +3875,7 @@ function McpEditor({ agentId }: { agentId: string }) {
                   </Field>
                   <Field
                     label="extra_paths_rw"
-                    hint="Newline-separated host paths the server may read+write. Unioned into the agent's Landlock allowlist. Typical: /workspace/data."
+                    hint={t("mcp.rwHint")}
                   >
                     <textarea
                       value={draftPathsRw}
@@ -3867,7 +3887,7 @@ function McpEditor({ agentId }: { agentId: string }) {
                   </Field>
                   <Field
                     label="extra_paths_ro"
-                    hint="Newline-separated host paths the server may read but not write."
+                    hint={t("mcp.roHint")}
                   >
                     <textarea
                       value={draftPathsRo}
@@ -3884,8 +3904,8 @@ function McpEditor({ agentId }: { agentId: string }) {
                     label="URL"
                     hint={
                       view.remote.hosts.length > 0
-                        ? `The server's MCP endpoint. The operator allows these hosts only: ${view.remote.hosts.join(", ")}.`
-                        : "The server's MCP endpoint, such as https://mcp.example.com/mcp. Through the egress proxy, on port 443 (https) or 80 (http)."
+                        ? t("mcp.urlHintHosts", { hosts: view.remote.hosts.join(", ") })
+                        : t("mcp.urlHint")
                     }
                   >
                     <input
@@ -3897,22 +3917,22 @@ function McpEditor({ agentId }: { agentId: string }) {
                     />
                   </Field>
                   <Field
-                    label="transport"
-                    hint="auto tries Streamable HTTP, then the older HTTP+SSE transport; pick one when the server speaks only that."
+                    label={t("mcp.transportLabel")}
+                    hint={t("mcp.transportHint")}
                   >
                     <select
                       value={draftTransport}
                       onChange={(e) => setDraftTransport(e.target.value as McpTransport)}
                       className="input"
                     >
-                      <option value="auto">auto</option>
+                      <option value="auto">{t("mcp.transportAuto")}</option>
                       <option value="streamable_http">Streamable HTTP</option>
                       <option value="sse">HTTP+SSE</option>
                     </select>
                   </Field>
                   <Field
-                    label="headers"
-                    hint="One Name: value a line, sent with every request. A value secret:<name> is one of this agent's secrets (see Secrets); type keys there, not here."
+                    label={t("mcp.headersLabel")}
+                    hint={t("mcp.headersHint", { ref: "secret:<name>" })}
                   >
                     <textarea
                       value={draftHeaders}
@@ -3924,23 +3944,23 @@ function McpEditor({ agentId }: { agentId: string }) {
                     />
                   </Field>
                   <Field
-                    label="authorization"
-                    hint="A bearer token, or OAuth: you connect the server here once it is saved, and the gateway keeps and refreshes its tokens."
+                    label={t("mcp.authLabel")}
+                    hint={t("mcp.authHint")}
                   >
                     <select
                       value={draftAuth}
                       onChange={(e) => setDraftAuth(e.target.value as McpAuth["type"])}
                       className="input"
                     >
-                      <option value="none">none</option>
-                      <option value="bearer">bearer token</option>
+                      <option value="none">{t("mcp.authNone")}</option>
+                      <option value="bearer">{t("mcp.authBearer")}</option>
                       <option value="oauth">OAuth</option>
                     </select>
                   </Field>
                   {draftAuth === "bearer" && (
                     <Field
-                      label="token"
-                      hint="Sent as Authorization: Bearer <token>. Best secret:<name>, one of this agent's secrets."
+                      label={t("mcp.tokenLabel")}
+                      hint={t("mcp.tokenHint", { header: "Authorization: Bearer <token>", ref: "secret:<name>" })}
                     >
                       <input
                         type="text"
@@ -3955,8 +3975,8 @@ function McpEditor({ agentId }: { agentId: string }) {
                   {draftAuth === "oauth" && (
                     <>
                       <Field
-                        label="client id"
-                        hint="Leave empty when the server registers clients itself (most do). Otherwise the id of an app you registered with the provider, with this redirect URL: the dashboard's address followed by /api/mcp/oauth/callback."
+                        label={t("mcp.clientIdLabel")}
+                        hint={t("mcp.clientIdHint")}
                       >
                         <input
                           type="text"
@@ -3967,8 +3987,8 @@ function McpEditor({ agentId }: { agentId: string }) {
                         />
                       </Field>
                       <Field
-                        label="client secret"
-                        hint="Only with a client id whose app has one; best secret:<name>."
+                        label={t("mcp.clientSecretLabel")}
+                        hint={t("mcp.clientSecretHint", { ref: "secret:<name>" })}
                       >
                         <input
                           type="text"
@@ -3980,8 +4000,8 @@ function McpEditor({ agentId }: { agentId: string }) {
                         />
                       </Field>
                       <Field
-                        label="scopes"
-                        hint="Space-separated; empty asks for those the server names."
+                        label={t("mcp.scopesLabel")}
+                        hint={t("mcp.scopesHint")}
                       >
                         <input
                           type="text"
@@ -3994,21 +4014,19 @@ function McpEditor({ agentId }: { agentId: string }) {
                   )}
                   {literal.length > 0 && (
                     <p className="text-xs" style={{ color: "var(--color-ruby)" }}>
-                      {literal.join(", ")} looks like a key typed in as text. It is stored in the
-                      agent&apos;s settings as it is, where the settings page and the API show it.
-                      Set it as a secret in the Secrets section and write secret:&lt;name&gt; here instead.
+                      {t("mcp.literalWarning", { fields: literal.join(", "), ref: "secret:<name>" })}
                     </p>
                   )}
                   {plainHttp && (
                     <p className="text-xs" style={{ color: "var(--color-ruby)" }}>
-                      This URL is plain http: the headers and token cross the network unencrypted.
+                      {t("mcp.plainHttp")}
                     </p>
                   )}
                 </>
               )}
               <Field
                 label="timeout_seconds"
-                hint="How long one tool call may run before it returns an error to the agent."
+                hint={t("mcp.timeoutHint")}
               >
                 <input
                   type="number"
@@ -4024,11 +4042,11 @@ function McpEditor({ agentId }: { agentId: string }) {
                   className="btn-primary"
                   disabled={saving}
                 >
-                  {saving ? "saving…" : editing ? "save server" : "add server"}
+                  {saving ? t("actions.saving") : editing ? t("mcp.saveServer") : t("mcp.addServer")}
                 </button>
                 {editing && (
                   <button type="button" className="text-xs" onClick={resetForm}>
-                    cancel
+                    {t("actions.cancel")}
                   </button>
                 )}
                 {justSaved && (
@@ -4036,7 +4054,7 @@ function McpEditor({ agentId }: { agentId: string }) {
                     className="ml-2 text-xs"
                     style={{ color: "var(--color-success-text)" }}
                   >
-                    saved
+                    {t("actions.saved")}
                   </span>
                 )}
               </div>
@@ -4072,6 +4090,8 @@ function McpServerRow({
   onDisconnect: () => void;
   onAllow: (host: string) => void;
 }) {
+  const t = useTranslations("agentSettings");
+  const format = useFormatter();
   const muted = { fontSize: 12, color: "var(--color-body)" };
   const bad = { fontSize: 12, color: "var(--color-ruby)" };
   const link = {
@@ -4092,7 +4112,7 @@ function McpServerRow({
     >
       <div className="flex flex-wrap items-center gap-3">
         <code className="font-mono">{name}</code>
-        <span style={muted}>{cfg.url ? "remote" : "stdio"}</span>
+        <span style={muted}>{cfg.url ? t("mcpServer.remote") : "stdio"}</span>
         <label className="flex items-center gap-1" style={muted}>
           <input
             type="checkbox"
@@ -4100,10 +4120,10 @@ function McpServerRow({
             disabled={saving}
             onChange={onToggle}
           />
-          enabled
+          {t("mcpServer.enabled")}
         </label>
         <button type="button" onClick={onEdit} disabled={saving} className="text-xs" style={link}>
-          edit
+          {t("actions.edit")}
         </button>
         <button
           type="button"
@@ -4112,7 +4132,7 @@ function McpServerRow({
           className="text-xs"
           style={{ ...link, color: "var(--color-ruby)" }}
         >
-          remove
+          {t("actions.remove")}
         </button>
       </div>
       {cfg.url ? (
@@ -4123,40 +4143,37 @@ function McpServerRow({
             ? "HTTP+SSE"
             : cfg.transport === "streamable_http"
               ? "Streamable HTTP"
-              : "auto"}
+              : t("mcp.transportAuto")}
           {" · "}
           {cfg.auth?.type === "bearer"
-            ? "bearer token"
+            ? t("mcp.authBearer")
             : cfg.auth?.type === "oauth"
               ? "OAuth"
-              : "no authorization"}
+              : t("mcpServer.noAuth")}
           {Object.keys(cfg.headers ?? {}).length > 0 &&
-            ` · headers ${Object.keys(cfg.headers ?? {}).join(", ")}`}
+            ` · ${t("mcpServer.headers", { names: Object.keys(cfg.headers ?? {}).join(", ") })}`}
         </div>
       ) : (
         <div style={muted}>
           <code className="font-mono">{cfg.binary}</code>
           {cfg.args.length > 0 && ` ${cfg.args.join(" ")}`}
           {(cfg.extra_paths_rw.length > 0 || cfg.extra_paths_ro.length > 0) &&
-            ` · ${cfg.extra_paths_rw.length} rw / ${cfg.extra_paths_ro.length} ro paths`}
+            ` · ${t("mcpServer.paths", { rw: cfg.extra_paths_rw.length, ro: cfg.extra_paths_ro.length })}`}
         </div>
       )}
-      {view.refused[name] && <div style={bad}>Does not run as set here: {view.refused[name]}.</div>}
-      {host && reach === "none" && (
-        <div style={bad}>This agent has no network access, so it cannot reach {host}.</div>
-      )}
-      {host && reach === "blocked" && <div style={bad}>{host} is on this agent&apos;s blocked domains.</div>}
+      {view.refused[name] && <div style={bad}>{t("mcpServer.refused", { reason: view.refused[name] })}</div>}
+      {host && reach === "none" && <div style={bad}>{t("mcpServer.noNetwork", { host })}</div>}
+      {host && reach === "blocked" && <div style={bad}>{t("mcpServer.blocked", { host })}</div>}
       {host && reach === "ask" && (
         <div style={muted}>
-          {host} is not on this agent&apos;s allowed domains: you are asked in the chat when the agent
-          connects.{" "}
+          {t("mcpServer.ask", { host })}{" "}
           <button
             type="button"
             className="text-xs underline"
             style={link}
             onClick={() => onAllow(host)}
           >
-            allow {host}
+            {t("mcpServer.allow", { host })}
           </button>
         </div>
       )}
@@ -4164,20 +4181,26 @@ function McpServerRow({
         <div className="flex flex-wrap items-center gap-2" style={muted}>
           {oauthCurrent ? (
             <>
-              <span style={{ color: "var(--color-success-text)" }}>OAuth connected</span>
-              {oauth.expires_at && <span>token refreshed before {new Date(oauth.expires_at).toLocaleString()}</span>}
+              <span style={{ color: "var(--color-success-text)" }}>{t("mcpServer.oauthConnected")}</span>
+              {oauth.expires_at && (
+                <span>
+                  {t("mcpServer.refreshed", {
+                    time: format.dateTime(new Date(oauth.expires_at), { dateStyle: "medium", timeStyle: "short" }),
+                  })}
+                </span>
+              )}
               <button type="button" className="text-xs underline" style={link} onClick={onDisconnect}>
-                disconnect
+                {t("actions.disconnect")}
               </button>
             </>
           ) : (
             <>
               <span>
                 {oauth?.error
-                  ? `OAuth: ${oauth.error}`
+                  ? t("mcpServer.oauthError", { error: oauth.error })
                   : oauth
-                    ? "OAuth was connected for another URL"
-                    : "OAuth not connected"}
+                    ? t("mcpServer.oauthOtherUrl")
+                    : t("mcpServer.oauthNot")}
               </span>
               <button
                 type="button"
@@ -4186,11 +4209,11 @@ function McpServerRow({
                 onClick={onConnect}
                 disabled={saving || Boolean(view.refused[name])}
               >
-                connect
+                {t("actions.connect")}
               </button>
               {oauth && (
                 <button type="button" className="text-xs underline" style={link} onClick={onDisconnect}>
-                  forget
+                  {t("mcpServer.forget")}
                 </button>
               )}
             </>
@@ -4200,12 +4223,18 @@ function McpServerRow({
       {cfg.enabled && view.can_use_mcp && (
         <div style={status?.error ? bad : muted}>
           {!view.status
-            ? "The agent is not running; the server starts with it."
+            ? t("mcpServer.agentStopped")
             : !status
-              ? "Not running: added or changed since the agent started."
+              ? t("mcpServer.notRunning")
               : status.connected
-                ? `Up, ${status.tools?.length ?? 0} tools${status.tools?.length ? `: ${status.tools.join(", ")}` : ""}${status.error ? `. Since: ${status.error}` : ""}`
-                : `Did not start: ${status.error ?? "unknown"}`}
+                ? t("mcpServer.up", {
+                    count: status.tools?.length ?? 0,
+                    listed: status.tools?.length ? "yes" : "no",
+                    tools: status.tools?.join(", ") ?? "",
+                    failed: status.error ? "yes" : "no",
+                    error: status.error ?? "",
+                  })
+                : t("mcpServer.didNotStart", { error: status.error ?? t("mcpServer.unknown") })}
         </div>
       )}
     </li>
@@ -4240,21 +4269,21 @@ function headersText(headers: Record<string, string>): string {
 }
 
 /** `Name: value` lines as headers, or why they are not. */
-function parseHeaders(text: string): Record<string, string> | string {
+function parseHeaders(text: string, t: Words): Record<string, string> | string {
   const headers: Record<string, string> = {};
   for (const raw of text.split("\n")) {
     const line = raw.trim();
     if (!line) continue;
     const at = line.indexOf(":");
-    if (at <= 0) return `"${line}" is not Name: value`;
+    if (at <= 0) return t("secrets.headerBad", { line });
     headers[line.slice(0, at).trim()] = line.slice(at + 1).trim();
   }
   return headers;
 }
 
 /** The headers of lines that parse, for the warning while typing. */
-function parseHeadersLoose(text: string): Record<string, string> {
-  const parsed = parseHeaders(text);
+function parseHeadersLoose(text: string, t: Words): Record<string, string> {
+  const parsed = parseHeaders(text, t);
   return typeof parsed === "string" ? {} : parsed;
 }
 
@@ -4274,13 +4303,13 @@ function envText(env: Record<string, string>): string {
 }
 
 /** `NAME=value` lines as a shell environment; blank lines are skipped. */
-function parseEnv(text: string): Record<string, string> | string {
+function parseEnv(text: string, t: Words): Record<string, string> | string {
   const env: Record<string, string> = {};
   for (const raw of text.split("\n")) {
     const line = raw.trim();
     if (!line) continue;
     const at = line.indexOf("=");
-    if (at <= 0) return `"${line}" is not NAME=value`;
+    if (at <= 0) return t("secrets.envBad", { line });
     env[line.slice(0, at).trim()] = line.slice(at + 1).trim();
   }
   return env;
@@ -4292,6 +4321,9 @@ function parseEnv(text: string): Record<string, string> | string {
  * shown again, here or to the agent's model.
  */
 function SecretsEditor({ agentId }: { agentId: string }) {
+  const t = useTranslations("agentSettings");
+  const format = useFormatter();
+  const when = (at: string) => format.dateTime(new Date(at), { dateStyle: "medium", timeStyle: "short" });
   const [view, setView] = useState<SecretsView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -4397,7 +4429,7 @@ function SecretsEditor({ agentId }: { agentId: string }) {
   const kept = view.secrets.filter((s) => s.set);
   const protection = view.protection;
   const pending = protection.running !== undefined && protection.running !== protection.on;
-  const shellEnv = parseEnv(envDraft);
+  const shellEnv = parseEnv(envDraft, t);
   const valueInput = (key: string, label: string) => (
     <input
       type="password"
@@ -4405,7 +4437,7 @@ function SecretsEditor({ agentId }: { agentId: string }) {
       style={{ maxWidth: 320 }}
       autoComplete="new-password"
       spellCheck={false}
-      placeholder="value"
+      placeholder={t("secrets.value")}
       aria-label={label}
       value={values[key] ?? ""}
       disabled={busy || !view.encrypts}
@@ -4416,18 +4448,23 @@ function SecretsEditor({ agentId }: { agentId: string }) {
     <>
       <section className="mt-10 card px-4 py-4" aria-labelledby="secrets-title">
         <h3 id="secrets-title" className="display-h3 mb-2">
-          secrets for tools
+          {t("secrets.title")}
         </h3>
         <p className="mb-2 text-sm" style={muted}>
-          Tokens and keys the agent&apos;s tools use. Shell commands get a secret as the variable you give it
-          below; an MCP server through <span className="font-mono">secret:&lt;name&gt;</span> in its env, from the
-          agent&apos;s next start. Values are encrypted with the gateway&apos;s key and never shown again, here or
-          in a chat: in what a tool prints, the agent&apos;s model sees{" "}
-          <span className="font-mono">[secret:&lt;name&gt;]</span> in place of a value (values under{" "}
-          {view.min_redacted_chars} characters are not replaced; spaces around a value are dropped).{" "}
+          {t.rich("secrets.about", {
+            ref: "secret:<name>",
+            shown: "[secret:<name>]",
+            min: view.min_redacted_chars,
+            code: (chunks) => <span className="font-mono">{chunks}</span>,
+          })}
           {protection.on
-            ? "Protected, the agent holds a placeholder for each secret, never the value: the egress proxy puts the value in only in HTTPS requests to the hosts you bind the secret to (named in full), and only where a credential goes: the Authorization header, a header that carries keys (such as X-Api-Key) or a query parameter such as api_key, as all of its value; or only where you say, beside its hosts: authorization (after its scheme), header <name>, query <name> or path <pattern> (the path from its start, {} where the value goes, as /bot{}/), separated by commas. A request with the placeholder anywhere else is refused, and a body is never touched."
-            : "The agent can still use the value it is given, and send it where it can reach: give a secret only to an agent you trust with it, or protect them."}
+            ? t("secrets.protectedAbout", {
+                name: "<name>",
+                pattern: "<pattern>",
+                braces: "{}",
+                example: "/bot{}/",
+              })
+            : t("secrets.unprotectedAbout")}
         </p>
         <label className="mb-1 inline-flex items-center gap-2 text-sm">
           <input
@@ -4436,42 +4473,39 @@ function SecretsEditor({ agentId }: { agentId: string }) {
             disabled={busy || protection.for_every_agent}
             onChange={(e) => void protect(e.target.checked)}
           />
-          protect this agent&apos;s secrets
+          {t("secrets.protect")}
         </label>
         {protection.for_every_agent && (
           <p className="mb-2 text-xs" style={muted}>
-            On for every agent on this gateway (gateway settings).
+            {t("secrets.everyAgent")}
           </p>
         )}
         {pending && (
           <p className="mb-2 text-xs" style={{ color: "var(--color-ruby)" }}>
-            The running agent started with its secrets {protection.running ? "protected" : "not protected"}: this
-            applies from its next start.
+            {t("secrets.pending", { state: protection.running ? "on" : "off" })}
           </p>
         )}
         {protection.on && !protection.available && (
           <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-ruby)" }}>
-            The egress proxy does not run on this gateway, or has no CA: protected, no secret, nor a remote MCP
-            server&apos;s OAuth token, reaches any host.
+            {t("secrets.noProxy")}
           </p>
         )}
         {protection.on && (
           <p className="mb-2 text-xs" style={muted}>
-            Protected, the agent&apos;s network goes through the egress proxy, which asks you about each new domain. A
-            tool that checks a token itself, without sending it, cannot use a placeholder.
+            {t("secrets.protectedNetwork")}
           </p>
         )}
         {!view.encrypts && (
           <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-ruby)" }}>
-            Secrets cannot be set: the gateway has no HAVN_AGE_KEY.
+            {t("secrets.noKey")}
           </p>
         )}
         {view.refused_mcp_servers.length > 0 && (
           <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-ruby)" }}>
-            Not started:{" "}
-            <span className="font-mono">{view.refused_mcp_servers.join(", ")}</span>. Their env refers to secrets,
-            and they run with settings your role supplies (which a team admin writes), not this agent&apos;s own, so
-            they do not get your secrets. Define the server in this agent&apos;s MCP settings to give it one.
+            {t.rich("secrets.refusedMcp", {
+              servers: view.refused_mcp_servers.join(", "),
+              code: (chunks) => <span className="font-mono">{chunks}</span>,
+            })}
           </p>
         )}
         {error && (
@@ -4481,10 +4515,9 @@ function SecretsEditor({ agentId }: { agentId: string }) {
         )}
         {requested.length > 0 && (
           <div className="mb-4">
-            <h4 className="mb-1 text-sm font-semibold">asked for by the agent</h4>
+            <h4 className="mb-1 text-sm font-semibold">{t("secrets.askedHeading")}</h4>
             <p className="mb-2 text-xs" style={muted}>
-              Anyone who can chat with the agent, or what it reads (a web page, a file), can lead it to ask. Enter a
-              value only for a request you expected.
+              {t("secrets.askedAbout")}
             </p>
             <ul className="flex flex-col gap-3 text-sm">
               {requested.map((secret) => {
@@ -4496,10 +4529,7 @@ function SecretsEditor({ agentId }: { agentId: string }) {
                     <div>
                       <span className="font-mono">{secret.name}</span>{" "}
                       <span className="text-xs" style={muted}>
-                        asked {asked ? new Date(asked.at).toLocaleString() : ""}
-                        {asked && asked.again > 0
-                          ? ` · asked again ${asked.again} ${asked.again === 1 ? "time" : "times"}`
-                          : ""}
+                        {t("secrets.asked", { at: asked ? when(asked.at) : "", again: asked?.again ?? 0 })}
                       </span>
                     </div>
                     {asked && (
@@ -4508,17 +4538,26 @@ function SecretsEditor({ agentId }: { agentId: string }) {
                         style={asked.by_owner ? muted : { color: "var(--color-ruby)" }}
                       >
                         {asked.by_owner
-                          ? `While answering you${asked.asked_in ? `, in ${asked.asked_in === "web chat" ? "your web chat" : asked.asked_in}` : ""}.`
+                          ? asked.asked_in
+                            ? asked.asked_in === "web chat"
+                              ? t("secrets.answeringYouWeb")
+                              : t("secrets.answeringYouIn", { place: asked.asked_in })
+                            : t("secrets.answeringYou")
                           : asked.asked_by || asked.asked_in
-                            ? `While answering someone else: ${asked.asked_by ?? "unknown"}${
-                                asked.asked_in ? `, in ${asked.asked_in}` : ""
-                              }.`
-                            : "In a scheduled task or a heartbeat, not in a chat."}
+                            ? asked.asked_in
+                              ? t("secrets.answeringOtherIn", {
+                                  who: asked.asked_by ?? t("secrets.unknown"),
+                                  place: asked.asked_in,
+                                })
+                              : t("secrets.answeringOther", { who: asked.asked_by ?? t("secrets.unknown") })
+                            : t("secrets.notInChat")}
                       </div>
                     )}
-                    {asked && <div className="text-xs wrap-anywhere">The agent&apos;s reason: {asked.reason}</div>}
+                    {asked && (
+                      <div className="text-xs wrap-anywhere">{t("secrets.reason", { reason: asked.reason })}</div>
+                    )}
                     <div className="mt-1 flex flex-wrap items-center gap-2">
-                      {valueInput(secret.name, `value of ${secret.name}`)}
+                      {valueInput(secret.name, t("secrets.valueOf", { name: secret.name }))}
                       {env !== undefined && (
                         <label className="inline-flex items-center gap-1 text-xs">
                           <input
@@ -4527,7 +4566,10 @@ function SecretsEditor({ agentId }: { agentId: string }) {
                             disabled={busy}
                             onChange={(e) => setAsVariable((all) => ({ ...all, [secret.name]: e.target.checked }))}
                           />
-                          shell commands get it as <span className="font-mono">${env}</span>
+                          {t.rich("secrets.asVariable", {
+                            env,
+                            code: (chunks) => <span className="font-mono">{chunks}</span>,
+                          })}
                         </label>
                       )}
                       <button
@@ -4536,7 +4578,7 @@ function SecretsEditor({ agentId }: { agentId: string }) {
                         disabled={busy || !view.encrypts || !(values[secret.name] ?? "").trim()}
                         onClick={() => void set(secret.name, secret.name, give ? env : undefined)}
                       >
-                        set
+                        {t("actions.set")}
                       </button>
                       <button
                         type="button"
@@ -4544,7 +4586,7 @@ function SecretsEditor({ agentId }: { agentId: string }) {
                         disabled={busy}
                         onClick={() => void act(() => api.secrets.remove(agentId, secret.name))}
                       >
-                        dismiss
+                        {t("actions.dismiss")}
                       </button>
                     </div>
                   </li>
@@ -4555,7 +4597,7 @@ function SecretsEditor({ agentId }: { agentId: string }) {
         )}
         {kept.length === 0 ? (
           <p className="mb-3 text-sm" style={muted}>
-            No secrets set.
+            {t("secrets.none")}
           </p>
         ) : (
           <ul className="mb-4 flex flex-col gap-3 text-sm">
@@ -4564,10 +4606,12 @@ function SecretsEditor({ agentId }: { agentId: string }) {
                 <div>
                   <span className="font-mono">{secret.name}</span>{" "}
                   <span className="text-xs" style={muted}>
-                    set {new Date(secret.updated_at).toLocaleString()}
                     {secret.variables.length > 0
-                      ? ` · shell commands get it as ${secret.variables.map((v) => `$${v}`).join(", ")}`
-                      : " · no shell variable gets it"}
+                      ? t("secrets.setWithVariables", {
+                          at: when(secret.updated_at),
+                          variables: secret.variables.map((v) => `$${v}`).join(", "),
+                        })
+                      : t("secrets.setNoVariable", { at: when(secret.updated_at) })}
                   </span>
                 </div>
                 {(protection.on || protection.running === true) && (
@@ -4576,8 +4620,8 @@ function SecretsEditor({ agentId }: { agentId: string }) {
                       className="input font-mono text-xs"
                       style={{ maxWidth: 320 }}
                       spellCheck={false}
-                      placeholder="hosts, such as api.github.com"
-                      aria-label={`hosts ${secret.name} is sent to`}
+                      placeholder={t("secrets.hostsPlaceholder")}
+                      aria-label={t("secrets.hostsLabel", { name: secret.name })}
                       value={hostDrafts[secret.name] ?? secret.hosts.join(", ")}
                       disabled={busy}
                       onChange={(e) => setHostDrafts((all) => ({ ...all, [secret.name]: e.target.value }))}
@@ -4588,11 +4632,11 @@ function SecretsEditor({ agentId }: { agentId: string }) {
                       disabled={busy || hostDrafts[secret.name] === undefined}
                       onClick={() => void saveHosts(secret.name, hostDrafts[secret.name] ?? "")}
                     >
-                      save hosts
+                      {t("secrets.saveHosts")}
                     </button>
                     {secret.hosts.length === 0 && (
                       <span className="text-xs" style={{ color: "var(--color-ruby)" }}>
-                        bound to no host: the agent cannot use it
+                        {t("secrets.noHost")}
                       </span>
                     )}
                   </div>
@@ -4603,8 +4647,8 @@ function SecretsEditor({ agentId }: { agentId: string }) {
                       className="input font-mono text-xs"
                       style={{ maxWidth: 320 }}
                       spellCheck={false}
-                      placeholder="where a credential goes"
-                      aria-label={`where in a request ${secret.name} goes`}
+                      placeholder={t("secrets.placesPlaceholder")}
+                      aria-label={t("secrets.placesLabel", { name: secret.name })}
                       value={placeDrafts[secret.name] ?? secret.places.join(", ")}
                       disabled={busy}
                       onChange={(e) => setPlaceDrafts((all) => ({ ...all, [secret.name]: e.target.value }))}
@@ -4615,19 +4659,19 @@ function SecretsEditor({ agentId }: { agentId: string }) {
                       disabled={busy || placeDrafts[secret.name] === undefined}
                       onClick={() => void savePlaces(secret.name, placeDrafts[secret.name] ?? "")}
                     >
-                      save places
+                      {t("secrets.savePlaces")}
                     </button>
                   </div>
                 )}
                 <div className="mt-1 flex flex-wrap items-center gap-2">
-                  {valueInput(secret.name, `new value of ${secret.name}`)}
+                  {valueInput(secret.name, t("secrets.newValueOf", { name: secret.name }))}
                   <button
                     type="button"
                     className="btn-ghost"
                     disabled={busy || !view.encrypts || !(values[secret.name] ?? "").trim()}
                     onClick={() => void set(secret.name, secret.name)}
                   >
-                    replace
+                    {t("actions.replace")}
                   </button>
                   <button
                     type="button"
@@ -4636,9 +4680,9 @@ function SecretsEditor({ agentId }: { agentId: string }) {
                     onClick={async () => {
                       if (
                         await confirmed({
-                          title: `Remove the secret ${secret.name}?`,
-                          body: "Shell commands lose it at once, MCP servers at the agent's next start. What the agent already did with it cannot be undone.",
-                          action: "remove",
+                          title: t("secrets.removeTitle", { name: secret.name }),
+                          body: t("secrets.removeBody"),
+                          action: t("actions.remove"),
                           danger: true,
                         })
                       ) {
@@ -4646,7 +4690,7 @@ function SecretsEditor({ agentId }: { agentId: string }) {
                       }
                     }}
                   >
-                    remove
+                    {t("actions.remove")}
                   </button>
                 </div>
               </li>
@@ -4657,18 +4701,18 @@ function SecretsEditor({ agentId }: { agentId: string }) {
           <input
             className="input"
             style={{ maxWidth: 200 }}
-            placeholder="name, such as github"
-            aria-label="name of a new secret"
+            placeholder={t("secrets.namePlaceholder")}
+            aria-label={t("secrets.nameLabel")}
             value={name}
             disabled={busy || !view.encrypts}
             onChange={(e) => setName(e.target.value)}
           />
-          {valueInput("", "value of the new secret")}
+          {valueInput("", t("secrets.newValue"))}
           <input
             className="input font-mono"
             style={{ maxWidth: 260 }}
-            placeholder="variable, such as GH_TOKEN"
-            aria-label="shell variable for the new secret (optional)"
+            placeholder={t("secrets.variablePlaceholder")}
+            aria-label={t("secrets.variableLabel")}
             value={variable}
             disabled={busy || !view.encrypts}
             onChange={(e) => setVariable(e.target.value)}
@@ -4686,24 +4730,23 @@ function SecretsEditor({ agentId }: { agentId: string }) {
               })
             }
           >
-            set
+            {t("actions.set")}
           </button>
         </div>
         <p className="mt-1 text-xs" style={muted}>
-          A name has letters, digits, <span className="font-mono">_</span>, <span className="font-mono">-</span> and{" "}
-          <span className="font-mono">.</span>. The variable is optional; you can also map one below.
+          {t.rich("secrets.nameRules", { code: (chunks) => <span className="font-mono">{chunks}</span> })}
         </p>
       </section>
 
       <section className="mt-10 card px-4 py-4" aria-labelledby="shell-env-title">
         <h3 id="shell-env-title" className="display-h3 mb-2">
-          shell environment
+          {t("secrets.shellTitle")}
         </h3>
         <p className="mb-3 text-sm" style={muted}>
-          Variables every shell command of the agent gets, one <span className="font-mono">NAME=value</span> a line.
-          A value <span className="font-mono">secret:&lt;name&gt;</span> is that secret; one not set leaves the
-          variable out. Other values are kept as you write them, in the agent&apos;s settings, so put anything
-          sensitive in a secret. Applies to the next command, also of a running agent.
+          {t.rich("secrets.shellAbout", {
+            ref: "secret:<name>",
+            code: (chunks) => <span className="font-mono">{chunks}</span>,
+          })}
         </p>
         <textarea
           className="input w-full font-mono text-xs"
@@ -4713,7 +4756,7 @@ function SecretsEditor({ agentId }: { agentId: string }) {
           spellCheck={false}
           placeholder="GH_TOKEN=secret:github"
           onChange={(e) => setEnvDraft(e.target.value)}
-          aria-label="shell environment"
+          aria-label={t("secrets.shellTitle")}
         />
         {typeof shellEnv === "string" && (
           <p className="mt-1 text-xs" role="alert" style={{ color: "var(--color-ruby)" }}>
@@ -4732,10 +4775,10 @@ function SecretsEditor({ agentId }: { agentId: string }) {
               });
             }}
           >
-            save
+            {t("actions.save")}
           </button>
           <span className="text-xs" style={{ color: "var(--color-success-text)" }} role="status">
-            {savedEnv ? "saved" : ""}
+            {savedEnv ? t("actions.saved") : ""}
           </span>
         </div>
       </section>
@@ -4795,6 +4838,7 @@ function RetrievalEditor({
   embedding: EmbeddingStatus;
   onChange: (next: EmbeddingStatus) => void;
 }) {
+  const t = useTranslations("agentSettings");
   const [initial] = useState(() => embeddingForm(embedding));
   const [provider, setProvider] = useState(initial.provider);
   const [openaiModel, setOpenaiModel] = useState(initial.openaiModel);
@@ -4817,7 +4861,7 @@ function RetrievalEditor({
       if (provider === "openai") {
         const dim = Number.parseInt(openaiDimensions, 10);
         if (!Number.isFinite(dim) || dim <= 0) {
-          throw new Error("dimensions must be a positive integer");
+          throw new Error(t("retrieval.dimensionsInvalid"));
         }
         body.openai = {
           model: openaiModel.trim() || "text-embedding-3-small",
@@ -4828,7 +4872,7 @@ function RetrievalEditor({
       } else if (provider === "local") {
         const dim = Number.parseInt(localDimensions, 10);
         if (!Number.isFinite(dim) || dim <= 0) {
-          throw new Error("dimensions must be a positive integer");
+          throw new Error(t("retrieval.dimensionsInvalid"));
         }
         body.local = {
           model: localModel.trim() || "BAAI/bge-small-en-v1.5",
@@ -4837,7 +4881,7 @@ function RetrievalEditor({
       } else if (provider === "hrr") {
         const dim = Number.parseInt(hrrDimensions, 10);
         if (!Number.isFinite(dim) || dim <= 0) {
-          throw new Error("dimensions must be a positive integer");
+          throw new Error(t("retrieval.dimensionsInvalid"));
         }
         body.hrr = { dimensions: dim };
       }
@@ -4866,20 +4910,15 @@ function RetrievalEditor({
 
   return (
     <section className="mt-10 card px-4 py-4">
-      <h3 className="display-h3 mb-2">retrieval layer</h3>
+      <h3 className="display-h3 mb-2">{t("retrieval.title")}</h3>
       <p className="mb-3 text-sm" style={{ color: "var(--color-body)" }}>
-        Hybrid retrieval (vector + BM25 keyword) drives both typed
-        memory and skill discovery — one config, both surfaces. Switch
-        the provider here; the change applies to the{" "}
-        <strong>next agent spawn</strong> immediately. Running agents keep
-        the setting they started with; restart them to pick up the change. The override is held{" "}
-        <strong>in-memory</strong>: a gateway restart reverts to the
-        value in <code className="font-mono">~/.config/havn/config.toml</code>
-        , the canonical source of truth — edit there too if you want
-        the change to stick.
+        {t.rich("retrieval.about", {
+          b: (chunks) => <strong>{chunks}</strong>,
+          code: (chunks) => <code className="font-mono">{chunks}</code>,
+        })}
       </p>
       {!embedding ? (
-        <p style={{ color: "var(--color-body)" }}>loading…</p>
+        <p style={{ color: "var(--color-body)" }}>{t("loading")}</p>
       ) : (
         <>
           {error && (
@@ -4897,8 +4936,8 @@ function RetrievalEditor({
           )}
           <div className="grid gap-4">
             <Field
-              label="provider"
-              hint="disabled = FTS5 keyword-only (the default). openai = remote semantic embeddings (recommended). local = fastembed-rs (requires --features local-embed at build time). hrr = pure-Rust deterministic bag-of-tokens (zero deps, weakest semantic recall)."
+              label={t("retrieval.providerLabel")}
+              hint={t("retrieval.providerHint")}
             >
               <select
                 value={provider}
@@ -4915,8 +4954,8 @@ function RetrievalEditor({
             {provider === "openai" && (
               <>
                 <Field
-                  label="model"
-                  hint="text-embedding-3-small (1536d, $0.02/1M tokens) recommended. text-embedding-3-large (3072d) for higher quality at ~6× the cost."
+                  label={t("retrieval.modelLabel")}
+                  hint={t("retrieval.openaiModelHint")}
                 >
                   <input
                     type="text"
@@ -4926,8 +4965,8 @@ function RetrievalEditor({
                   />
                 </Field>
                 <Field
-                  label="dimensions"
-                  hint="Output vector dim. text-embedding-3-* supports server-side dimensionality reduction — set this lower than the model's native dim to save storage."
+                  label={t("retrieval.dimensionsLabel")}
+                  hint={t("retrieval.openaiDimensionsHint")}
                 >
                   <input
                     type="number"
@@ -4939,7 +4978,7 @@ function RetrievalEditor({
                 </Field>
                 <Field
                   label="api_key_env"
-                  hint="Env var name on the gateway host whose value is the API key. Default OPENAI_API_KEY. The key value itself is never sent to the dashboard."
+                  hint={t("retrieval.apiKeyEnvHint")}
                 >
                   <input
                     type="text"
@@ -4950,7 +4989,7 @@ function RetrievalEditor({
                 </Field>
                 <Field
                   label="base_url"
-                  hint="Default https://api.openai.com/v1. Override for Azure OpenAI / Together / vLLM / any OpenAI-compatible endpoint."
+                  hint={t("retrieval.baseUrlHint")}
                 >
                   <input
                     type="text"
@@ -4965,8 +5004,8 @@ function RetrievalEditor({
             {provider === "local" && (
               <>
                 <Field
-                  label="model"
-                  hint="Hugging Face id. Tested: BAAI/bge-small-en-v1.5 (384d), BAAI/bge-base-en-v1.5 (768d), BAAI/bge-large-en-v1.5 (1024d), nomic-ai/nomic-embed-text-v1.5 (768d), intfloat/multilingual-e5-small (384d). Requires the runtime built with --features local-embed."
+                  label={t("retrieval.modelLabel")}
+                  hint={t("retrieval.localModelHint")}
                 >
                   <input
                     type="text"
@@ -4976,8 +5015,8 @@ function RetrievalEditor({
                   />
                 </Field>
                 <Field
-                  label="dimensions"
-                  hint="Must match the model's native dim — e.g. bge-small = 384, bge-base = 768."
+                  label={t("retrieval.dimensionsLabel")}
+                  hint={t("retrieval.localDimensionsHint")}
                 >
                   <input
                     type="number"
@@ -4992,8 +5031,8 @@ function RetrievalEditor({
 
             {provider === "hrr" && (
               <Field
-                label="dimensions"
-                hint="1024 mirrors Hermes's HRR default and balances recall + cosine stability. HRR has no semantic recall — use only when openai/local are off the table (air-gapped, no model files allowed)."
+                label={t("retrieval.dimensionsLabel")}
+                hint={t("retrieval.hrrDimensionsHint")}
               >
                 <input
                   type="number"
@@ -5016,14 +5055,14 @@ function RetrievalEditor({
                   cursor: saving ? "not-allowed" : "pointer",
                 }}
               >
-                {saving ? "saving…" : "save"}
+                {saving ? t("actions.saving") : t("actions.save")}
               </button>
               {justSaved && (
                 <span
                   className="text-xs"
                   style={{ color: "var(--color-success-text)" }}
                 >
-                  swapped — affects next agent spawn
+                  {t("retrieval.swapped")}
                 </span>
               )}
               {embedding.hybrid_enabled ? (
@@ -5033,13 +5072,13 @@ function RetrievalEditor({
                     background: "rgba(83, 58, 253, 0.08)",
                     color: "var(--color-stripe-purple)",
                   }}
-                  title={`Active: ${embedding.provider}`}
+                  title={t("retrieval.active", { provider: embedding.provider })}
                 >
-                  hybrid on ({embedding.provider})
+                  {t("retrieval.hybridOn", { provider: embedding.provider })}
                 </span>
               ) : (
                 <span className="pill pill-stopped ml-auto">
-                  keyword-only
+                  {t("retrieval.keywordOnly")}
                 </span>
               )}
             </div>
@@ -5082,6 +5121,7 @@ function Field({
 
 /** A setting's description: one line, and all of it on "more" when it is longer. */
 function Hint({ id, text }: { id: string; text: string }) {
+  const t = useTranslations("agentSettings");
   const [all, setAll] = useState(false);
   const [long, setLong] = useState(false);
   const line = useRef<HTMLSpanElement>(null);
@@ -5110,7 +5150,7 @@ function Hint({ id, text }: { id: string; text: string }) {
             setAll(!all);
           }}
         >
-          {all ? "less" : "more"}
+          {all ? t("hint.less") : t("hint.more")}
         </button>
       )}
     </span>

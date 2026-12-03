@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { Circle, CircleCheck, TriangleAlert } from "lucide-react";
+import { useTranslations } from "use-intl";
 import {
   api,
   endpointOf,
@@ -28,6 +29,7 @@ export function SetupChecklist({
   agentCount: number | null;
   onVisibleChange?: (visible: boolean) => void;
 }) {
+  const t = useTranslations("widgets.setup");
   const [setup, setSetup] = useState<Setup | null>(null);
   const [failed, setFailed] = useState(false);
 
@@ -73,21 +75,18 @@ export function SetupChecklist({
   return (
     <section aria-labelledby="setup-title" className="card-elevated mb-8 p-6">
       <h2 id="setup-title" className="display-h3 mb-1">
-        get started
+        {t("title")}
       </h2>
       <p className="mb-5 text-sm" style={{ color: "var(--color-body)" }}>
-        Three steps before the first chat{searchStep ? ", and one optional" : ""}.
-        Done steps are checked.
+        {searchStep ? t("introOptional") : t("intro")}
       </p>
       <ol role="list" className="grid gap-4">
         <Step
           done={keyDone}
-          title="Add an LLM provider key"
-          action={{ href: "/credentials", label: "add a key" }}
+          title={t("key.title")}
+          action={{ href: "/credentials", label: t("key.action") }}
         >
-          A key you add is yours. To share one, a team admin adds it to the
-          team&apos;s credentials; members&apos; personal agents and the
-          team&apos;s agents can then use it.
+          {t("key.body")}
           {hasModel && anyKey && !keyDone && (
             <span
               className="mt-1.5 flex items-start gap-1.5"
@@ -95,49 +94,44 @@ export function SetupChecklist({
             >
               <TriangleAlert size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
               <span>
-                No key your agents can use is for{" "}
-                <strong className="font-normal">{defaultProvider}</strong>, the provider of the
-                default model {models.effective_default}.
+                {t.rich("key.noneForDefault", {
+                  provider: defaultProvider ?? "",
+                  model: models.effective_default ?? "",
+                  strong: (chunks) => <strong className="font-normal">{chunks}</strong>,
+                })}
               </span>
             </span>
           )}
         </Step>
         <Step
           done={hasModel}
-          title="List a model"
-          action={models.editable ? { href: "/models", label: "add a model" } : undefined}
+          title={t("model.title")}
+          action={models.editable ? { href: "/models", label: t("model.action") } : undefined}
         >
-          {models.editable ? (
-            <>
-              Agents use the models listed as <code className="font-mono">provider:model</code>,
-              for example <code className="font-mono">openrouter:deepseek/deepseek-v4.1-flash-1017</code>.
-            </>
-          ) : (
-            <>The operator lists models in the gateway&apos;s config.toml.</>
-          )}
+          {models.editable
+            ? t.rich("model.editable", {
+                code: (chunks) => <code className="font-mono">{chunks}</code>,
+              })
+            : t("model.operator")}
         </Step>
         <Step
           done={hasAgent}
-          title="Create an agent"
-          action={{ href: "/agents/new", label: "new agent" }}
+          title={t("agent.title")}
+          action={{ href: "/agents/new", label: t("agent.action") }}
         >
-          Each agent gets its own workspace and a chat here.
+          {t("agent.body")}
         </Step>
         {searchStep && (
           <Step
             done={searchStep.backend !== null}
-            title="Optional: let agents search the web"
-            action={{ href: "/credentials", label: "add a search key" }}
+            title={t("search.title")}
+            action={{ href: "/credentials", label: t("search.action") }}
           >
-            {searchStep.backend ? (
-              <>Agents search with {searchStep.backend}.</>
-            ) : (
-              <>
-                Add a Brave, Tavily or Exa key as a web search key; with only an
-                OpenRouter key and an <code className="font-mono">openrouter:</code>{" "}
-                model, agents search through OpenRouter.
-              </>
-            )}
+            {searchStep.backend
+              ? t("search.backend", { backend: searchStep.backend })
+              : t.rich("search.none", {
+                  code: (chunks) => <code className="font-mono">{chunks}</code>,
+                })}
           </Step>
         )}
       </ol>
@@ -156,6 +150,7 @@ function Step({
   action?: { href: string; label: string };
   children: React.ReactNode;
 }) {
+  const t = useTranslations("widgets.setup");
   const Icon = done ? CircleCheck : Circle;
   return (
     <li className="flex items-start gap-3">
@@ -168,7 +163,7 @@ function Step({
       <div className="min-w-0 flex-1">
         <p style={{ color: "var(--color-heading)" }}>
           {title}
-          <span className="sr-only">{done ? " (done)" : " (to do)"}</span>
+          <span className="sr-only"> {done ? t("done") : t("toDo")}</span>
         </p>
         <div className="mt-0.5 text-sm" style={{ color: "var(--color-body)" }}>
           {children}

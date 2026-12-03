@@ -7,28 +7,48 @@
  */
 
 import { useEffect, useState } from "react";
+import { useFormatter, useTranslations } from "use-intl";
 import { api, type UsageBucket, type UsageView } from "@/lib/api";
 
-const WINDOWS: Array<{ days: number; label: string }> = [
-  { days: 7, label: "7d" },
-  { days: 30, label: "30d" },
-  { days: 90, label: "90d" },
-  { days: 365, label: "1y" },
-];
+const WINDOWS = [
+  { days: 7, label: "week" },
+  { days: 30, label: "month" },
+  { days: 90, label: "quarter" },
+  { days: 365, label: "year" },
+] as const;
 
 const muted = { color: "var(--color-body)" };
 
-function tokens(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
-  return String(n);
-}
-
-function dollars(n: number): string {
-  return n >= 1 ? `$${n.toFixed(2)}` : `$${n.toFixed(4)}`;
+// Tokens and dollars as the dashboard's language writes them; dollars with
+// no grouping, as the models page shows prices.
+function useAmounts() {
+  const t = useTranslations("usage");
+  const format = useFormatter();
+  const fixed = (n: number, digits: number) =>
+    format.number(n, { minimumFractionDigits: digits, maximumFractionDigits: digits, useGrouping: false });
+  return {
+    tokens(n: number): string {
+      if (n >= 1_000_000) return t("millions", { value: fixed(n / 1_000_000, 2) });
+      if (n >= 1_000) return t("thousands", { value: fixed(n / 1_000, 1) });
+      return format.number(n);
+    },
+    dollars(n: number): string {
+      const digits = n >= 1 ? 2 : 4;
+      return format.number(n, {
+        style: "currency",
+        currency: "USD",
+        currencyDisplay: "narrowSymbol",
+        minimumFractionDigits: digits,
+        maximumFractionDigits: digits,
+        useGrouping: false,
+      });
+    },
+  };
 }
 
 function Table({ title, buckets }: { title: string; buckets: UsageBucket[] }) {
+  const t = useTranslations("usage");
+  const { tokens, dollars } = useAmounts();
   if (buckets.length === 0) return null;
   return (
     <section className="card px-4 py-3">
@@ -41,13 +61,13 @@ function Table({ title, buckets }: { title: string; buckets: UsageBucket[] }) {
             <tr key={b.key}>
               <td className="py-1 pr-3 font-mono wrap-anywhere">{b.label}</td>
               <td className="py-1 pr-3 text-right" style={muted}>
-                {b.calls} {b.calls === 1 ? "call" : "calls"}
+                {t("callCount", { count: b.calls })}
               </td>
               <td className="py-1 pr-3 text-right">{tokens(b.tokens)}</td>
               <td className="py-1 text-right">
                 {dollars(b.cost)}
                 {b.unpriced && (
-                  <span style={muted} title="some of it is of a model without a price">
+                  <span style={muted} title={t("unpricedMark")}>
                     {" "}
                     +
                   </span>
@@ -62,6 +82,9 @@ function Table({ title, buckets }: { title: string; buckets: UsageBucket[] }) {
 }
 
 export default function UsagePage() {
+  const t = useTranslations("usage");
+  const format = useFormatter();
+  const { tokens, dollars } = useAmounts();
   const [days, setDays] = useState(30);
   const [user, setUser] = useState<string | undefined>(undefined);
   // What was loaded, and for which window and user: other data than the
@@ -94,14 +117,14 @@ export default function UsagePage() {
 
   return (
     <div className="mx-auto grid max-w-4xl gap-6 px-4 py-8">
-      <h1 className="display-h2">usage</h1>
+      <h1 className="display-h2">{t("title")}</h1>
       {error && (
         <p className="card px-4 py-3 text-sm" role="alert" style={{ color: "var(--color-ruby)" }}>
           {error}
         </p>
       )}
       <div className="flex flex-wrap items-center gap-3 text-sm">
-        <span style={muted}>window (UTC days):</span>
+        <span style={muted}>{t("window")}</span>
         {WINDOWS.map((w) => (
           <button
             key={w.days}
@@ -112,7 +135,7 @@ export default function UsagePage() {
               textDecoration: w.days === days ? "underline" : "none",
             }}
           >
-            {w.label}
+            {t(`windows.${w.label}`)}
           </button>
         ))}
         {everyone && (
@@ -121,10 +144,10 @@ export default function UsagePage() {
             style={{ maxWidth: 220 }}
             value={user ?? ""}
             onChange={(e) => setUser(e.target.value || undefined)}
-            aria-label="whose usage"
+            aria-label={t("whose")}
           >
-            <option value="">mine</option>
-            <option value="all">everyone</option>
+            <option value="">{t("mine")}</option>
+            <option value="all">{t("everyone")}</option>
             {users.map((u) => (
               <option key={u.user_id} value={u.user_id}>
                 {u.display_name}
@@ -136,7 +159,7 @@ export default function UsagePage() {
       {view === null ? (
         !error && (
           <p className="card px-4 py-6 text-sm" style={muted}>
-            loading…
+            {t("loading")}
           </p>
         )
       ) : (
@@ -144,56 +167,49 @@ export default function UsagePage() {
           <section className="card-elevated grid grid-cols-3 gap-4 px-4 py-3">
             <div>
               <p className="text-xs uppercase tracking-wider" style={muted}>
-                cost
+                {t("cost")}
               </p>
               <p className="text-xl tabular">{dollars(view.cost)}</p>
             </div>
             <div>
               <p className="text-xs uppercase tracking-wider" style={muted}>
-                tokens
+                {t("tokens")}
               </p>
               <p className="text-xl tabular">{tokens(view.tokens)}</p>
             </div>
             <div>
               <p className="text-xs uppercase tracking-wider" style={muted}>
-                calls
+                {t("calls")}
               </p>
-              <p className="text-xl tabular">{view.calls}</p>
+              <p className="text-xl tabular">{format.number(view.calls)}</p>
             </div>
           </section>
           <div className="grid gap-1 text-xs" style={muted}>
             {view.unpriced_tokens > 0 && (
               <p>
-                {tokens(view.unpriced_tokens)} tokens are of models without a price, and not in the cost: give a
-                model a <span className="font-mono">price</span> in{" "}
-                <span className="font-mono">[[llm.models]]</span> in the gateway&apos;s config.toml (dollars per
-                million tokens). Costs use the prices set now.
+                {t.rich("unpriced", {
+                  tokens: tokens(view.unpriced_tokens),
+                  code: (chunks) => <span className="font-mono">{chunks}</span>,
+                })}
               </p>
             )}
             {view.unsettled_calls > 0 && (
-              <p>
-                {view.unsettled_calls} {view.unsettled_calls === 1 ? "call is" : "calls are"} still running or got no
-                usage from the provider, and {view.unsettled_calls === 1 ? "counts" : "count"} at what was reserved
-                for {view.unsettled_calls === 1 ? "it" : "them"}, the most.
-              </p>
+              <p>{t("unsettled", { count: view.unsettled_calls })}</p>
             )}
             {view.searches > 0 && (
-              <p>
-                {view.searches} {view.searches === 1 ? "search" : "searches"} through a search backend, not counted
-                here.
-              </p>
+              <p>{t("searches", { count: view.searches })}</p>
             )}
           </div>
           {view.calls === 0 ? (
             <p className="card px-4 py-6 text-sm" style={muted}>
-              No model calls in this window.
+              {t("noCalls")}
             </p>
           ) : (
             <>
-              <Table title="by day" buckets={view.by_day} />
-              <Table title="by agent" buckets={view.by_agent} />
-              <Table title="by model" buckets={view.by_model} />
-              <Table title="by user" buckets={view.by_user} />
+              <Table title={t("byDay")} buckets={view.by_day} />
+              <Table title={t("byAgent")} buckets={view.by_agent} />
+              <Table title={t("byModel")} buckets={view.by_model} />
+              <Table title={t("byUser")} buckets={view.by_user} />
             </>
           )}
         </>

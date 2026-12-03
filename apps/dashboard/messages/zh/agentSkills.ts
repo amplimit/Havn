@@ -1,5 +1,42 @@
 import type { Dictionary } from "@/messages";
 
-const agentSkills = {} as const satisfies Dictionary["agentSkills"];
+const agentSkills = {
+  back: "← 返回聊天",
+  title: "技能与整理器日志",
+  intro: "Agent 可用的技能，以及整理器合并或归档过哪些技能的历史。",
+  loading: "加载中…",
+  pinStopped: "请先启动 Agent 再更改置顶：skills_index 只允许单一写入者。",
+  neverStarted: {
+    title: "Agent 从未启动过",
+    body: "Agent 首次运行时会为技能建立索引。启动 Agent 后再回来查看。",
+  },
+  active: {
+    heading: "活跃技能 <muted>（{count}）</muted>",
+    empty: "没有安装任何技能。",
+    used: "已使用 {count} 次",
+    lastUsed: "最近：{date}",
+    pin: "置顶",
+    unpin: "取消置顶",
+    pinTitle: "标记为关键技能：整理器会跳过它。",
+    unpinTitle: "让整理器重新考虑这个技能。",
+  },
+  archived: {
+    heading: "已归档（审计） <muted>（{count}）</muted>",
+    body: "整理器已停用的技能。文件已移到<code>.archive/</code>；记录仍然保留，以便查看这条轨迹。",
+  },
+  curator: {
+    heading: "整理器日志 <muted>（{count}）</muted>",
+    empty: "整理器还没有为这个 Agent 运行过。它每 7 天运行一次，前提是 Agent 已空闲至少 2 小时。",
+    size: "{size} 字节",
+  },
+  sources: {
+    bundled: "内置",
+    bundledTitle: "随 havn 提供：不受整理器影响",
+    workspace: "工作区",
+    workspaceTitle: "安装在这个工作区中",
+  },
+  pinned: "已置顶",
+  pinnedTitle: "已置顶：整理器不会归档或合并这个技能",
+} as const satisfies Dictionary["agentSkills"];
 
 export default agentSkills;

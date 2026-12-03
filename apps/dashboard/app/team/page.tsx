@@ -6,6 +6,7 @@
  */
 
 import { useEffect, useState } from "react";
+import { useFormatter, useTranslations } from "use-intl";
 import { useRouter, useSearchParams } from "next/navigation";
 import { api, type TeamView } from "@/lib/api";
 import { confirmed } from "@/components/Confirm";
@@ -16,6 +17,8 @@ export default function TeamOverviewPage() {
 }
 
 function TeamOverview({ id }: { id: string }) {
+  const t = useTranslations("team.overview");
+  const format = useFormatter();
   const router = useRouter();
   const [team, setTeam] = useState<TeamView | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -25,8 +28,8 @@ function TeamOverview({ id }: { id: string }) {
     let cancelled = false;
     (async () => {
       try {
-        const t = await api.teams.get(id);
-        if (!cancelled) setTeam(t);
+        const found = await api.teams.get(id);
+        if (!cancelled) setTeam(found);
       } catch (e) {
         if (!cancelled)
           setError(e instanceof Error ? e.message : String(e));
@@ -44,8 +47,8 @@ function TeamOverview({ id }: { id: string }) {
       return;
     }
     try {
-      const t = await api.teams.rename(id, renaming.trim());
-      setTeam(t);
+      const renamed = await api.teams.rename(id, renaming.trim());
+      setTeam(renamed);
       setRenaming(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -55,9 +58,9 @@ function TeamOverview({ id }: { id: string }) {
   async function onDelete() {
     if (
       !(await confirmed({
-        title: `Delete the team ${team?.name ?? ""}?`,
-        body: "Its members and roles go with it. Agents of its members keep their data and belong to no team.",
-        action: "delete team",
+        title: t("deleteTitle", { name: team?.name ?? "" }),
+        body: t("deleteConfirmBody"),
+        action: t("deleteTeam"),
         danger: true,
         typeToConfirm: team?.name,
       }))
@@ -92,7 +95,7 @@ function TeamOverview({ id }: { id: string }) {
         className="card px-4 py-6 text-sm"
         style={{ color: "var(--color-body)" }}
       >
-        loading…
+        {t("loading")}
       </div>
     );
   }
@@ -100,28 +103,34 @@ function TeamOverview({ id }: { id: string }) {
   return (
     <div className="grid gap-6">
       <section className="card px-4 py-4">
-        <h2 className="display-h3 mb-3">about</h2>
+        <h2 className="display-h3 mb-3">{t("about")}</h2>
         <dl className="grid grid-cols-[120px_1fr] gap-y-2 text-sm">
-          <dt style={{ color: "var(--color-body)" }}>id</dt>
+          <dt style={{ color: "var(--color-body)" }}>{t("id")}</dt>
           <dd className="font-mono">{team.id}</dd>
-          <dt style={{ color: "var(--color-body)" }}>created</dt>
-          <dd>{new Date(team.created_at).toUTCString()}</dd>
-          <dt style={{ color: "var(--color-body)" }}>your role</dt>
-          <dd>{team.is_admin ? "admin" : "member"}</dd>
+          <dt style={{ color: "var(--color-body)" }}>{t("created")}</dt>
+          <dd>
+            {format.dateTime(new Date(team.created_at), {
+              dateStyle: "full",
+              timeStyle: "long",
+              timeZone: "UTC",
+            })}
+          </dd>
+          <dt style={{ color: "var(--color-body)" }}>{t("yourRole")}</dt>
+          <dd>{team.is_admin ? t("admin") : t("member")}</dd>
         </dl>
       </section>
 
       {team.is_admin && (
         <>
           <section className="card px-4 py-4">
-            <h2 className="display-h3 mb-3">rename</h2>
+            <h2 className="display-h3 mb-3">{t("rename")}</h2>
             {renaming === null ? (
               <button
                 type="button"
                 onClick={() => setRenaming(team.name)}
                 className="btn-ghost"
               >
-                rename team
+                {t("renameTeam")}
               </button>
             ) : (
               <form onSubmit={onRename} className="flex items-end gap-3">
@@ -135,14 +144,14 @@ function TeamOverview({ id }: { id: string }) {
                   }}
                 />
                 <button type="submit" className="btn-primary">
-                  save
+                  {t("save")}
                 </button>
                 <button
                   type="button"
                   className="btn-ghost"
                   onClick={() => setRenaming(null)}
                 >
-                  cancel
+                  {t("cancel")}
                 </button>
               </form>
             )}
@@ -153,12 +162,10 @@ function TeamOverview({ id }: { id: string }) {
             style={{ borderColor: "rgba(234, 34, 97, 0.3)" }}
           >
             <h2 className="display-h3 mb-3" style={{ color: "var(--color-ruby)" }}>
-              danger zone
+              {t("dangerZone")}
             </h2>
             <p className="mb-3 text-sm" style={{ color: "var(--color-body)" }}>
-              Delete this team. Members, team-scoped roles, and team
-              credentials cascade. Agents owned by members keep their
-              workspace; only their team_id is cleared.
+              {t("deleteBody")}
             </p>
             <button
               type="button"
@@ -169,7 +176,7 @@ function TeamOverview({ id }: { id: string }) {
                 borderColor: "var(--color-ruby)",
               }}
             >
-              delete team
+              {t("deleteTeam")}
             </button>
           </section>
         </>

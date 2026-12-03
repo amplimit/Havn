@@ -156,9 +156,10 @@ mod tests {
         assert_eq!(set.language.as_deref(), Some("zh"));
         let Json(view) = get(State(state.clone()), me()).await.expect("me");
         assert_eq!(view.language.as_deref(), Some("zh"));
-        language_put(State(state.clone()), me(), put(None))
+        let Json(cleared) = language_put(State(state.clone()), me(), put(None))
             .await
             .expect("clear");
+        assert_eq!(cleared.language, None);
         let Json(view) = get(State(state), me()).await.expect("me");
         assert_eq!(view.language, None);
     }

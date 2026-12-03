@@ -987,19 +987,8 @@ export type DreamingDefaultsView = {
   editable: boolean;
 };
 
-/** How often a dreaming pass may run, in hours: `0` never. */
-export const DREAMING_EVERY: { hours: number; label: string }[] = [
-  { hours: 0, label: "never" },
-  { hours: 6, label: "every 6 hours" },
-  { hours: 24, label: "every day" },
-  { hours: 72, label: "every 3 days" },
-  { hours: 168, label: "every week" },
-];
-
-/** What `hours` between dreaming passes reads as. */
-export function dreamingEvery(hours: number): string {
-  return DREAMING_EVERY.find((c) => c.hours === hours)?.label ?? `every ${hours} hours`;
-}
+/** How often a dreaming pass may run, in hours, as the pages offer it: `0` never. */
+export const DREAMING_EVERY: readonly number[] = [0, 6, 24, 72, 168];
 
 /** The gateway's workspace browsing switch. */
 export type BrowseView = {
