@@ -603,9 +603,12 @@ function ThinkingEditor({
           aria-label={t("thinking.aria", { id: entry.id })}
         >
           <option value="none">{t("thinking.none")}</option>
-          <option value="toggle">{t("thinking.toggle")}</option>
+          {/* `claude` takes an effort only. */}
+          {speaks !== "claude-cli" && <option value="toggle">{t("thinking.toggle")}</option>}
           <option value="effort">{t("thinking.effort")}</option>
-          {speaks !== "openai" && <option value="budget">{t("thinking.budget")}</option>}
+          {speaks !== "openai" && speaks !== "claude-cli" && (
+            <option value="budget">{t("thinking.budget")}</option>
+          )}
         </select>
       </label>
       {(style === "effort" || style === "budget") && (

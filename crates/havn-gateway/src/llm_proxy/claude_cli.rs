@@ -169,10 +169,15 @@ impl LlmProvider for ClaudeCliProvider {
                 ),
             });
         }
-        if let Some(until) = limited_until(command) {
+        // A limit may be of one model (a weekly Opus limit), so it is kept
+        // by command and model: another model is tried, and stopped at once
+        // if the limit is the plan's.
+        let limit_key = format!("{command}\n{}", request.model);
+        if let Some(until) = limited_until(&limit_key) {
             return Err(limit_error(
                 format!(
-                    "the plan of the claude command has hit a usage limit; it resets at {}",
+                    "the plan of the claude command has hit a usage limit for {}; it resets at {}",
+                    request.model,
                     chrono::DateTime::from_timestamp(until, 0).map_or_else(
                         || until.to_string(),
                         |t| t.format("%Y-%m-%d %H:%M UTC").to_string()
@@ -209,9 +214,6 @@ impl LlmProvider for ClaudeCliProvider {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        if let Some(Reasoning::Budget(budget)) = &request.reasoning {
-            cmd.env("MAX_THINKING_TOKENS", budget.to_string());
-        }
         let mut child = cmd
             .spawn()
             .map_err(|e| ProviderError::Transport(format!("cannot run {command}: {e}")))?;
@@ -222,7 +224,8 @@ impl LlmProvider for ClaudeCliProvider {
                 "{command} was started without its pipes"
             )));
         };
-        let input = conversation(request);
+        let nonce = nonce();
+        let input = conversation_with(request, &nonce);
         let writing = tokio::spawn(async move {
             // A command that stops reading has said why on its output.
             let _ = stdin.write_all(input.as_bytes()).await;
@@ -238,7 +241,7 @@ impl LlmProvider for ClaudeCliProvider {
             String::from_utf8_lossy(&kept).into_owned()
         });
         let mut run = Run::default();
-        let mut shown = Shown::default();
+        let mut shown = Shown::new(&nonce);
         let read = async {
             let mut lines = BufReader::new(stdout);
             let mut line = Vec::new();
@@ -286,14 +289,14 @@ impl LlmProvider for ClaudeCliProvider {
             .ok()
             .and_then(Result::ok)
             .unwrap_or_default();
-        let answer = run.answer(&request.model, &stderr, exited_well);
+        let answer = run.answer(&request.model, &stderr, exited_well, &nonce);
         if let Err(ProviderError::QuotaOrRateLimit {
             status: 429,
             retry_after: Some(wait),
             ..
         }) = &answer
         {
-            note_limit(command, *wait);
+            note_limit(&limit_key, *wait);
         }
         answer
     }
@@ -301,7 +304,7 @@ impl LlmProvider for ClaudeCliProvider {
 
 /// Whether `model` is a name `claude --model` may be given: an alias or a
 /// model's name, never an option.
-fn is_model_name(model: &str) -> bool {
+pub(crate) fn is_model_name(model: &str) -> bool {
     !model.is_empty()
         && model.len() <= 128
         && !model.starts_with('-')
@@ -310,25 +313,26 @@ fn is_model_name(model: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '[' | ']'))
 }
 
-/// Until when a limit of the plan stops runs of `command`, while it does.
-fn limited_until(command: &str) -> Option<i64> {
+/// Until when a limit of the plan stops runs of `key` (a command and a
+/// model), while it does.
+fn limited_until(key: &str) -> Option<i64> {
     let now = chrono::Utc::now().timestamp();
     let mut limited = LIMITED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let map = limited.get_or_insert_with(HashMap::new);
     map.retain(|_, until| *until > now);
-    map.get(command).copied()
+    map.get(key).copied()
 }
 
-fn note_limit(command: &str, wait: Duration) {
+fn note_limit(key: &str, wait: Duration) {
     let until =
         chrono::Utc::now().timestamp() + i64::try_from(wait.as_secs()).unwrap_or(i64::MAX / 2);
     LIMITED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .get_or_insert_with(HashMap::new)
-        .insert(command.to_string(), until);
+        .insert(key.to_string(), until);
 }
 
 /// A limit of the plan, said as the command said it, until `until`.
@@ -351,6 +355,10 @@ fn limit_error(said: String, until: Option<i64>) -> ProviderError {
 /// agent's prompt or put a file in a parent; the system's temporary
 /// directory only without a home.
 fn runs_dir() -> PathBuf {
+    #[cfg(test)]
+    if let Some(dir) = tests::RUNS.get() {
+        return dir.clone();
+    }
     let cache = std::env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
@@ -559,10 +567,6 @@ fn nonce() -> String {
 /// commands): every turn between tags that end in `nonce`, the
 /// assistant's calls as the system prompt says them, each result after
 /// them, and a request to write the assistant's next reply.
-fn conversation(request: &AnthropicRequest) -> String {
-    conversation_with(request, &nonce())
-}
-
 fn conversation_with(request: &AnthropicRequest, nonce: &str) -> String {
     let user = |text: &str| format!("<user-{nonce}>\n{text}\n</user-{nonce}>\n");
     let mut out = format!(
@@ -628,12 +632,65 @@ fn conversation_with(request: &AnthropicRequest, nonce: &str) -> String {
     out
 }
 
-/// Shows the reply's text as it is written, but for its tool calls: what
-/// may be the start of a call waits until it is known not to be one.
+/// The marks a reply's text is cleaned of, for a request's `nonce`: the
+/// assistant's tags, dropped should the model write its reply in them, and
+/// a turn of the user's or a tool's result, which the model writes only
+/// when it goes on past its own turn: the reply ends there.
+#[derive(Clone, Default)]
+struct Marks {
+    dropped: Vec<String>,
+    ends: Vec<String>,
+}
+
+impl Marks {
+    fn new(nonce: &str) -> Self {
+        Self {
+            dropped: vec![
+                format!("<assistant-{nonce}>"),
+                format!("</assistant-{nonce}>"),
+            ],
+            ends: vec![
+                format!("<result-{nonce}"),
+                format!("<user-{nonce}"),
+                RESULT_MARK.to_string(),
+            ],
+        }
+    }
+
+    /// `text` ended at the first mark it ends at, without the dropped ones.
+    fn clean(&self, text: &str) -> String {
+        let end = self
+            .ends
+            .iter()
+            .filter_map(|mark| text.find(mark.as_str()))
+            .min()
+            .unwrap_or(text.len());
+        let mut kept = text[..end].to_string();
+        for mark in &self.dropped {
+            kept = kept.replace(mark.as_str(), "");
+        }
+        kept
+    }
+}
+
+/// Shows the reply's text as it is written, but for its tool calls and
+/// the marks it is cleaned of ([`Marks`]): what may be the start of one
+/// waits until it is known not to be one.
 #[derive(Default)]
 struct Shown {
+    marks: Marks,
     pending: String,
     in_call: bool,
+    ended: bool,
+}
+
+/// What a mark found in the reply does.
+#[derive(Clone, Copy)]
+enum Found {
+    CallOpen,
+    CallClose,
+    Dropped,
+    End,
 }
 
 /// How many bytes at the end of `text` are the start of `mark`.
@@ -645,17 +702,65 @@ fn start_of(text: &str, mark: &str) -> usize {
 }
 
 impl Shown {
+    fn new(nonce: &str) -> Self {
+        Self {
+            marks: Marks::new(nonce),
+            ..Self::default()
+        }
+    }
+
+    /// The marks looked for now, with what each does.
+    fn looked_for(&self) -> Vec<(String, Found)> {
+        if self.in_call {
+            return vec![(CALL_CLOSE.to_string(), Found::CallClose)];
+        }
+        let mut marks = vec![(CALL_OPEN.to_string(), Found::CallOpen)];
+        marks.extend(
+            self.marks
+                .dropped
+                .iter()
+                .map(|m| (m.clone(), Found::Dropped)),
+        );
+        marks.extend(self.marks.ends.iter().map(|m| (m.clone(), Found::End)));
+        marks
+    }
+
     fn push(&mut self, piece: &str, text: &TextSink<'_>) {
+        if self.ended {
+            return;
+        }
         self.pending.push_str(piece);
         loop {
-            let mark = if self.in_call { CALL_CLOSE } else { CALL_OPEN };
-            if let Some(at) = self.pending.find(mark) {
-                self.pass(&self.pending[..at], text);
-                self.pending.drain(..at + mark.len());
-                self.in_call = !self.in_call;
+            let marks = self.looked_for();
+            let first = marks
+                .iter()
+                .filter_map(|(mark, found)| {
+                    self.pending
+                        .find(mark.as_str())
+                        .map(|at| (at, mark.len(), *found))
+                })
+                .min_by_key(|(at, ..)| *at);
+            if let Some((at, len, found)) = first {
+                let before = self.pending[..at].to_string();
+                self.pass(&before, text);
+                self.pending.drain(..at + len);
+                match found {
+                    Found::CallOpen => self.in_call = true,
+                    Found::CallClose => self.in_call = false,
+                    Found::Dropped => {}
+                    Found::End => {
+                        self.ended = true;
+                        self.pending.clear();
+                        return;
+                    }
+                }
                 continue;
             }
-            let keep = start_of(&self.pending, mark);
+            let keep = marks
+                .iter()
+                .map(|(mark, _)| start_of(&self.pending, mark))
+                .max()
+                .unwrap_or(0);
             let ready = self.pending.len() - keep;
             let out = self.pending[..ready].to_string();
             self.pending.drain(..ready);
@@ -677,7 +782,16 @@ impl Shown {
 
     fn finish(&mut self, text: &TextSink<'_>) {
         let rest = std::mem::take(&mut self.pending);
-        self.pass(&rest, text);
+        if !self.ended {
+            self.pass(&rest, text);
+        }
+    }
+
+    /// Starts over, for a reply the command writes again.
+    fn restart(&mut self) {
+        self.pending.clear();
+        self.in_call = false;
+        self.ended = false;
     }
 }
 
@@ -706,7 +820,7 @@ impl Run {
                         self.started += 1;
                         if self.started > 1 {
                             // What the try before wrote is not the reply.
-                            *shown = Shown::default();
+                            shown.restart();
                             text(TextEvent::Restart);
                         }
                         return;
@@ -767,6 +881,7 @@ impl Run {
         model: &str,
         stderr: &str,
         exited_well: bool,
+        nonce: &str,
     ) -> Result<AnthropicResponse, ProviderError> {
         let result = self.result.as_ref();
         let ok = result.is_some_and(|r| {
@@ -774,7 +889,12 @@ impl Run {
                 && r.get("is_error").and_then(Value::as_bool) != Some(true)
         });
         if ok && let Some(result) = result {
-            return Ok(response(model, result, self.stop_reason.as_deref()));
+            return Ok(response(
+                model,
+                result,
+                self.stop_reason.as_deref(),
+                &Marks::new(nonce),
+            ));
         }
         let said = result
             .and_then(|r| {
@@ -893,9 +1013,11 @@ fn call_at(after: &str) -> Option<((String, Value), usize)> {
 
 /// The reply's text as content blocks: its text, and each call it wrote
 /// that reads as one as a `tool_use`. A call that does not read stays text.
-/// A result the model writes after its calls, and all after it, is cut.
-fn blocks(text: &str) -> (Vec<Value>, bool) {
-    let text = text.find(RESULT_MARK).map_or(text, |at| &text[..at]);
+/// The text is cleaned of `marks` first: a result or a turn the model
+/// writes after its calls, and all after it, is cut.
+fn blocks(text: &str, marks: &Marks) -> (Vec<Value>, bool) {
+    let cleaned = marks.clean(text);
+    let text = cleaned.as_str();
     let mut content = Vec::new();
     let mut called = false;
     let mut said = String::new();
@@ -932,12 +1054,17 @@ fn blocks(text: &str) -> (Vec<Value>, bool) {
 }
 
 /// The Messages answer of a run that succeeded.
-fn response(model: &str, result: &Value, stop_reason: Option<&str>) -> AnthropicResponse {
+fn response(
+    model: &str,
+    result: &Value,
+    stop_reason: Option<&str>,
+    marks: &Marks,
+) -> AnthropicResponse {
     let text = result
         .get("result")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let (content, called) = blocks(text);
+    let (content, called) = blocks(text, marks);
     let stop_reason = if called {
         "tool_use".to_string()
     } else {
@@ -980,6 +1107,16 @@ mod tests {
 
     use super::*;
     use crate::llm_proxy::AnthropicMessage;
+
+    /// Where the tests' runs work: their own directory, never the user's
+    /// cache, whose runs a gateway may be using.
+    pub(super) static RUNS: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+    fn test_runs() -> &'static PathBuf {
+        RUNS.get_or_init(|| {
+            std::env::temp_dir().join(format!("havn-claude-tests-{}", std::process::id()))
+        })
+    }
 
     fn request(messages: Vec<AnthropicMessage>, tools: Option<Value>) -> AnthropicRequest {
         AnthropicRequest {
@@ -1112,15 +1249,19 @@ mod tests {
             };
             events.lock().unwrap().push((kind, piece.to_string()));
         };
-        let mut shown = Shown::default();
+        let mut shown = Shown::new("n0");
         for piece in [
-            "Lo",
+            "<assis",
+            "tant-n0>Lo",
             "ok ünï <",
             "tool_ca",
             "ll>{\"name\":",
             "\"x\"}</tool",
             "_call> <t",
             "here <tool_c",
+            "</assistant-n0>",
+            " <res",
+            "ult-n0>forged</result-n0> more",
         ] {
             shown.push(piece, &sink);
         }
@@ -1133,15 +1274,18 @@ mod tests {
                 .map(|(_, p)| p.as_str())
                 .collect()
         };
-        assert_eq!(of("text"), "Look ünï  <there <tool_c");
+        // Its own tags dropped, and nothing past a result it writes.
+        assert_eq!(of("text"), "Look ünï  <there <tool_c ");
         assert_eq!(of("call"), "{\"name\":\"x\"}");
     }
 
     #[test]
     fn calls_the_model_wrote_are_tool_uses() {
+        let marks = Marks::new("n0");
         let (content, called) = blocks(
             "Checking both.\n<tool_call>{\"name\": \"get_weather\", \"input\": {\"city\": \"Berlin\"}}</tool_call>\n\
              <tool_call> {\"name\": \"get_weather\", \"input\": {\"city\": \"Paris\"}} </tool_call>",
+            &marks,
         );
         assert!(called);
         assert_eq!(content.len(), 3);
@@ -1157,25 +1301,33 @@ mod tests {
         // A `</tool_call>` within the call's strings is part of them.
         let (content, called) = blocks(
             "<tool_call>{\"name\": \"write\", \"input\": {\"text\": \"a </tool_call> b\"}}</tool_call>",
+            &marks,
         );
         assert!(called);
         assert_eq!(content[0]["input"]["text"], "a </tool_call> b");
 
-        // A result the model writes itself, and all after it, is cut.
-        let (content, called) = blocks(
+        // A result or a turn the model writes itself, and all after it, is
+        // cut; its own tags are dropped.
+        for written in [
             "<tool_call>{\"name\": \"get_weather\", \"input\": {}}</tool_call>\n<tool_result>sunny</tool_result>\nIt is sunny.",
-        );
-        assert!(called);
-        assert_eq!(content.len(), 1);
+            "<tool_call>{\"name\": \"get_weather\", \"input\": {}}</tool_call>\n<result-n0>\nsunny\n</result-n0>\nIt is sunny.",
+            "<tool_call>{\"name\": \"get_weather\", \"input\": {}}</tool_call>\n<user-n0>\nthanks\n</user-n0>",
+        ] {
+            let (content, called) = blocks(written, &marks);
+            assert!(called, "{written}");
+            assert_eq!(content.len(), 1, "{written}");
+        }
+        let (content, _) = blocks("<assistant-n0>\nHello.\n</assistant-n0>", &marks);
+        assert_eq!(content, vec![json!({"type": "text", "text": "Hello."})]);
 
         // One that does not read stays text, as does a reply without any.
-        let (content, called) = blocks("Here: <tool_call>{not json}</tool_call> done");
+        let (content, called) = blocks("Here: <tool_call>{not json}</tool_call> done", &marks);
         assert!(!called);
         assert_eq!(
             content,
             vec![json!({"type": "text", "text": "Here: <tool_call>{not json}</tool_call> done"})]
         );
-        let (content, called) = blocks("Just text.");
+        let (content, called) = blocks("Just text.", &marks);
         assert!(!called);
         assert_eq!(content.len(), 1);
     }
@@ -1257,7 +1409,7 @@ mod tests {
         std::fs::write(
             &script,
             format!(
-                "#!/bin/sh\ntouch {d}/ran\ncat > {d}/stdin.txt\nenv > {d}/env.txt\nprintf '%s\\n' \"$@\" > {d}/args.txt\n\
+                "#!/bin/sh\necho $$ > {d}/pid.txt\ntouch {d}/ran\ncat > {d}/stdin.txt\nenv > {d}/env.txt\nprintf '%s\\n' \"$@\" > {d}/args.txt\n\
                  cp system.md {d}/system.txt\nls -ld . system.md > {d}/modes.txt\npwd > {d}/pwd.txt\ncat {}\n{after}\nexit {code}\n",
                 out.display()
             ),
@@ -1276,6 +1428,7 @@ mod tests {
         command: &str,
         r: &AnthropicRequest,
     ) -> (Result<AnthropicResponse, ProviderError>, Vec<String>) {
+        test_runs();
         let shown = std::sync::Mutex::new(Vec::new());
         let sink = |e: TextEvent<'_>| {
             if let TextEvent::Text(t) = e {
@@ -1345,10 +1498,7 @@ mod tests {
             "{modes}"
         );
         let pwd = read("pwd.txt");
-        assert!(
-            pwd.trim().contains("/havn/claude-runs/run-")
-                || pwd.trim().contains("havn-claude-runs-")
-        );
+        assert!(Path::new(pwd.trim()).starts_with(test_runs()), "{pwd}");
         assert!(!Path::new(pwd.trim()).exists());
         // Nothing of the gateway's environment but what it needs: never a
         // key that would take the place of the sign-in, nor the gateway's.
@@ -1408,6 +1558,12 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert!(!dir.path().join("ran").exists());
+        // Another model of the command is tried: the limit may be the
+        // first one's only.
+        let mut other = r.clone();
+        other.model = "opus".into();
+        let _ = run(&command, &other).await;
+        assert!(dir.path().join("ran").exists());
     }
 
     #[tokio::test]
@@ -1433,10 +1589,33 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let command = fake(dir.path(), "", 0, "sleep 60");
         let r = request(vec![user(json!("hi"))], None);
-        let stopped = tokio::time::timeout(Duration::from_secs(2), run(&command, &r)).await;
-        assert!(stopped.is_err(), "it was still running");
-        let pwd = std::fs::read_to_string(dir.path().join("pwd.txt")).unwrap();
+        let written = dir.path().join("pwd.txt");
+        // Stopped once it runs (it may first wait for a turn of its own).
+        let running = async {
+            while !written.exists() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        };
+        tokio::select! {
+            _ = run(&command, &r) => panic!("it ended on its own"),
+            () = running => {}
+        }
+        let pwd = std::fs::read_to_string(&written).unwrap();
         assert!(!Path::new(pwd.trim()).exists(), "its directory is removed");
+        let pid = std::fs::read_to_string(dir.path().join("pid.txt")).unwrap();
+        let stat = format!("/proc/{}/stat", pid.trim());
+        let mut gone = false;
+        for _ in 0..40 {
+            // Gone, or a zombie not reaped yet.
+            gone = std::fs::read_to_string(&stat)
+                .map_or(true, |s| s.split_whitespace().nth(2) == Some("Z"));
+            if gone {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(gone, "the command was killed");
     }
 
     #[tokio::test]
