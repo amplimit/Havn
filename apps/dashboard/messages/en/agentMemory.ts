@@ -175,7 +175,7 @@ const agentMemory = {
     listSeparator: ", ",
     earlierVersions: "earlier versions ({count})",
     version:
-      "written {written} {by, select, owner {by you} other {by the agent}}, {end, select, replaced {replaced} other {forgotten}} {ended}",
+      "written {written} {by, select, owner {by you} other {by the agent}}, {end, select, replaced {replaced} forgotten {forgotten} other {{end}}} {ended}",
     editFromVersion: "edit from this version",
     lastWritten: "[[{slug}]] · last written {when} {by, select, owner {by you} other {by the agent}}",
   },

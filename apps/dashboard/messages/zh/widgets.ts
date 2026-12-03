@@ -12,10 +12,10 @@ const widgets = {
     done: "（已完成）",
     toDo: "（待完成）",
     key: {
-      title: "添加 LLM 提供商密钥",
-      action: "添加密钥",
-      body: "你添加的密钥归你所有。如需共享，由团队管理员把它添加到团队的凭据中；之后成员的个人 Agent 和团队的 Agent 都可以使用。",
-      noneForDefault: "你的 Agent 可用的密钥中，没有 <strong>{provider}</strong> 的密钥，而它是默认模型 {model} 的提供商。",
+      title: "添加 LLM 提供商 API 密钥",
+      action: "添加 API 密钥",
+      body: "你添加的 API 密钥归你所有。如需共享，由团队管理员把它添加到团队的凭据中；之后成员的个人 Agent 和团队的 Agent 都可以使用。",
+      noneForDefault: "你的 Agent 可用的 API 密钥中，没有 <strong>{provider}</strong> 的，而它是默认模型 {model} 的提供商。",
     },
     model: {
       title: "列出模型",
@@ -31,9 +31,9 @@ const widgets = {
     },
     search: {
       title: "可选：让 Agent 搜索网页",
-      action: "添加搜索密钥",
+      action: "添加搜索 API 密钥",
       backend: "Agent 通过 {backend} 搜索。",
-      none: "添加 Brave、Tavily 或 Exa 的密钥作为网页搜索密钥；如果只有 OpenRouter 密钥和 <code>openrouter:</code> 模型，Agent 会通过 OpenRouter 搜索。",
+      none: "把 Brave、Tavily 或 Exa 的 API 密钥添加为网页搜索 API 密钥；如果只有 OpenRouter API 密钥和 <code>openrouter:</code> 模型，Agent 会通过 OpenRouter 搜索。",
     },
   },
   sheet: {

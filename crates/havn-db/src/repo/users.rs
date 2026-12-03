@@ -217,9 +217,14 @@ mod tests {
     #[tokio::test]
     async fn a_user_s_language_is_kept_until_cleared() {
         let pool = connect_in_memory().await.expect("connect");
-        let user = create(&pool, NewUser { display_name: "Ada" })
-            .await
-            .expect("create");
+        let user = create(
+            &pool,
+            NewUser {
+                display_name: "Ada",
+            },
+        )
+        .await
+        .expect("create");
         assert_eq!(language(&pool, user.id).await.expect("read"), None);
         set_language(&pool, user.id, Some("zh")).await.expect("set");
         assert_eq!(

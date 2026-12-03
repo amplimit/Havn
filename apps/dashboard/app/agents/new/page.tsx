@@ -103,6 +103,7 @@ export default function NewAgentPage() {
             required
             minLength={1}
             maxLength={64}
+            // eslint-disable-next-line no-restricted-syntax -- an example of what is typed, the same in every language
             placeholder="research-helper"
             value={name}
             onChange={(e) => setName(e.target.value)}

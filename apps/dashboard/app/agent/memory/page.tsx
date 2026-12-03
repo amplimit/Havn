@@ -54,6 +54,12 @@ export default function MemoryPage() {
 
 function Memory({ id }: { id: string }) {
   const t = useTranslations("agentMemory");
+  // For answers that come after a render: a language chosen meanwhile is
+  // not a reason to read again.
+  const words = useRef(t);
+  useEffect(() => {
+    words.current = t;
+  }, [t]);
   const router = useRouter();
   // Facts or topic pages, as the address says (#pages).
   const [view, setView] = useState<"facts" | "pages">("facts");
@@ -78,9 +84,9 @@ function Memory({ id }: { id: string }) {
         setPages(r.pages);
         setPagesError(null);
       },
-      (e: unknown) => setPagesError(unreadable(e, t)),
+      (e: unknown) => setPagesError(unreadable(e, words.current)),
     );
-  }, [id, t]);
+  }, [id]);
   useEffect(() => {
     let cancelled = false;
     api.memory.pages(id).then(
@@ -88,7 +94,7 @@ function Memory({ id }: { id: string }) {
         if (!cancelled) setPages(r.pages);
       },
       (e: unknown) => {
-        if (!cancelled) setPagesError(unreadable(e, t));
+        if (!cancelled) setPagesError(unreadable(e, words.current));
       },
     );
     api.memory.dreaming(id).then(
@@ -100,7 +106,7 @@ function Memory({ id }: { id: string }) {
     return () => {
       cancelled = true;
     };
-  }, [id, t]);
+  }, [id]);
 
   // While a pass runs, the tile looks again every few seconds.
   useEffect(() => {
@@ -814,6 +820,12 @@ function PageSheet({
   onChanged: () => void;
 }) {
   const t = useTranslations("agentMemory");
+  // For answers that come after a render: a language chosen meanwhile is
+  // not a reason to read again.
+  const words = useRef(t);
+  useEffect(() => {
+    words.current = t;
+  }, [t]);
   const format = useFormatter();
   /** A time, to the minute. */
   const when = (iso: string): string =>
@@ -844,9 +856,9 @@ function PageSheet({
     (which: string) =>
       api.memory.page(agentId, which).then(
         (v): [PageView | null, string | null] => [v, null],
-        (e: unknown): [PageView | null, string | null] => [null, unreadable(e, t)],
+        (e: unknown): [PageView | null, string | null] => [null, unreadable(e, words.current)],
       ),
-    [agentId, t],
+    [agentId],
   );
 
   useEffect(() => {
@@ -1016,6 +1028,7 @@ function PageSheet({
                 className="input font-mono"
                 value={draft.slug}
                 onChange={(e) => keep("", { ...draft, slug: e.target.value })}
+                // eslint-disable-next-line no-restricted-syntax -- an example of what is typed, the same in every language
                 placeholder="kestrel-hosting"
                 pattern="[a-z0-9]([a-z0-9-]*[a-z0-9])?"
                 maxLength={64}

@@ -8,10 +8,19 @@
  * the agent.
  */
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useSyncExternalStore } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { IntlProvider, type Messages } from "use-intl";
 import { api } from "@/lib/api";
-import { chosen, current, isLanguage, keep, onChange } from "@/lib/language";
+import {
+  chosen,
+  current,
+  formattingLocale,
+  isLanguage,
+  keep,
+  noteUnsaved,
+  onChange,
+  unsaved,
+} from "@/lib/language";
 import { messages, type Language } from "@/messages";
 
 type LanguageChoice = {
@@ -34,17 +43,40 @@ export function useLanguage(): LanguageChoice {
 /** The time zone dates and times are shown in: the browser's, as before. */
 const TIME_ZONE = typeof Intl === "undefined" ? "UTC" : Intl.DateTimeFormat().resolvedOptions().timeZone;
 
+/** Tell the gateway the user's choice; until it takes it, it is noted here as not taken. */
+function tell(language: Language | null) {
+  noteUnsaved(true);
+  api.setLanguage(language).then(
+    () => {
+      if (chosen() === language) noteUnsaved(false);
+    },
+    () => {
+      // Told again when the dashboard next opens.
+    },
+  );
+}
+
 export function LanguageProvider({ children }: { children: React.ReactNode }) {
   // The static build is English; the browser then shows its own.
   const language = useSyncExternalStore(onChange, current, () => "en" as Language);
   const isChosen = useSyncExternalStore(onChange, () => chosen() !== null, () => false);
 
-  // The gateway's is the user's choice; this browser's is only a copy of it.
+  // Choices made on this page, so an answer asked for before one is not
+  // taken over it.
+  const choices = useRef(0);
+
+  // The gateway's is the user's choice; this browser's is only a copy of it,
+  // but for a choice the gateway has not taken yet, which it is told again.
   useEffect(() => {
     let cancelled = false;
+    const asked = choices.current;
     api.me().then(
       (me) => {
-        if (cancelled) return;
+        if (cancelled || choices.current !== asked) return;
+        if (unsaved()) {
+          tell(chosen());
+          return;
+        }
         const theirs = isLanguage(me.language) ? me.language : null;
         if (theirs !== chosen()) keep(theirs);
       },
@@ -62,10 +94,9 @@ export function LanguageProvider({ children }: { children: React.ReactNode }) {
   }, [language]);
 
   const choose = useCallback((next: Language | null) => {
+    choices.current += 1;
     keep(next);
-    void api.setLanguage(next).catch(() => {
-      // Kept in this browser; the gateway is told at the next choice.
-    });
+    tell(next);
   }, []);
 
   const choice = useMemo(() => ({ language, chosen: isChosen, choose }), [language, isChosen, choose]);
@@ -74,7 +105,7 @@ export function LanguageProvider({ children }: { children: React.ReactNode }) {
   // keys, arguments and tags.
   return (
     <LanguageContext.Provider value={choice}>
-      <IntlProvider locale={language} messages={messages[language] as Messages} timeZone={TIME_ZONE}>
+      <IntlProvider locale={formattingLocale(language)} messages={messages[language] as Messages} timeZone={TIME_ZONE}>
         {children}
       </IntlProvider>
     </LanguageContext.Provider>

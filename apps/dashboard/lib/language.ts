@@ -20,9 +20,32 @@ export function isLanguage(value: unknown): value is Language {
 export function chosen(): Language | null {
   try {
     const value = localStorage.getItem(LANGUAGE_KEY);
-    return isLanguage(value) ? value : value === null ? chosenHere : null;
+    return isLanguage(value) ? value : null;
   } catch {
     return chosenHere;
+  }
+}
+
+/** Where this browser notes a choice the gateway has not taken yet. */
+const UNSAVED_KEY = "havn.language.unsaved";
+let unsavedHere = false;
+
+/** Whether the choice here is one the gateway has not taken yet. */
+export function unsaved(): boolean {
+  try {
+    return localStorage.getItem(UNSAVED_KEY) === "1";
+  } catch {
+    return unsavedHere;
+  }
+}
+
+export function noteUnsaved(value: boolean) {
+  unsavedHere = value;
+  try {
+    if (value) localStorage.setItem(UNSAVED_KEY, "1");
+    else localStorage.removeItem(UNSAVED_KEY);
+  } catch {
+    // Noted for this page only.
   }
 }
 
@@ -47,7 +70,7 @@ export function onChange(listener: () => void): () => void {
 }
 
 /** The first of the browser's languages the dashboard is in; English otherwise. */
-function browserLanguage(): Language {
+export function browserLanguage(): Language {
   const tags = typeof navigator === "undefined" ? [] : (navigator.languages ?? [navigator.language]);
   for (const tag of tags) {
     const primary = tag.toLowerCase().split("-")[0];
@@ -58,4 +81,13 @@ function browserLanguage(): Language {
 
 export function current(): Language {
   return chosen() ?? browserLanguage();
+}
+
+/**
+ * The locale dates and numbers are written in: the browser's own for
+ * `language` (`en-GB` writes a date as en-GB does), else `language`.
+ */
+export function formattingLocale(language: Language): string {
+  const tags = typeof navigator === "undefined" ? [] : (navigator.languages ?? [navigator.language]);
+  return tags.find((tag) => tag.toLowerCase().split("-")[0] === language) ?? language;
 }

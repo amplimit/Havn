@@ -44,6 +44,12 @@ export default function WorkspacePage() {
 
 function Workspace({ id, path }: { id: string; path: string }) {
   const t = useTranslations("agentWorkspace");
+  // For answers that come after a render: a language chosen meanwhile is
+  // not a reason to read again.
+  const words = useRef(t);
+  useEffect(() => {
+    words.current = t;
+  }, [t]);
   const format = useFormatter();
   const timeText = (seconds?: number): string =>
     seconds
@@ -72,7 +78,7 @@ function Workspace({ id, path }: { id: string; path: string }) {
       (e: unknown) => {
         if (cancelled) return;
         if (e instanceof ApiError && e.status === 403) {
-          setError(t("browsingOff"));
+          setError(words.current("browsingOff"));
         } else {
           setError(e instanceof Error ? e.message : String(e));
         }
@@ -81,7 +87,7 @@ function Workspace({ id, path }: { id: string; path: string }) {
     return () => {
       cancelled = true;
     };
-  }, [id, path, t]);
+  }, [id, path]);
 
   const go = useCallback(
     (to: string) =>

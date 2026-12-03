@@ -3,7 +3,7 @@ import type { Dictionary } from "@/messages";
 const models = {
   title: "模型",
   intro:
-    "Agent 可使用的模型，格式为 provider:model。没有自己指定模型的 Agent 使用默认模型：下方标记的那个，或第一个。该列表保存在网关 config.toml 的 <code>[[llm.models]]</code> 中；在这里的修改会写入那里。在其中的 <code>[llm.endpoints]</code> 里设置的本地或其他兼容服务器也是一个提供商，除非它要求密钥，否则无需密钥。模型的价格以每百万 token 的美元计，用于在用量页面计算其调用的费用。",
+    "Agent 可使用的模型，格式为 provider:model。没有自己指定模型的 Agent 使用默认模型：下方标记的那个，或第一个。该列表保存在网关 config.toml 的 <code>[[llm.models]]</code> 中；在这里的修改会写入那里。在其中的 <code>[llm.endpoints]</code> 里设置的本地或其他兼容服务器也是一个提供商，除非它要求，否则无需 API 密钥。模型的价格以每百万 token 的美元计，用于在用量页面计算其调用的费用。",
   defaultSet: "默认模型已设为 {model}。<button>改用第一个条目</button>",
   noDefault: "尚未设置默认模型，因此把其他条目移到最前面，会改变所有未自行选择模型的 Agent 所用的模型。",
   readOnly: "启用 trust_header 时，只能在 config.toml 中修改该列表。",
@@ -32,9 +32,9 @@ const models = {
     imagesShown: "展示",
     imagesNever: "从不展示",
     videosTitle:
-      "聊天中发送的视频是否在发送的那一轮随消息交给这个模型。未设置时，按 OpenRouter 对该模型的列示决定（通过 Gemini 自己的 API 使用的 Gemini 模型会接收视频）。",
+      "聊天中发送的视频是否在发送的那一轮随消息交给这个模型。未设置时，以 OpenRouter 上该模型的信息为准（通过 Gemini 自家 API 使用的 Gemini 模型会接收视频）。",
     videos: "视频",
-    videosListed: "按列示",
+    videosListed: "以 OpenRouter 为准",
     videosSent: "发送",
     videosNever: "从不发送",
     makeDefault: "设为默认模型",
@@ -67,9 +67,9 @@ const models = {
     aria: "{id} 的思考方式",
     none: "无：不要求思考",
     toggle: "开或关",
-    effort: "按级别",
+    effort: "按思考强度",
     budget: "按 token 预算",
-    levels: "可用的级别",
+    levels: "可用的思考强度",
     budgets: "提供的预算（token）",
     defaultChoice: "聊天的默认值",
     first: "第一个",

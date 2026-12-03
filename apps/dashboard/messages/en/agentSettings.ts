@@ -202,7 +202,7 @@ const agentSettings = {
     allowedBy:
       "{who, select, yours {you, connected; } connected {connected to a Havn account, } other {}}{how, select, code {by a code} other {by you}} since {since}",
     inviteCodes: "invite codes",
-    inviteStatus: "{status, select, active {active} used {used} expired {expired} other {revoked}}",
+    inviteStatus: "{status, select, active {active} used {used} expired {expired} revoked {revoked} other {{status}}}",
     inviteInfo:
       "made {made}{active, select, yes {, until {until}} other {}}{used, select, yes {, used by {usedBy}} other {}}",
   },
@@ -239,7 +239,7 @@ const agentSettings = {
   },
   dreaming: {
     action:
-      "{what, select, corrected {corrected} marked_inferred {marked as only inferred} merged_into {merged into} merged_away {merged away} other {added from your chats}}",
+      "{what, select, corrected {corrected} marked_inferred {marked as only inferred} merged_into {merged into} merged_away {merged away} added {added from your chats} other {{what}}}",
     notRunning: "Start the agent to run a pass or read the last report.",
     idleInvalid: "The wait is a whole number of minutes, or empty for the gateway's.",
     alreadyUndone:

@@ -566,6 +566,7 @@ function Settings({ id }: { id: string }) {
               className="input"
               style={{ maxWidth: 200 }}
             >
+              {/* eslint-disable-next-line no-restricted-syntax -- a name, the same in every language */}
               <option value="en">English</option>
               <option value="zh">中文</option>
             </select>
@@ -1914,6 +1915,9 @@ function TitlesEditor({ agentId }: { agentId: string }) {
  * merging what is saved twice; each setting the gateway's unless set here.
  * Start one now, and read the last report.
  */
+/** The dreaming status cannot be read as the agent is not running. */
+const NOT_RUNNING = Symbol("not running");
+
 function DreamingEditor({ agentId }: { agentId: string }) {
   const t = useTranslations("agentSettings");
   const format = useFormatter();
@@ -1924,7 +1928,9 @@ function DreamingEditor({ agentId }: { agentId: string }) {
   const [defaults, setDefaults] = useState<DreamingDefaultsView | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [status, setStatus] = useState<DreamingStatus | null>(null);
-  const [statusError, setStatusError] = useState<string | null>(null);
+  // Why the status cannot be read: the gateway's words, or that the agent
+  // is not running, said in the dashboard's language when shown.
+  const [statusError, setStatusError] = useState<string | typeof NOT_RUNNING | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [saved, flashSaved] = useFlash();
@@ -1937,19 +1943,19 @@ function DreamingEditor({ agentId }: { agentId: string }) {
 
   // The status as it is now, or why it cannot be read.
   const readStatus = useCallback(
-    (): Promise<[DreamingStatus | null, string | null]> =>
+    (): Promise<[DreamingStatus | null, string | typeof NOT_RUNNING | null]> =>
       api.memory.dreaming(agentId).then(
-        (s): [DreamingStatus | null, string | null] => [s, null],
-        (e: unknown): [DreamingStatus | null, string | null] => [
+        (s): [DreamingStatus | null, null] => [s, null],
+        (e: unknown): [null, string | typeof NOT_RUNNING] => [
           null,
           e instanceof ApiError && e.status === 409
-            ? t("dreaming.notRunning")
+            ? NOT_RUNNING
             : e instanceof Error
               ? e.message
               : String(e),
         ],
       ),
-    [agentId, t],
+    [agentId],
   );
 
   useEffect(() => {
@@ -2153,7 +2159,7 @@ function DreamingEditor({ agentId }: { agentId: string }) {
       </div>
       {statusError && (
         <p className="mt-3 text-xs" style={{ color: "var(--color-body)" }}>
-          {statusError}
+          {statusError === NOT_RUNNING ? t("dreaming.notRunning") : statusError}
         </p>
       )}
       {status && (
@@ -2831,11 +2837,13 @@ function Webhooks({ agentId }: { agentId: string }) {
           </div>
           <div className="text-xs" style={muted}>
             {t("webhooks.example")}{" "}
+            {/* eslint-disable no-restricted-syntax -- a command, as it is typed */}
             <span className="font-mono wrap-anywhere">
               curl -X POST -H &quot;Authorization: Bearer {made.secret}&quot; --data &quot;hello&quot; http://
               {"<listen>"}
               {made.path}
             </span>
+            {/* eslint-enable no-restricted-syntax */}
           </div>
         </div>
       )}
@@ -2893,6 +2901,7 @@ function Webhooks({ agentId }: { agentId: string }) {
             <li key={hook.id}>
               <div>
                 <span className="font-mono">{hook.name}</span>{" "}
+                {/* eslint-disable-next-line no-restricted-syntax -- a command, as it is typed */}
                 <span className="text-xs" style={muted}>
                   POST {hook.path} ·{" "}
                   {hook.last_called_at
@@ -3323,6 +3332,7 @@ function DomainLists({
             value={allowedText}
             disabled={saving}
             onChange={(e) => setAllowedText(e.target.value)}
+            // eslint-disable-next-line no-restricted-syntax -- an example of what is typed, the same in every language
             placeholder="docs.example.com"
           />
           {inherited(inheritedAllowed)}
@@ -3335,6 +3345,7 @@ function DomainLists({
             value={blockedText}
             disabled={saving}
             onChange={(e) => setBlockedText(e.target.value)}
+            // eslint-disable-next-line no-restricted-syntax -- an example of what is typed, the same in every language
             placeholder="ads.example.com"
           />
           {inherited(inheritedBlocked)}
@@ -3870,6 +3881,7 @@ function McpEditor({ agentId }: { agentId: string }) {
                       value={draftArgs}
                       onChange={(e) => setDraftArgs(e.target.value)}
                       className="input font-mono"
+                      // eslint-disable-next-line no-restricted-syntax -- an example of what is typed, the same in every language
                       placeholder="--root /workspace/data"
                     />
                   </Field>
@@ -3913,6 +3925,7 @@ function McpEditor({ agentId }: { agentId: string }) {
                       value={draftUrl}
                       onChange={(e) => setDraftUrl(e.target.value)}
                       className="input font-mono"
+                      // eslint-disable-next-line no-restricted-syntax -- an example of what is typed, the same in every language
                       placeholder="https://mcp.example.com/mcp"
                     />
                   </Field>
@@ -3926,7 +3939,9 @@ function McpEditor({ agentId }: { agentId: string }) {
                       className="input"
                     >
                       <option value="auto">{t("mcp.transportAuto")}</option>
+                      {/* eslint-disable-next-line no-restricted-syntax -- a name, the same in every language */}
                       <option value="streamable_http">Streamable HTTP</option>
+                      {/* eslint-disable-next-line no-restricted-syntax -- a name, the same in every language */}
                       <option value="sse">HTTP+SSE</option>
                     </select>
                   </Field>
@@ -3940,6 +3955,7 @@ function McpEditor({ agentId }: { agentId: string }) {
                       className="input font-mono"
                       rows={2}
                       style={{ minHeight: 50, fontSize: 12 }}
+                      // eslint-disable-next-line no-restricted-syntax -- an example of what is typed, the same in every language
                       placeholder="X-Api-Key: secret:example"
                     />
                   </Field>
@@ -3954,6 +3970,7 @@ function McpEditor({ agentId }: { agentId: string }) {
                     >
                       <option value="none">{t("mcp.authNone")}</option>
                       <option value="bearer">{t("mcp.authBearer")}</option>
+                      {/* eslint-disable-next-line no-restricted-syntax -- a name, the same in every language */}
                       <option value="oauth">OAuth</option>
                     </select>
                   </Field>
@@ -3967,6 +3984,7 @@ function McpEditor({ agentId }: { agentId: string }) {
                         value={draftToken}
                         onChange={(e) => setDraftToken(e.target.value)}
                         className="input font-mono"
+                        // eslint-disable-next-line no-restricted-syntax -- an example of what is typed, the same in every language
                         placeholder="secret:linear"
                         autoComplete="off"
                       />
@@ -3995,6 +4013,7 @@ function McpEditor({ agentId }: { agentId: string }) {
                           value={draftClientSecret}
                           onChange={(e) => setDraftClientSecret(e.target.value)}
                           className="input font-mono"
+                          // eslint-disable-next-line no-restricted-syntax -- an example of what is typed, the same in every language
                           placeholder="secret:example-client"
                           autoComplete="off"
                         />
@@ -4754,6 +4773,7 @@ function SecretsEditor({ agentId }: { agentId: string }) {
           value={envDraft}
           disabled={busy}
           spellCheck={false}
+          // eslint-disable-next-line no-restricted-syntax -- an example of what is typed, the same in every language
           placeholder="GH_TOKEN=secret:github"
           onChange={(e) => setEnvDraft(e.target.value)}
           aria-label={t("secrets.shellTitle")}
@@ -4944,9 +4964,13 @@ function RetrievalEditor({
                 onChange={(e) => setProvider(e.target.value)}
                 className="input font-mono"
               >
+                {/* eslint-disable-next-line no-restricted-syntax -- a config value, as it is written */}
                 <option value="disabled">disabled</option>
+                {/* eslint-disable-next-line no-restricted-syntax -- a config value, as it is written */}
                 <option value="openai">openai</option>
+                {/* eslint-disable-next-line no-restricted-syntax -- a config value, as it is written */}
                 <option value="local">local</option>
+                {/* eslint-disable-next-line no-restricted-syntax -- a config value, as it is written */}
                 <option value="hrr">hrr</option>
               </select>
             </Field>

@@ -1,3 +1,4 @@
+import type { Dictionary } from "@/messages";
 import common from "./common";
 import errors from "./errors";
 import sidebar from "./sidebar";
@@ -34,6 +35,6 @@ const zh = {
   teams,
   team,
   widgets,
-} as const;
+} as const satisfies Dictionary;
 
 export default zh;

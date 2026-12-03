@@ -184,12 +184,14 @@ function TeamCredentials({ id }: { id: string }) {
                 label={t("provider")}
                 value={provider}
                 onChange={setProvider}
+                // eslint-disable-next-line no-restricted-syntax -- an example of what is typed, the same in every language
                 placeholder="anthropic, search:brave, ..."
               />
               <FormField
                 label={t("apiKey")}
                 value={apiKey}
                 onChange={setApiKey}
+                // eslint-disable-next-line no-restricted-syntax -- an example of what is typed, the same in every language
                 placeholder="sk-..."
                 type="password"
               />

@@ -17,10 +17,10 @@ const settings = {
   },
   dreaming: {
     title: "记忆沉淀",
-    body: "对于所有者没有在 Agent 设置页面上另行设置的 Agent：每个 Agent 多久把它保存的关于所有者的内容与所有者本人的聊天核对一次，以及开始前要等待多久没有新消息。每次沉淀使用 Agent 的模型，且仅在所有者自上次以来发过消息时才运行。写入 <code>[dreaming]</code>。",
+    body: "对于所有者没有在 Agent 设置页面上另行设置的 Agent：每个 Agent 多久把它保存的关于所有者的内容与所有者本人的聊天核对一次，以及开始前要等待多久没有新消息。一次沉淀使用 Agent 的模型运行，且只在所有者自上一次沉淀以来发过消息时才运行。写入 <code>[dreaming]</code>。",
     howOften: "频率",
     idle: "无新消息多久后（分钟）",
-    idleInvalid: "等待时长必须是整数分钟。",
+    idleInvalid: "等待时长须为整数分钟。",
     never: "从不",
     everyDay: "每天",
     everyThreeDays: "每 3 天",

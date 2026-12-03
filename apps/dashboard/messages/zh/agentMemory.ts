@@ -26,7 +26,7 @@ const agentMemory = {
     facts: "事实",
     saidByYou: "其中 {count} 条是你说的",
     topicPages: "主题页面",
-    domains: "{count, plural, other {# 个领域}}",
+    domains: "{count, number} 个领域",
     public: "公开",
     needsYou: "待你处理",
     suggested: "{count} 条建议公开",
@@ -88,7 +88,7 @@ const agentMemory = {
   lifetime: {
     untilForgotten: "保留到被遗忘为止",
     whilePublic: "公开期间保留到被遗忘为止",
-    afterDays: "{days, plural, other {# 天}}未使用后遗忘",
+    afterDays: "{days, number} 天未使用后遗忘",
   },
   forgetFact: {
     title: "遗忘这条记忆？",
@@ -161,7 +161,7 @@ const agentMemory = {
     summary: "摘要",
     summaryHint: "一句话：显示在索引中",
     domain: "领域",
-    domainPlaceholder: "项目",
+    domainPlaceholder: "projects",
     body: "正文",
     save: "保存",
     saving: "保存中…",
@@ -171,7 +171,7 @@ const agentMemory = {
     listSeparator: "、",
     earlierVersions: "较早的版本（{count}）",
     version:
-      "{by, select, owner {你} other {Agent}}写于 {written}，{end, select, replaced {替换于} other {遗忘于}} {ended}",
+      "{by, select, owner {你} other {Agent}}写于 {written}，{end, select, replaced {替换于} forgotten {遗忘于} other {{end}}} {ended}",
     editFromVersion: "从这个版本开始编辑",
     lastWritten: "[[{slug}]] · {by, select, owner {你} other {Agent}}最后写于 {when}",
   },

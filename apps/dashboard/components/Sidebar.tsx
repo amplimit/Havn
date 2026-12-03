@@ -29,6 +29,7 @@ import {
 import { useTranslations } from "use-intl";
 import { ApiError, api, type AgentView, type TeamView } from "@/lib/api";
 import { useLanguage } from "@/lib/i18n";
+import { browserLanguage } from "@/lib/language";
 import { LANGUAGES, type Language } from "@/messages";
 
 const POLL_MS = 5000;
@@ -192,6 +193,7 @@ export function Sidebar() {
           backgroundColor: "var(--color-surface)",
         }}
       >
+        {/* eslint-disable-next-line no-restricted-syntax -- the product's name */}
         <Link href="/" style={LOGO_STYLE}>
           havn
         </Link>
@@ -238,6 +240,7 @@ export function Sidebar() {
         }}
       >
       <div className={`flex items-center justify-between ${narrow ? "md:justify-center" : ""}`}>
+        {/* eslint-disable-next-line no-restricted-syntax -- the product's name */}
         <Link href="/" className={`px-5 py-5 ${narrow ? "md:hidden" : ""}`} style={LOGO_STYLE}>
           havn
         </Link>
@@ -481,7 +484,7 @@ function LanguageSelect() {
         value={chosen ? language : ""}
         onChange={(e) => choose(e.target.value === "" ? null : (e.target.value as Language))}
       >
-        <option value="">{t("languageBrowser", { name: LANGUAGE_NAMES[language] })}</option>
+        <option value="">{t("languageBrowser", { name: LANGUAGE_NAMES[browserLanguage()] })}</option>
         {LANGUAGES.map((l) => (
           <option key={l} value={l} lang={l}>
             {LANGUAGE_NAMES[l]}

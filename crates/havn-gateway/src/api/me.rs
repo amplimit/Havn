@@ -33,7 +33,10 @@ pub struct MeView {
     _phantom: Option<DateTime<Utc>>,
 }
 
-pub async fn get(State(state): State<AppState>, user: AuthedUser) -> Result<Json<MeView>, ApiError> {
+pub async fn get(
+    State(state): State<AppState>,
+    user: AuthedUser,
+) -> Result<Json<MeView>, ApiError> {
     let language = havn_db::repo::users::language(&state.db, user.id).await?;
     let id = user.id.to_string();
     Ok(Json(MeView {

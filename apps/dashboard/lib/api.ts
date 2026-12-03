@@ -704,10 +704,15 @@ export type AuditListResponse = {
 const ERROR_KINDS = /^(bad request|forbidden|conflict): /i;
 const MAX_ERROR_LENGTH = 300;
 
+/** The dashboard's own words for an error, in its language. */
+function errorWords() {
+  const language = current();
+  return createTranslator({ locale: language, messages: messages[language] as Messages, namespace: "errors" });
+}
+
 // Said in the dashboard's language; what the gateway says stays its own.
 function statusMessage(status: number): string {
-  const language = current();
-  const t = createTranslator({ locale: language, messages: messages[language] as Messages, namespace: "errors" });
+  const t = errorWords();
   if (status === 401) return t("signedOut");
   if (status === 403) return t("forbidden");
   if (status === 502 || status === 503 || status === 504) return t("unreachable");
@@ -783,7 +788,7 @@ async function request<T>(
       res.status,
       await res.text(),
       type,
-      "the response was not from the gateway; your sign-in may have expired, reload the page",
+      errorWords()("notGateway"),
     );
   }
   return (await res.json()) as T;
