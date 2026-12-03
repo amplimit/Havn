@@ -20,9 +20,10 @@
 //! the hosts the secret is bound to ([`SecretStore::bound`]). It applies
 //! from the agent's next start, as its network and its tools' trust of the
 //! proxy's CA are set then. The OAuth access tokens of its remote MCP
-//! servers are held the same way (issue #412): a placeholder each, which
-//! the proxy puts the token in for, as it is then, in requests to the
-//! server's host.
+//! servers are held the same way (issue #412): a placeholder each, drawn
+//! at random when the runtime starts (its tools, which can work out the
+//! agent's id, cannot make one), which the proxy puts the token in for, as
+//! it is then, in requests to the server's host.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -72,8 +73,18 @@ struct Held {
     /// Placeholders, not values.
     protected: bool,
     /// While protected, the remote MCP servers whose OAuth token it holds a
-    /// placeholder for: each one's URL and host.
-    oauth: BTreeMap<String, (String, String)>,
+    /// placeholder for, by name.
+    oauth: BTreeMap<String, HeldToken>,
+}
+
+/// A remote MCP server's OAuth token as a protected runtime holds it.
+#[derive(Debug, Clone)]
+struct HeldToken {
+    /// The URL the token was given for.
+    url: String,
+    /// Its host, as the egress proxy names it.
+    host: String,
+    placeholder: String,
 }
 
 /// The agents' secrets: the database, and the values decrypted so far.
@@ -142,24 +153,52 @@ impl SecretStore {
         self.started().get(&agent_id).map(|held| held.protected)
     }
 
+    /// What the agent's runtime holds placeholders for, while it does.
+    fn held(&self, agent_id: AgentId) -> Option<Held> {
+        self.started()
+            .get(&agent_id)
+            .filter(|held| held.protected)
+            .cloned()
+    }
+
+    /// Whether the egress proxy looks into the agent's tunnels to `host`: a
+    /// secret is bound to it, or a remote MCP server whose OAuth token the
+    /// runtime holds a placeholder for is there, whether or not there is a
+    /// value now (one set or connected later is put in on that tunnel).
+    pub async fn binds(&self, agent_id: AgentId, host: &str) -> bool {
+        let Some(held) = self.held(agent_id) else {
+            return false;
+        };
+        if held.oauth.values().any(|token| token.host == host) {
+            return true;
+        }
+        match agent_secrets::list(&self.db, agent_id).await {
+            Ok(rows) => rows
+                .iter()
+                .any(|row| row.hosts.iter().any(|bound| bound == host)),
+            Err(e) => {
+                warn!(%agent_id, error = %e, "could not read the agent's secrets for the egress proxy");
+                false
+            }
+        }
+    }
+
     /// The agent's secrets the egress proxy puts in requests to `host`:
     /// none unless its runtime holds placeholders. With them, the OAuth
     /// access tokens of its remote MCP servers at `host`, as they are now.
     pub async fn bound(&self, agent_id: AgentId, host: &str) -> Vec<crate::egress_tls::Bound> {
-        let held = self.started().get(&agent_id).cloned();
-        let Some(held) = held.filter(|held| held.protected) else {
+        let Some(held) = self.held(agent_id) else {
             return Vec::new();
         };
         let mut bound = self.secrets_bound(agent_id, host).await;
-        for (server, (url, at)) in &held.oauth {
-            if at != host {
+        for (server, token) in &held.oauth {
+            if token.host != host {
                 continue;
             }
-            if let Some(value) = self.oauth.access_token(agent_id, server, url).await {
-                let name = oauth_name(server);
+            if let Some(value) = self.oauth.access_token(agent_id, server, &token.url).await {
                 bound.push(crate::egress_tls::Bound {
-                    placeholder: placeholder(agent_id, &name),
-                    name,
+                    name: format!("mcp:{server}"),
+                    placeholder: token.placeholder.clone(),
                     value,
                 });
             }
@@ -206,12 +245,15 @@ impl SecretStore {
 
     /// What the runtime gets of `values` and `mcp_tokens`: themselves, or
     /// placeholders and the CA its tools then trust; and what it then holds.
+    /// A token's placeholder is the one in `was`, what the runtime held
+    /// before, for the same URL, else a new one.
     fn runtime_secrets(
         &self,
         agent: &Agent,
         values: Values,
         protect: bool,
         mcp_tokens: BTreeMap<String, havn_proto::McpToken>,
+        was: Option<&Held>,
     ) -> (Secrets, Held) {
         let mut held = Held {
             protected: protect,
@@ -228,14 +270,21 @@ impl SecretStore {
             let mut placed = BTreeMap::new();
             for (server, token) in mcp_tokens {
                 // A token whose host cannot be read is not given at all.
-                let Some(host) = url::Url::parse(&token.url)
-                    .ok()
-                    .and_then(|url| url.host_str().map(str::to_ascii_lowercase))
-                else {
+                let Ok((_, host)) = havn_core::policy::remote_url(&token.url) else {
                     continue;
                 };
-                held.oauth.insert(server.clone(), (token.url.clone(), host));
-                let access_token = placeholder(agent.id, &oauth_name(&server));
+                let access_token = was
+                    .and_then(|was| was.oauth.get(&server))
+                    .filter(|before| before.url == token.url)
+                    .map_or_else(oauth_placeholder, |before| before.placeholder.clone());
+                held.oauth.insert(
+                    server.clone(),
+                    HeldToken {
+                        url: token.url.clone(),
+                        host,
+                        placeholder: access_token.clone(),
+                    },
+                );
                 placed.insert(
                     server,
                     havn_proto::McpToken {
@@ -467,7 +516,7 @@ impl SecretStore {
         let protect = protected(&agent.config);
         let own = own_mcp_servers(&agent.config, policy);
         let tokens = self.oauth.tokens(agent.id, policy, &own).await;
-        let (secrets, held) = self.runtime_secrets(agent, values, protect, tokens);
+        let (secrets, held) = self.runtime_secrets(agent, values, protect, tokens, None);
         self.started().insert(agent.id, held);
         secrets
     }
@@ -505,7 +554,8 @@ impl SecretStore {
         let protect = self
             .protected_now(agent_id)
             .unwrap_or_else(|| protected(&agent.config));
-        let (secrets, held) = self.runtime_secrets(&agent, values, protect, tokens);
+        let was = self.started().get(&agent_id).cloned();
+        let (secrets, held) = self.runtime_secrets(&agent, values, protect, tokens, was.as_ref());
         if let Some(was) = self.started().get_mut(&agent_id) {
             *was = held;
         }
@@ -541,10 +591,11 @@ pub fn protected(config: &serde_json::Value) -> bool {
             .unwrap_or(false)
 }
 
-/// The name a remote MCP server's OAuth token is held under while the
-/// agent's secrets are protected: not a secret's name, which has no `:`.
-fn oauth_name(server: &str) -> String {
-    format!("mcp:{server}")
+/// A placeholder for a remote MCP server's OAuth token, drawn at random:
+/// the agent's tools, which may send it through the proxy too, cannot make
+/// one, and only the runtime holds it. No secret's has a `:` where it has.
+fn oauth_placeholder() -> String {
+    format!("havn-secret-mcp:{}", uuid::Uuid::new_v4().simple())
 }
 
 /// What the agent holds in place of its secret `name` while its secrets
@@ -1399,10 +1450,29 @@ mod tests {
             )
             .await;
         assert!(store.bound(a.id, "mcp.notion.com").await.is_empty());
+        assert!(!store.binds(a.id, "mcp.notion.com").await);
         let held = store.for_runtime(&a, &policy).await;
         let token = &held.mcp_tokens["notion"];
         assert_eq!(token.url, "https://mcp.notion.com/mcp");
-        assert_eq!(token.access_token, placeholder(a.id, "mcp:notion"));
+        assert!(token.access_token.starts_with("havn-secret-mcp:"));
+        assert_ne!(token.access_token, placeholder(a.id, "mcp:notion"));
+        // Kept when the runtime is sent its secrets again; another start
+        // draws another.
+        let was = store.started().get(&a.id).cloned();
+        let tokens = store
+            .oauth()
+            .tokens(a.id, &policy, &["notion".to_string()])
+            .await;
+        let (again, _) = store.runtime_secrets(&a, Values::new(), true, tokens, was.as_ref());
+        assert_eq!(again.mcp_tokens["notion"].access_token, token.access_token);
+        let tokens = store
+            .oauth()
+            .tokens(a.id, &policy, &["notion".to_string()])
+            .await;
+        let (anew, _) = store.runtime_secrets(&a, Values::new(), true, tokens, None);
+        assert_ne!(anew.mcp_tokens["notion"].access_token, token.access_token);
+        assert!(store.binds(a.id, "mcp.notion.com").await);
+        assert!(!store.binds(a.id, "notion.com").await);
         let bound = store.bound(a.id, "mcp.notion.com").await;
         assert_eq!(bound.len(), 1);
         assert_eq!(bound[0].value, "oauth-access-1");
@@ -1424,7 +1494,8 @@ mod tests {
             store.bound(a.id, "mcp.notion.com").await[0].value,
             "oauth-access-2"
         );
-        // Connected again for another URL, or gone: nothing is put in.
+        // Connected again for another URL, or gone: nothing is put in,
+        // though the proxy still looks into the tunnel.
         store
             .oauth()
             .keep_for_test(
@@ -1436,6 +1507,17 @@ mod tests {
             )
             .await;
         assert!(store.bound(a.id, "mcp.notion.com").await.is_empty());
+        assert!(store.binds(a.id, "mcp.notion.com").await);
+        // A host is named as the proxy names it.
+        let dotted = BTreeMap::from([(
+            "dotted".to_string(),
+            havn_proto::McpToken {
+                url: "https://MCP.Example.com./mcp".into(),
+                access_token: "t".into(),
+            },
+        )]);
+        let (_, held) = store.runtime_secrets(&a, Values::new(), true, dotted, None);
+        assert_eq!(held.oauth["dotted"].host, "mcp.example.com");
 
         // Unprotected, the runtime holds the token itself.
         let open = agent(&db, json!({"policy": a.config["policy"].clone()})).await;
