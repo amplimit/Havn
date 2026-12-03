@@ -246,10 +246,8 @@ impl SecretStore {
             let Some(ciphertext) = row.value_ciphertext else {
                 continue;
             };
-            let ring = ring.clone();
-            let plain = tokio::task::spawn_blocking(move || ring.decrypt(&ciphertext)).await;
-            match plain {
-                Ok(Ok(bytes)) => match String::from_utf8(bytes) {
+            match ring.read(&ciphertext).await {
+                Ok(bytes) => match String::from_utf8(bytes) {
                     Ok(value) => {
                         values.insert(row.name, value);
                     }
@@ -257,11 +255,8 @@ impl SecretStore {
                         warn!(%agent_id, secret = %row.name, "an agent secret is not text; left out")
                     }
                 },
-                Ok(Err(e)) => {
-                    warn!(%agent_id, secret = %row.name, error = %e, "an agent secret cannot be decrypted; left out")
-                }
                 Err(e) => {
-                    warn!(%agent_id, secret = %row.name, error = %e, "decrypting an agent secret failed; left out")
+                    warn!(%agent_id, secret = %row.name, error = %e, "an agent secret cannot be decrypted; left out")
                 }
             }
         }
@@ -291,10 +286,9 @@ impl SecretStore {
     pub async fn set(&self, agent_id: AgentId, name: &str, value: &str) -> Result<Was, SetError> {
         let value = value.trim();
         let ring = self.keyring.clone().ok_or(SetError::NoKey)?;
-        let plain = value.as_bytes().to_vec();
-        let ciphertext = tokio::task::spawn_blocking(move || ring.encrypt(&plain))
+        let ciphertext = ring
+            .seal(value.as_bytes())
             .await
-            .map_err(|e| SetError::Encrypt(e.to_string()))?
             .map_err(|e| SetError::Encrypt(e.to_string()))?;
         let slot = self.slot(agent_id).await;
         let mut held = slot.lock().await;

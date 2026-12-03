@@ -772,8 +772,10 @@ async fn handle_connection(
             let gateway_tools = gateway_tools_for(&ctx, &agent, &policy).await;
             let models = model_choices(&policy, &ctx.models.load());
             let language = havn_core::Language::of_config(&agent.config);
-            // Due OAuth tokens are refreshed first, waited for at most 10 s
-            // so a slow provider does not hold the start.
+            // Due OAuth tokens are refreshed first; a provider is waited
+            // for at most 10 s, so a slow one does not hold the start. The
+            // values are decrypted in the key ring's turn, after those of
+            // other agents starting.
             ctx.secrets
                 .refresh_oauth(&ctx.registry, agent.id, std::time::Duration::from_secs(10))
                 .await;

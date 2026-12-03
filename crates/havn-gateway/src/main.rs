@@ -1528,7 +1528,8 @@ async fn encrypt_legacy_credential_rows(
             continue;
         }
         let ciphertext = ring
-            .encrypt(&bytes)
+            .seal(&bytes)
+            .await
             .with_context(|| format!("encrypting credential row {id}"))?;
         sqlx::query("UPDATE credentials SET api_key = ?1 WHERE id = ?2")
             .bind(ciphertext)

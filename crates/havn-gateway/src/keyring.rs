@@ -35,7 +35,14 @@
 //!   its ciphertext, until [`KeyRing::forget`] (issue #363). A
 //!   credential's key cannot be changed, only the credential removed.
 //!   Agent secrets and OAuth grants keep their own values and use
-//!   [`KeyRing::decrypt`], which keeps nothing.
+//!   [`KeyRing::read`], which keeps nothing.
+//! - **One at a time.** Each scrypt takes about 512 MiB at the work
+//!   factor age writes, so [`KeyRing::open`], [`KeyRing::read`] and
+//!   [`KeyRing::seal`] run it on a blocking thread in the ring's turn:
+//!   many agents starting together decrypt one value after another, not
+//!   all at once (issue #412). A credential's key, which a model call
+//!   waits for, goes ahead of the rest: those wait one at a time in a
+//!   lane of their own before the turn.
 
 use age::secrecy::SecretString;
 use secrecy::{ExposeSecret as _, SecretSlice};
@@ -93,13 +100,21 @@ pub struct KeyRing {
 #[derive(Default)]
 struct Opened {
     values: Mutex<Values>,
-    /// Held while one value is decrypted, by the thread decrypting it:
-    /// scrypt at work factor 19 takes 512 MiB, so callers that all find
-    /// nothing kept, as after a restart, decrypt one after another, and
-    /// each value once, also when a caller stops waiting.
+    /// Held while one value is encrypted or decrypted, by the thread
+    /// doing it: scrypt at work factor 19 takes 512 MiB, so callers that
+    /// all find nothing kept, as after a restart, decrypt one after
+    /// another, and each value once, also when a caller stops waiting.
     turn: Arc<tokio::sync::Mutex<()>>,
+    /// Held by a [`KeyRing::read`] or [`KeyRing::seal`] until it has the
+    /// turn: one of them waits for the turn at a time, so an
+    /// [`KeyRing::open`] waits behind at most one of them.
+    lane: tokio::sync::Mutex<()>,
     #[cfg(test)]
     runs: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    running: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    most_running: std::sync::atomic::AtomicUsize,
 }
 
 #[derive(Default)]
@@ -169,7 +184,9 @@ impl KeyRing {
     /// API surface (an attacker with access to error messages
     /// shouldn't get a "key was wrong" oracle).
     ///
-    /// It runs scrypt each time and keeps nothing; [`Self::open`] keeps.
+    /// It runs scrypt each time, on the caller's thread, and keeps
+    /// nothing; [`Self::read`] runs it in the ring's turn, [`Self::open`]
+    /// also keeps.
     pub fn decrypt(&self, ciphertext: &[u8]) -> Result<Vec<u8>, KeyringError> {
         let decryptor =
             age::Decryptor::new(ciphertext).map_err(|e| KeyringError::Decrypt(e.to_string()))?;
@@ -197,24 +214,80 @@ impl KeyRing {
         if let Some(opened) = self.kept(&key) {
             return opened;
         }
-        let ring = self.clone();
         let ciphertext = ciphertext.to_vec();
-        match tokio::task::spawn_blocking(move || {
-            let _turn = turn;
-            #[cfg(test)]
-            ring.opened
-                .runs
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.in_turn(turn, KeyringError::Decrypt, move |ring| {
             let opened = ring.decrypt(&ciphertext);
             ring.keep(key, &opened);
             opened
         })
         .await
+    }
+
+    /// [`Self::decrypt`] on a blocking thread, in the ring's turn; nothing
+    /// is kept. For values kept by their owner, which may change: an
+    /// agent's secrets, its MCP servers' OAuth.
+    pub async fn read(&self, ciphertext: &[u8]) -> Result<Vec<u8>, KeyringError> {
+        let turn = self.turn_after_lane().await;
+        let ciphertext = ciphertext.to_vec();
+        self.in_turn(turn, KeyringError::Decrypt, move |ring| {
+            ring.decrypt(&ciphertext)
+        })
+        .await
+    }
+
+    /// [`Self::encrypt`] on a blocking thread, in the ring's turn.
+    pub async fn seal(&self, plaintext: &[u8]) -> Result<Vec<u8>, KeyringError> {
+        let turn = self.turn_after_lane().await;
+        let plaintext = SecretSlice::from(plaintext.to_vec());
+        self.in_turn(turn, KeyringError::Encrypt, move |ring| {
+            ring.encrypt(plaintext.expose_secret())
+        })
+        .await
+    }
+
+    /// The turn, waited for in the lane (see [`Opened::lane`]).
+    async fn turn_after_lane(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        let _lane = self.opened.lane.lock().await;
+        Arc::clone(&self.opened.turn).lock_owned().await
+    }
+
+    /// Run `work`, which runs scrypt, on a blocking thread holding `turn`
+    /// until it ends, also when the caller stops waiting; `fail` says why
+    /// the thread could not run it.
+    async fn in_turn(
+        &self,
+        turn: tokio::sync::OwnedMutexGuard<()>,
+        fail: fn(String) -> KeyringError,
+        work: impl FnOnce(&Self) -> Result<Vec<u8>, KeyringError> + Send + 'static,
+    ) -> Result<Vec<u8>, KeyringError> {
+        let ring = self.clone();
+        match tokio::task::spawn_blocking(move || {
+            let _turn = turn;
+            #[cfg(test)]
+            ring.count_run();
+            let done = work(&ring);
+            #[cfg(test)]
+            ring.opened
+                .running
+                .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            done
+        })
+        .await
         {
-            Ok(opened) => opened,
+            Ok(done) => done,
             Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
-            Err(e) => Err(KeyringError::Decrypt(e.to_string())),
+            Err(e) => Err(fail(e.to_string())),
         }
+    }
+
+    #[cfg(test)]
+    fn count_run(&self) {
+        use std::sync::atomic::Ordering;
+        self.opened.runs.fetch_add(1, Ordering::Relaxed);
+        let running = self.opened.running.fetch_add(1, Ordering::SeqCst) + 1;
+        self.opened
+            .most_running
+            .fetch_max(running, Ordering::SeqCst);
     }
 
     /// Drop what [`Self::open`] kept of `ciphertext`, and keep nothing of
@@ -341,6 +414,63 @@ mod tests {
         assert!(
             ring.kept(&digest(&ct)).is_none(),
             "a forgotten value is not kept again"
+        );
+    }
+
+    #[tokio::test]
+    async fn read_and_seal_run_scrypt_one_at_a_time_and_keep_nothing() {
+        let ring = KeyRing::from_passphrase("turns");
+        let ct = ring.encrypt(b"sk-turns").expect("encrypt");
+        let other = ring.clone();
+        let (a, b, c, sealed) = tokio::join!(
+            ring.read(&ct),
+            other.read(&ct),
+            ring.open(&ct),
+            ring.seal(b"sk-sealed"),
+        );
+        assert_eq!(a.expect("read"), b"sk-turns");
+        assert_eq!(b.expect("read"), b"sk-turns");
+        assert_eq!(c.expect("open"), b"sk-turns");
+        let sealed = sealed.expect("seal");
+        assert_eq!(ring.runs(), 4);
+        assert_eq!(
+            ring.opened
+                .most_running
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "one scrypt at a time"
+        );
+        assert!(ring.kept(&digest(&sealed)).is_none());
+        assert_eq!(ring.read(&sealed).await.expect("read"), b"sk-sealed");
+        assert!(ring.kept(&digest(&sealed)).is_none(), "read keeps nothing");
+        assert_eq!(ring.runs(), 5);
+    }
+
+    #[tokio::test]
+    async fn a_credential_s_key_goes_ahead_of_secrets_waiting() {
+        let ring = KeyRing::from_passphrase("ahead");
+        let secret = ring.encrypt(b"a secret").expect("encrypt");
+        let key = ring.encrypt(b"sk-ahead").expect("encrypt");
+        let done = Arc::new(Mutex::new(Vec::new()));
+        let mut reads = Vec::new();
+        for n in 0..4 {
+            let (ring, secret, done) = (ring.clone(), secret.clone(), Arc::clone(&done));
+            reads.push(tokio::spawn(async move {
+                ring.read(&secret).await.expect("read");
+                done.lock().unwrap().push(format!("read {n}"));
+            }));
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(ring.open(&key).await.expect("open"), b"sk-ahead");
+        done.lock().unwrap().push("open".to_string());
+        for read in reads {
+            read.await.expect("read");
+        }
+        let done = done.lock().unwrap().clone();
+        let at = done.iter().position(|d| d == "open").expect("open");
+        assert!(
+            at <= 2,
+            "behind the one running and the one in the lane: {done:?}"
         );
     }
 
