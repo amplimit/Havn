@@ -321,11 +321,9 @@ impl OAuthGrants {
             }
         };
         for row in rows {
-            let ring = ring.clone();
-            let ciphertext = row.value_ciphertext;
-            let plain = tokio::task::spawn_blocking(move || ring.decrypt(&ciphertext)).await;
-            match plain.map(|p| p.map(|bytes| serde_json::from_slice::<Grant>(&bytes))) {
-                Ok(Ok(Ok(grant))) => {
+            let plain = ring.read(&row.value_ciphertext).await;
+            match plain.map(|bytes| serde_json::from_slice::<Grant>(&bytes)) {
+                Ok(Ok(grant)) => {
                     grants.insert(row.server, grant);
                 }
                 _ => {
@@ -340,9 +338,8 @@ impl OAuthGrants {
     async fn encrypt(&self, grant: &Grant) -> Result<Vec<u8>, OAuthError> {
         let ring = self.keyring.clone().ok_or(OAuthError::NoKey)?;
         let plain = serde_json::to_vec(grant).map_err(|e| OAuthError::Internal(e.to_string()))?;
-        tokio::task::spawn_blocking(move || ring.encrypt(&plain))
+        ring.seal(&plain)
             .await
-            .map_err(|e| OAuthError::Internal(e.to_string()))?
             .map_err(|e| OAuthError::Internal(e.to_string()))
     }
 

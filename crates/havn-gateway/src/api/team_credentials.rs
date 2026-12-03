@@ -86,7 +86,7 @@ pub async fn create(
                 .into(),
         )
     })?;
-    let ciphertext = ring.encrypt(req.api_key.as_bytes()).map_err(|e| {
+    let ciphertext = ring.seal(req.api_key.as_bytes()).await.map_err(|e| {
         tracing::error!(error = %e, "keyring encrypt failed during team credential create");
         ApiError::Internal("credential encryption failed".into())
     })?;
