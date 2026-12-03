@@ -22,6 +22,9 @@ pub struct MeView {
     /// token-equals-user-id, so leaking it doesn't grant cross-tenant
     /// access (the upstream proxy still has to allow the connection).
     pub ws_token: String,
+    /// The language the caller reads the dashboard in (`en`, `zh`); `None`
+    /// until they choose, when the browser's decides.
+    pub language: Option<String>,
     /// Reserved for symmetry with future SystemTimeProtocol-style
     /// fields. Currently always now() because the AuthedUser resolver
     /// doesn't lift created_at out of the row — `created_at` viewing
@@ -30,13 +33,47 @@ pub struct MeView {
     _phantom: Option<DateTime<Utc>>,
 }
 
-pub async fn get(user: AuthedUser) -> Result<Json<MeView>, ApiError> {
+pub async fn get(State(state): State<AppState>, user: AuthedUser) -> Result<Json<MeView>, ApiError> {
+    let language = havn_db::repo::users::language(&state.db, user.id).await?;
     let id = user.id.to_string();
     Ok(Json(MeView {
         ws_token: id.clone(),
         id,
         display_name: user.display_name,
+        language,
         _phantom: None,
+    }))
+}
+
+#[derive(Debug, Serialize)]
+pub struct LanguageView {
+    pub language: Option<String>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LanguagePut {
+    /// `en` or `zh`, or `null` for the browser's.
+    pub language: Option<String>,
+}
+
+/// Set the language the caller reads the dashboard in (issue #423). It is
+/// theirs alone: an agent's `config.language` is apart.
+pub async fn language_put(
+    State(state): State<AppState>,
+    user: AuthedUser,
+    Json(req): Json<LanguagePut>,
+) -> Result<Json<LanguageView>, ApiError> {
+    if let Some(language) = req.language.as_deref()
+        && !havn_db::repo::users::LANGUAGES.contains(&language)
+    {
+        return Err(ApiError::BadRequest(format!(
+            "{language:?} is not a language of the dashboard: en or zh"
+        )));
+    }
+    havn_db::repo::users::set_language(&state.db, user.id, req.language.as_deref()).await?;
+    Ok(Json(LanguageView {
+        language: req.language,
     }))
 }
 
@@ -89,4 +126,40 @@ pub async fn timezone_put(
     )
     .await;
     Ok(Json(timezone_view(&state, &user).await?))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used, clippy::unwrap_used)]
+
+    use super::*;
+
+    #[tokio::test]
+    async fn the_dashboard_s_language_is_the_caller_s_own() {
+        let (state, id) = crate::auth::tests::state_with(false).await;
+        let me = || AuthedUser {
+            id,
+            display_name: "havn".into(),
+        };
+        let Json(view) = get(State(state.clone()), me()).await.expect("me");
+        assert_eq!(view.language, None, "the browser's until chosen");
+        let put = |language: Option<&str>| {
+            Json(LanguagePut {
+                language: language.map(str::to_string),
+            })
+        };
+        let wrong = language_put(State(state.clone()), me(), put(Some("fr"))).await;
+        assert!(matches!(wrong, Err(ApiError::BadRequest(_))));
+        let Json(set) = language_put(State(state.clone()), me(), put(Some("zh")))
+            .await
+            .expect("set");
+        assert_eq!(set.language.as_deref(), Some("zh"));
+        let Json(view) = get(State(state.clone()), me()).await.expect("me");
+        assert_eq!(view.language.as_deref(), Some("zh"));
+        language_put(State(state.clone()), me(), put(None))
+            .await
+            .expect("clear");
+        let Json(view) = get(State(state), me()).await.expect("me");
+        assert_eq!(view.language, None);
+    }
 }

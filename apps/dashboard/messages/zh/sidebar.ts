@@ -1,0 +1,42 @@
+import type { Dictionary } from "@/messages";
+
+const sidebar = {
+  navigation: "导航",
+  openNavigation: "打开导航",
+  closeNavigation: "关闭导航",
+  widen: "展开侧边栏",
+  narrow: "把侧边栏收窄为图标",
+  agents: "Agent",
+  loading: "加载中…",
+  noAgents: "还没有 Agent",
+  newAgent: "新建 Agent",
+  teams: "团队",
+  teamAdmin: "管理员",
+  teamAdminTitle: "你是这个团队的管理员",
+  manage: "管理",
+  allAgents: "全部 Agent",
+  models: "模型",
+  credentials: "凭据",
+  usage: "用量",
+  teamsLink: "团队",
+  settings: "设置",
+  status: {
+    live: "在线",
+    starting: "启动中",
+    created: "已创建",
+    paused: "已暂停",
+    stopped: "已停止",
+    error: "出错",
+  },
+  agentTitle: "{name}（{status}）",
+  language: "语言",
+  languageBrowser: "跟随浏览器（{name}）",
+  versionDashboard: "Dashboard {version}",
+  versionGateway: "网关 {version}",
+  versionNotReported: "未报告版本",
+  source: "源代码",
+  differentReleases: "版本不一致：请刷新页面。",
+  newerRelease: "{version} 已发布：在服务器上运行 <code>havn update</code> 即可安装。",
+} as const satisfies Dictionary["sidebar"];
+
+export default sidebar;

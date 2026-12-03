@@ -26,7 +26,10 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
+import { useTranslations } from "use-intl";
 import { ApiError, api, type AgentView, type TeamView } from "@/lib/api";
+import { useLanguage } from "@/lib/i18n";
+import { LANGUAGES, type Language } from "@/messages";
 
 const POLL_MS = 5000;
 const DASHBOARD_VERSION = process.env.NEXT_PUBLIC_DASHBOARD_VERSION ?? "unknown";
@@ -66,9 +69,24 @@ function onNarrow(listener: () => void): () => void {
     window.removeEventListener("storage", listener);
   };
 }
-const NO_VERSION = "version not reported";
+// Read by the version line, which says it in the dashboard's language.
+const NO_VERSION = "";
+
+/** Each language by its own name, as one who reads it looks for it. */
+const LANGUAGE_NAMES: Record<Language, string> = { en: "English", zh: "中文" };
+
+/** The link past the navigation to the page, first for the keyboard. */
+export function SkipLink() {
+  const t = useTranslations("common");
+  return (
+    <a href="#main" className="skip-link">
+      {t("skipToContent")}
+    </a>
+  );
+}
 
 export function Sidebar() {
+  const t = useTranslations("sidebar");
   const pathname = usePathname();
   const current = useSearchParams().get("id");
   const onAgent = pathname === "/agent" || pathname?.startsWith("/agent/");
@@ -181,7 +199,7 @@ export function Sidebar() {
           ref={menuButton}
           type="button"
           onClick={() => setOpen(true)}
-          aria-label="Open navigation"
+          aria-label={t("openNavigation")}
           aria-expanded={open}
           aria-controls="sidebar"
           className="-mr-2 flex h-11 w-11 items-center justify-center rounded"
@@ -200,7 +218,7 @@ export function Sidebar() {
       )}
       <aside
         id="sidebar"
-        aria-label="Navigation"
+        aria-label={t("navigation")}
         role={open ? "dialog" : undefined}
         aria-modal={open ? true : undefined}
         className={`fixed inset-y-0 left-0 z-50 flex w-72 max-w-[85vw] flex-col overflow-y-auto overflow-x-hidden overscroll-contain border-r transition-[translate] duration-200 md:sticky md:top-0 md:z-auto md:h-screen md:max-w-none md:shrink-0 md:translate-x-0 ${moving ? "md:transition-[width]" : ""} ${
@@ -226,8 +244,8 @@ export function Sidebar() {
         <button
           type="button"
           onClick={toggleNarrow}
-          aria-label={narrow ? "Widen the sidebar" : "Narrow the sidebar to icons"}
-          title={narrow ? "Widen the sidebar" : "Narrow the sidebar to icons"}
+          aria-label={narrow ? t("widen") : t("narrow")}
+          title={narrow ? t("widen") : t("narrow")}
           aria-expanded={!narrow}
           aria-controls="sidebar"
           className={`tool-button hidden md:inline-flex ${narrow ? "my-4" : "mr-2"}`}
@@ -242,7 +260,7 @@ export function Sidebar() {
           ref={closeButton}
           type="button"
           onClick={() => setOpen(false)}
-          aria-label="Close navigation"
+          aria-label={t("closeNavigation")}
           className="mr-2 flex h-11 w-11 items-center justify-center rounded md:hidden"
           style={{ color: "var(--color-deep-navy)" }}
         >
@@ -251,11 +269,11 @@ export function Sidebar() {
       </div>
 
       <div className={narrow ? "px-3 md:px-2" : "px-3"}>
-        <SectionTitle className={wideOnly}>Agents</SectionTitle>
-        <nav aria-label="Agents" className="flex flex-col gap-0.5">
+        <SectionTitle className={wideOnly}>{t("agents")}</SectionTitle>
+        <nav aria-label={t("agents")} className="flex flex-col gap-0.5">
           {agents === null && !error && (
             <div className="px-2 py-2 text-sm" style={{ color: "var(--color-body)" }}>
-              loading…
+              {t("loading")}
             </div>
           )}
           {error && (
@@ -265,7 +283,7 @@ export function Sidebar() {
           )}
           {agents?.length === 0 && (
             <div className="px-2 py-2 text-sm" style={{ color: "var(--color-body)" }}>
-              no agents yet
+              {t("noAgents")}
             </div>
           )}
           {agents?.map((a) => {
@@ -275,7 +293,7 @@ export function Sidebar() {
               <Link
                 key={a.id}
                 href={href}
-                title={narrow ? `${a.name} (${pillLabel(a.status, a.connected)})` : undefined}
+                title={narrow ? t("agentTitle", { name: a.name, status: t(`status.${pill(a.status, a.connected)}`) }) : undefined}
                 aria-current={active && pathname === "/agent" ? "page" : active ? "true" : undefined}
                 className={`flex items-center justify-between gap-2 rounded px-2 py-1.5 text-sm transition-colors hover:bg-[rgba(83,58,253,0.05)] ${centred}`}
                 style={{
@@ -287,7 +305,7 @@ export function Sidebar() {
                 {narrow && <Initial name={a.name} live={a.status === "running" && a.connected} />}
                 <span className={`truncate ${wideOnly}`}>{a.name}</span>
                 <span className={`${pillClass(a.status, a.connected)} ${narrow ? "md:hidden" : ""}`}>
-                  {pillLabel(a.status, a.connected)}
+                  {t(`status.${pill(a.status, a.connected)}`)}
                 </span>
               </Link>
             );
@@ -297,27 +315,27 @@ export function Sidebar() {
         <div className={narrow ? "mt-3 px-1 md:px-0" : "mt-3 px-1"}>
           <Link
             href="/agents/new"
-            title={narrow ? "new agent" : undefined}
+            title={narrow ? t("newAgent") : undefined}
             className={`btn-ghost flex w-full items-center justify-center gap-1.5 text-sm ${narrow ? "md:px-0" : ""}`}
           >
             <Plus size={16} className="shrink-0" aria-hidden="true" />
-            <span className={wideOnly}>new agent</span>
+            <span className={wideOnly}>{t("newAgent")}</span>
           </Link>
         </div>
       </div>
 
       {teams.length > 0 && (
         <div className={narrow ? "mt-3 px-3 md:px-2" : "mt-3 px-3"}>
-          <SectionTitle className={wideOnly}>Teams</SectionTitle>
-          <nav aria-label="Teams" className="flex flex-col gap-0.5">
-            {teams.map((t) => {
-              const href = `/team?id=${t.id}`;
-              const active = onTeam && current === t.id;
+          <SectionTitle className={wideOnly}>{t("teams")}</SectionTitle>
+          <nav aria-label={t("teams")} className="flex flex-col gap-0.5">
+            {teams.map((team) => {
+              const href = `/team?id=${team.id}`;
+              const active = onTeam && current === team.id;
               return (
                 <Link
-                  key={t.id}
+                  key={team.id}
                   href={href}
-                  title={narrow ? t.name : undefined}
+                  title={narrow ? team.name : undefined}
                   aria-current={active && pathname === "/team" ? "page" : active ? "true" : undefined}
                   className={`flex items-center justify-between gap-2 rounded px-2 py-1.5 text-sm transition-colors hover:bg-[rgba(83,58,253,0.05)] ${centred}`}
                   style={{
@@ -326,18 +344,18 @@ export function Sidebar() {
                     borderRadius: "var(--radius-tight)",
                   }}
                 >
-                  {narrow && <Initial name={t.name} />}
-                  <span className={`truncate ${wideOnly}`}>{t.name}</span>
-                  {t.is_admin && (
+                  {narrow && <Initial name={team.name} />}
+                  <span className={`truncate ${wideOnly}`}>{team.name}</span>
+                  {team.is_admin && (
                     <span
                       className={`pill ${narrow ? "md:hidden" : ""}`}
-                      title="you're an admin of this team"
+                      title={t("teamAdminTitle")}
                       style={{
                         background: "rgba(83, 58, 253, 0.1)",
                         color: "var(--color-purple)",
                       }}
                     >
-                      admin
+                      {t("teamAdmin")}
                     </span>
                   )}
                 </Link>
@@ -348,16 +366,17 @@ export function Sidebar() {
       )}
 
       <div className={`mt-auto flex flex-col gap-0.5 pb-4 ${narrow ? "px-3 md:px-2" : "px-3"}`}>
-        <SectionTitle className={wideOnly}>Manage</SectionTitle>
-        <nav aria-label="Manage" className="flex flex-col gap-0.5">
-          <SidebarLink href="/" pathname={pathname} icon={Bot} label="all agents" narrow={narrow} />
-          <SidebarLink href="/models" pathname={pathname} icon={Boxes} label="models" narrow={narrow} />
-          <SidebarLink href="/credentials" pathname={pathname} icon={KeyRound} label="credentials" narrow={narrow} />
-          <SidebarLink href="/usage" pathname={pathname} icon={BarChart3} label="usage" narrow={narrow} />
-          <SidebarLink href="/teams" pathname={pathname} icon={Users} label="teams" narrow={narrow} />
-          <SidebarLink href="/settings" pathname={pathname} icon={SlidersHorizontal} label="settings" narrow={narrow} />
+        <SectionTitle className={wideOnly}>{t("manage")}</SectionTitle>
+        <nav aria-label={t("manage")} className="flex flex-col gap-0.5">
+          <SidebarLink href="/" pathname={pathname} icon={Bot} label={t("allAgents")} narrow={narrow} />
+          <SidebarLink href="/models" pathname={pathname} icon={Boxes} label={t("models")} narrow={narrow} />
+          <SidebarLink href="/credentials" pathname={pathname} icon={KeyRound} label={t("credentials")} narrow={narrow} />
+          <SidebarLink href="/usage" pathname={pathname} icon={BarChart3} label={t("usage")} narrow={narrow} />
+          <SidebarLink href="/teams" pathname={pathname} icon={Users} label={t("teamsLink")} narrow={narrow} />
+          <SidebarLink href="/settings" pathname={pathname} icon={SlidersHorizontal} label={t("settings")} narrow={narrow} />
         </nav>
         <div className={narrow ? "md:hidden" : ""}>
+          <LanguageSelect />
           <VersionLine gateway={gatewayVersion} newer={newerRelease} />
         </div>
       </div>
@@ -450,20 +469,46 @@ function SidebarLink({
   );
 }
 
+/** The language the user reads the dashboard in, or their browser's. */
+function LanguageSelect() {
+  const t = useTranslations("sidebar");
+  const { language, chosen, choose } = useLanguage();
+  return (
+    <label className="mt-3 flex items-center gap-2 px-2 text-xs" style={{ color: "var(--color-body)" }}>
+      {t("language")}
+      <select
+        className="input py-0.5 text-xs"
+        value={chosen ? language : ""}
+        onChange={(e) => choose(e.target.value === "" ? null : (e.target.value as Language))}
+      >
+        <option value="">{t("languageBrowser", { name: LANGUAGE_NAMES[language] })}</option>
+        {LANGUAGES.map((l) => (
+          <option key={l} value={l} lang={l}>
+            {LANGUAGE_NAMES[l]}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
 // The gateway serves the dashboard of its own release, so a difference
 // means a page loaded before an upgrade (or a dashboard run from source).
 function VersionLine({ gateway, newer }: { gateway: string | null; newer: string | null }) {
-  const mismatch = gateway !== null && gateway !== DASHBOARD_VERSION;
+  const t = useTranslations("sidebar");
+  const mismatch = gateway !== null && gateway !== NO_VERSION && gateway !== DASHBOARD_VERSION;
   return (
     <div className="mt-3 px-2 text-xs tabular" style={{ color: "var(--color-body)" }}>
       <p>
-        dashboard {DASHBOARD_VERSION}
-        {gateway !== null && <> · gateway {gateway}</>}
+        {t("versionDashboard", { version: DASHBOARD_VERSION })}
+        {gateway !== null && (
+          <> · {t("versionGateway", { version: gateway === NO_VERSION ? t("versionNotReported") : gateway })}</>
+        )}
         {SOURCE_URL && (
           <>
             {" · "}
             <a href={SOURCE_URL} target="_blank" rel="noreferrer" className="underline">
-              source
+              {t("source")}
             </a>
           </>
         )}
@@ -472,14 +517,15 @@ function VersionLine({ gateway, newer }: { gateway: string | null; newer: string
         {mismatch && (
           <p className="mt-1 flex items-start gap-1" style={{ color: "var(--color-warning-text)" }}>
             <TriangleAlert size={12} className="mt-px shrink-0" aria-hidden="true" />
-            <span>
-              Different releases: reload the page.
-            </span>
+            <span>{t("differentReleases")}</span>
           </p>
         )}
         {newer && (
           <p className="mt-1">
-            {newer} is out: <span className="font-mono">havn update</span> on the server installs it.
+            {t.rich("newerRelease", {
+              version: newer,
+              code: (chunks) => <span className="font-mono">{chunks}</span>,
+            })}
           </p>
         )}
       </div>
@@ -487,7 +533,8 @@ function VersionLine({ gateway, newer }: { gateway: string | null; newer: string
   );
 }
 
-function pillLabel(status: AgentView["status"], connected: boolean): string {
+/** The word for an agent's state in the sidebar: `status.<this>`. */
+function pill(status: AgentView["status"], connected: boolean) {
   if (status === "running") return connected ? "live" : "starting";
   return status;
 }
