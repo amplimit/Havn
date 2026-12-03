@@ -1267,12 +1267,9 @@ mod tests {
         script.display().to_string()
     }
 
+    /// The events as claude writes them: a line each.
     fn lines(events: &[Value]) -> String {
-        events
-            .iter()
-            .map(Value::to_string)
-            .collect::<Vec<_>>()
-            .join("\n")
+        events.iter().map(|e| format!("{e}\n")).collect()
     }
 
     async fn run(
