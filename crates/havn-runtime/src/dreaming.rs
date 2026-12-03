@@ -4885,7 +4885,8 @@ mod tests {
             .expect("soul");
         let added = proposal("HEARTBEAT.md", "", "Check the disk each morning.");
         let edited = proposal("SOUL.md", "Be brief.", "Be brief. Check the disk daily.");
-        let stale = proposal("SOUL.md", "Be kind.", "Be kinder.");
+        // What the first edit of SOUL.md replaces.
+        let stale = proposal("SOUL.md", "Be brief.\n", "Be kind.\n");
         let declined = proposal("HEARTBEAT.md", "", "Never mind.");
         let unwritten = proposal("HEARTBEAT.md", "", "Once more.");
         let waiting = vec![
@@ -4937,6 +4938,12 @@ mod tests {
         // Its text is no longer in the file: left waiting, nothing written.
         assert_eq!(decide(&dreamer, &stale.id, true).await, Decided::Stale);
         assert!(waiting_ids().await.contains(&stale.id));
+        assert_eq!(
+            tokio::fs::read_to_string(dir.join("SOUL.md"))
+                .await
+                .expect("soul"),
+            "Be brief. Check the disk daily.\n"
+        );
 
         assert_eq!(
             decide(&dreamer, &declined.id, false).await,
@@ -4956,6 +4963,12 @@ mod tests {
         assert_eq!(
             decide(&dreamer, &unwritten.id, true).await,
             Decided::Unwritten
+        );
+        assert_eq!(
+            tokio::fs::read_to_string(dir.join("HEARTBEAT.md"))
+                .await
+                .expect("heartbeat"),
+            "Check the disk each morning.\n"
         );
         assert_eq!(
             waiting_ids().await,
@@ -5034,8 +5047,18 @@ mod tests {
             .expect("page");
         assert_eq!(page.body, "Kestrel runs on Fly.io.");
         assert_eq!(report.page_changes.len(), 1);
+        // Each resting on the owner's turn it cites.
+        assert_eq!(
+            memory::sources(pool, &now.id).await.expect("sources"),
+            std::slice::from_ref(&moved)
+        );
+        assert_eq!(
+            pages::sources(pool, &page.id).await.expect("sources"),
+            std::slice::from_ref(&moved)
+        );
 
         let state = read_state(&dir).await;
+        assert_eq!(state.page_changes.len(), 1);
         assert!(state.checked.contains_key(&hosting.id));
         assert!(state.pages_checked.contains_key("kestrel-hosting"));
         assert!(state.read_through.is_some());

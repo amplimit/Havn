@@ -544,6 +544,9 @@ mod tests {
         );
         let asked = rows.iter().find(|r| r.name == "asked").expect("asked");
         assert!(asked.value_ciphertext.is_none());
+        let request = asked.request.as_ref().expect("still asked for");
+        assert_eq!(request.reason, "to push");
+        assert_eq!(request.at.to_rfc3339(), "2026-11-01T00:00:00+00:00");
         let grants = oauth_list(&pool, id).await.expect("grants");
         assert_eq!(grants.len(), 1);
         assert_eq!(grants[0].server, "notion");
@@ -554,6 +557,9 @@ mod tests {
                 .await
                 .expect("hosts")
         );
+        let rows = list(&pool, id).await.expect("secrets");
+        let github = rows.iter().find(|r| r.name == "github").expect("github");
+        assert_eq!(github.hosts, ["api.github.com"]);
     }
 
     #[tokio::test]

@@ -1718,7 +1718,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_agent_database_of_0_2_17_is_dreamed_over_after_the_upgrade() {
+    async fn an_agent_database_of_0_2_17_is_read_as_a_pass_reads_it_after_the_upgrade() {
         use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
@@ -1786,6 +1786,18 @@ mod tests {
         // A pass reads and notes what 0.2.17 saved.
         let ids = ids_to_check(&pool).await.expect("ids");
         assert_eq!(ids, vec![(now.id.clone(), false)]);
+        let fetched = fetch_by_id(&pool, &now.id)
+            .await
+            .expect("fetch")
+            .expect("active");
+        assert_eq!(fetched.value, "Kestrel runs on Fly.io");
+        let listed: Vec<String> = list_to_check(&pool, 10)
+            .await
+            .expect("list")
+            .into_iter()
+            .map(|e| e.id)
+            .collect();
+        assert_eq!(listed, vec![now.id.clone()]);
         assert!(sources(&pool, &now.id).await.expect("sources").is_empty());
         note_source(&pool, &now.id, &turn).await.expect("note");
         assert_eq!(sources(&pool, &now.id).await.expect("sources"), vec![turn]);
