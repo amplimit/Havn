@@ -4865,6 +4865,191 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_owner_s_decision_applies_declines_or_says_why_not() {
+        let (dreamer, dir) = dreaming_in(Vec::new()).await;
+        let pool = &dreamer.pool;
+        let chat = owner_chat(pool).await;
+        let told = said(pool, &chat, Role::User, "Check the disk each morning.").await;
+        let proposal = |file: &str, old: &str, new: &str| Proposal {
+            id: proposal_id(file, old, new, "", &told),
+            file: file.into(),
+            old: old.into(),
+            new: new.into(),
+            why: String::new(),
+            turn: told.clone(),
+            said: String::new(),
+            made_at: Utc::now(),
+        };
+        tokio::fs::write(dir.join("SOUL.md"), "Be brief.\n")
+            .await
+            .expect("soul");
+        let added = proposal("HEARTBEAT.md", "", "Check the disk each morning.");
+        let edited = proposal("SOUL.md", "Be brief.", "Be brief. Check the disk daily.");
+        let stale = proposal("SOUL.md", "Be kind.", "Be kinder.");
+        let declined = proposal("HEARTBEAT.md", "", "Never mind.");
+        let unwritten = proposal("HEARTBEAT.md", "", "Once more.");
+        let waiting = vec![
+            added.clone(),
+            edited.clone(),
+            stale.clone(),
+            declined.clone(),
+            unwritten.clone(),
+        ];
+        write_state(
+            &dir,
+            &State {
+                proposals: waiting,
+                ..State::default()
+            },
+        )
+        .await
+        .expect("state");
+        let waiting_ids = || async {
+            read_state(&dir)
+                .await
+                .proposals
+                .into_iter()
+                .map(|p| p.id)
+                .collect::<Vec<_>>()
+        };
+
+        // Not while a pass runs, which writes them.
+        {
+            let _pass = dreamer.running.lock().await;
+            assert_eq!(decide(&dreamer, &added.id, true).await, Decided::Busy);
+        }
+        assert_eq!(decide(&dreamer, "no such id", true).await, Decided::Missing);
+
+        assert_eq!(decide(&dreamer, &added.id, true).await, Decided::Applied);
+        assert_eq!(
+            tokio::fs::read_to_string(dir.join("HEARTBEAT.md"))
+                .await
+                .expect("heartbeat"),
+            "Check the disk each morning.\n"
+        );
+        assert_eq!(decide(&dreamer, &edited.id, true).await, Decided::Applied);
+        assert_eq!(
+            tokio::fs::read_to_string(dir.join("SOUL.md"))
+                .await
+                .expect("soul"),
+            "Be brief. Check the disk daily.\n"
+        );
+        // Its text is no longer in the file: left waiting, nothing written.
+        assert_eq!(decide(&dreamer, &stale.id, true).await, Decided::Stale);
+        assert!(waiting_ids().await.contains(&stale.id));
+
+        assert_eq!(
+            decide(&dreamer, &declined.id, false).await,
+            Decided::Declined
+        );
+        assert!(
+            !tokio::fs::read_to_string(dir.join("HEARTBEAT.md"))
+                .await
+                .expect("heartbeat")
+                .contains("Never mind.")
+        );
+
+        // The file cannot be written: back with those waiting.
+        tokio::fs::create_dir(dir.join("HEARTBEAT.md.next"))
+            .await
+            .expect("in the way");
+        assert_eq!(
+            decide(&dreamer, &unwritten.id, true).await,
+            Decided::Unwritten
+        );
+        assert_eq!(
+            waiting_ids().await,
+            vec![stale.id.clone(), unwritten.id.clone()]
+        );
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+    }
+
+    #[tokio::test]
+    async fn a_whole_pass_corrects_adds_and_edits_a_page_from_the_owner_s_words() {
+        let (dreamer, dir) = dreaming_in(vec![
+            (
+                "end_turn",
+                Some(
+                    r#"{"checks": [{"fact": "F1", "verdict": "correct",
+                    "value": "Kestrel runs on Fly.io", "evidence": "T1", "why": "moved"}]}"#,
+                ),
+            ),
+            (
+                "end_turn",
+                Some(
+                    r#"{"facts": [{"key": "preference.disk", "kind": "preference",
+                    "value": "Wants the disk checked each morning.", "evidence": "T2",
+                    "why": "asked"}]}"#,
+                ),
+            ),
+            ("end_turn", Some(r#"{"proposals": []}"#)),
+            (
+                "end_turn",
+                Some(
+                    r#"{"edits": [{"old": "Kestrel runs on Hetzner.",
+                    "new": "Kestrel runs on Fly.io.", "evidence": "T1", "why": "moved"}],
+                    "links": []}"#,
+                ),
+            ),
+        ])
+        .await;
+        let pool = &dreamer.pool;
+        let chat = owner_chat(pool).await;
+        let moved = said(pool, &chat, Role::User, "We moved Kestrel to Fly.io").await;
+        said(pool, &chat, Role::User, "Check the disk each morning.").await;
+        let hosting = fact(
+            pool,
+            "project.kestrel.hosting",
+            "Kestrel runs on Hetzner",
+            Kind::Project,
+            Source::UserTold,
+            Some(&moved),
+        )
+        .await;
+        write_page(pool, "Kestrel runs on Hetzner.", false).await;
+
+        let report = pass(&dreamer, chrono::Duration::zero())
+            .await
+            .expect("pass");
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!((report.checked, report.pages_checked), (1, 1));
+        assert_eq!(
+            report.changes.iter().map(|c| c.what).collect::<Vec<_>>(),
+            [Action::Corrected, Action::Added]
+        );
+        let now = memory::get(pool, "project.kestrel.hosting")
+            .await
+            .expect("get")
+            .expect("entry");
+        assert_eq!(now.value, "Kestrel runs on Fly.io");
+        assert_eq!(now.supersedes_id.as_deref(), Some(hosting.id.as_str()));
+        let added = memory::get(pool, "preference.disk")
+            .await
+            .expect("get")
+            .expect("added");
+        assert_eq!(added.source, Source::AgentInferred);
+        let page = pages::get(pool, "kestrel-hosting")
+            .await
+            .expect("get")
+            .expect("page");
+        assert_eq!(page.body, "Kestrel runs on Fly.io.");
+        assert_eq!(report.page_changes.len(), 1);
+
+        let state = read_state(&dir).await;
+        assert!(state.checked.contains_key(&hosting.id));
+        assert!(state.pages_checked.contains_key("kestrel-hosting"));
+        assert!(state.read_through.is_some());
+        assert_eq!(state.learn_failures, 0);
+        assert_eq!(state.changes.len(), 2);
+        let file = state.last_report.expect("report");
+        let written = tokio::fs::read_to_string(reports_dir(&dir).join(&file))
+            .await
+            .expect("report file");
+        assert!(written.contains("Kestrel runs on Fly.io"), "{written}");
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+    }
+
+    #[tokio::test]
     async fn a_proposal_shows_the_owner_s_words_from_the_chats_not_the_state() {
         let pool = connect_in_memory().await.expect("db");
         let chat = owner_chat(&pool).await;

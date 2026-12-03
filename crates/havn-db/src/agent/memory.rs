@@ -1718,6 +1718,87 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_agent_database_of_0_2_17_is_dreamed_over_after_the_upgrade() {
+        use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .in_memory(true)
+                    .foreign_keys(true),
+            )
+            .await
+            .expect("connect");
+        // 0.2.17's agent databases ended with migration 0021.
+        crate::AGENT_MIGRATOR
+            .run_to(21, &pool)
+            .await
+            .expect("migrate up to 0021");
+        crate::agent::conversations::note_owner_scope(&pool, "webchat:1")
+            .await
+            .expect("owner");
+        let chat = crate::agent::conversations::heartbeat_chat(&pool, "webchat:1", "Kestrel")
+            .await
+            .expect("chat");
+        let turn = crate::agent::conversations::record_in_chat(
+            &pool,
+            &chat,
+            crate::agent::conversations::Role::User,
+            "Kestrel runs on Hetzner",
+        )
+        .await
+        .expect("record")
+        .expect("turn");
+        remember(
+            &pool,
+            ev("project.kestrel.hosting", "Kestrel runs on Hetzner"),
+        )
+        .await
+        .expect("remember");
+        remember(
+            &pool,
+            ev("project.kestrel.hosting", "Kestrel runs on Fly.io"),
+        )
+        .await
+        .expect("remember again");
+        remember(&pool, ev("user.name", "Ada"))
+            .await
+            .expect("remember");
+        assert!(forget(&pool, "user.name").await.expect("forget"));
+
+        crate::AGENT_MIGRATOR
+            .run(&pool)
+            .await
+            .expect("migrate to latest");
+        let now = get(&pool, "project.kestrel.hosting")
+            .await
+            .expect("get")
+            .expect("entry");
+        assert_eq!(now.value, "Kestrel runs on Fly.io");
+        assert_eq!(
+            list_archived_for_key(&pool, "project.kestrel.hosting")
+                .await
+                .expect("history")
+                .len(),
+            1
+        );
+        assert!(key_known(&pool, "user.name").await.expect("known"));
+        // A pass reads and notes what 0.2.17 saved.
+        let ids = ids_to_check(&pool).await.expect("ids");
+        assert_eq!(ids, vec![(now.id.clone(), false)]);
+        assert!(sources(&pool, &now.id).await.expect("sources").is_empty());
+        note_source(&pool, &now.id, &turn).await.expect("note");
+        assert_eq!(sources(&pool, &now.id).await.expect("sources"), vec![turn]);
+        assert!(!owner_set(&pool, &now.id).await.expect("owner set"));
+        assert!(
+            crate::agent::pages::list(&pool, 10)
+                .await
+                .expect("pages")
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
     async fn a_key_with_an_at_sign_is_not_another_key_s_history() {
         let pool = connect_in_memory().await.expect("connect");
         remember(&pool, ev("contact@work", "v1"))

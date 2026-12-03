@@ -492,6 +492,71 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn secrets_and_oauth_of_a_0_2_17_database_are_kept_on_upgrade() {
+        use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .in_memory(true)
+                    .foreign_keys(true),
+            )
+            .await
+            .expect("connect");
+        // 0.2.17 ended with migration 0030.
+        crate::MIGRATOR
+            .run_to(30, &pool)
+            .await
+            .expect("migrate up to 0030");
+        let id = agent(&pool).await;
+        sqlx::query(
+            "INSERT INTO agent_secrets (agent_id, name, value) VALUES (?1, 'github', x'6167652d')",
+        )
+        .bind(id.to_string())
+        .execute(&pool)
+        .await
+        .expect("a secret as 0.2.17 kept it");
+        sqlx::query(
+            "INSERT INTO agent_secrets (agent_id, name, reason, requested_at) \
+             VALUES (?1, 'asked', 'to push', '2026-11-01T00:00:00.000Z')",
+        )
+        .bind(id.to_string())
+        .execute(&pool)
+        .await
+        .expect("a request as 0.2.17 kept it");
+        sqlx::query(
+            "INSERT INTO mcp_oauth (agent_id, server, url, value, expires_at) \
+             VALUES (?1, 'notion', 'https://mcp.notion.com/mcp', x'6167652d', '2026-12-01T00:00:00Z')",
+        )
+        .bind(id.to_string())
+        .execute(&pool)
+        .await
+        .expect("a grant as 0.2.17 kept it");
+
+        crate::MIGRATOR.run(&pool).await.expect("migrate to latest");
+        let rows = list(&pool, id).await.expect("secrets");
+        assert_eq!(rows.len(), 2);
+        let github = rows.iter().find(|r| r.name == "github").expect("github");
+        assert_eq!(github.value_ciphertext.as_deref(), Some(&b"age-"[..]));
+        assert!(
+            github.hosts.is_empty(),
+            "bound to no host until the owner says"
+        );
+        let asked = rows.iter().find(|r| r.name == "asked").expect("asked");
+        assert!(asked.value_ciphertext.is_none());
+        let grants = oauth_list(&pool, id).await.expect("grants");
+        assert_eq!(grants.len(), 1);
+        assert_eq!(grants[0].server, "notion");
+        assert_eq!(grants[0].url, "https://mcp.notion.com/mcp");
+        // Written as now after the upgrade.
+        assert!(
+            set_hosts(&pool, id, "github", &["api.github.com".into()])
+                .await
+                .expect("hosts")
+        );
+    }
+
+    #[tokio::test]
     async fn a_request_is_ended_by_setting_and_never_replaces_a_value() {
         let pool = connect_in_memory().await.expect("db");
         let id = agent(&pool).await;
