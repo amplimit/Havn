@@ -246,6 +246,14 @@ cargo build --release
 （`ssh -L 3000:127.0.0.1:3000 <server>`）或带认证的反向代理
 （见 [在 SSO 代理后的多用户模式](#multi-user-mode-behind-an-sso-proxy)）。
 
+它可以显示为 English 或中文，由每个用户在侧边栏底部选择，
+并随用户保存在网关上（`PUT /me/language`，加上
+`{"language": "zh"}`，`null` 表示跟随浏览器的语言），因此换到
+另一个浏览器也会沿用；在用户选择之前，由浏览器的语言决定。网关
+自己给出的回答（错误、拒绝）保持网关原本的说法。Dashboard 的
+语言与 Agent 的语言（`config.language`，见 [语言](#language)）相互独立，
+后者决定 Havn 为该 Agent 编写内容所用的语言。
+
 从源码构建的网关，如果先构建了 Dashboard（在 `apps/dashboard` 中运行
 `npm ci && npm run build`，需要 Node.js 22.13+；install.sh 检测到 npm 时会自动执行），
 就会将其嵌入；否则该端口会提示如何构建。开发服务器（`npm run dev`）请参阅
@@ -483,9 +491,9 @@ Agent 的工具可以获得令牌和密钥，而无需把它们放进聊天或�
 
 Agent 仍然可以使用它拿到的值：打印变量、发往其网络能到达的任何地方、写入文件。只把密钥交给你信任的 Agent，并且只给它需要的变量，或者保护它的密钥。
 
-**受保护的密钥。** 开启保护后，Agent 永远不持有值：其运行时为每个密钥获得一个占位符（`havn-secret-<name>-` 加十二位十六进制数字），shell 变量和 `secret:<name>` 引用解析为该占位符；其网络经由出站代理（参见[安全模型](#security-model)），代理照常就新域名进行询问。代理只在发往该密钥所绑定主机的 HTTPS 请求中用值替换占位符；这些主机在设置页面上每个密钥旁设置（须写出完整主机名，例如 `api.github.com`，最多 20 个；不支持通配符，因为对外分配名称的域名，例如 `github.io`，会让值到达任何人都能搭建的主机）。对于发往这类主机的隧道，代理自己应答 Agent 的 TLS，使用网关自有的 CA 为该主机签发的证书（`egress-ca.pem` 和 `egress-ca.key`，位于数据库旁，首次启动时生成，私钥仅运行网关的用户可读；启动时若其中任一被截断或缺失、二者并不配对，或 CA 在一年内到期，会重新生成，此前启动的受保护 Agent 在重启前仍信任旧的 CA），在隧道内使用 HTTP/1.1（查找值期间，WebSocket 等升级请求会以 400 拒绝，因为升级之后的内容是分帧的，代理无法查看其中的内容），并通过 TLS 将每个请求转发出去，按系统根证书校验对端。它只在凭据所在的位置放入值，且只替换构成该位置全部内容的占位符：`Authorization` 的完整值（用于在此处接受裸密钥的 API）或其中认证方案之后的部分（`Bearer <placeholder>`；Basic 会先解码，占位符作为用户名或密码，即 git 发送 `https://x-access-token:<token>@github.com/...` 时的形式）、携带密钥的请求头的完整值（`X-Api-Key`、`Api-Key`、`Apikey`、`X-Auth-Token`、`X-Access-Token`、`Private-Token`、`X-Goog-Api-Key`、`X-Subscription-Token`、`Ocp-Apim-Subscription-Key`、`X-Figma-Token`、`DD-API-KEY`、`X-Shopify-Access-Token`、`X-RapidAPI-Key`、`X-Auth-Key`；要求把密钥放在其他请求头中的 API 目前还无法使用受保护的密钥），或名为 `key`、`api_key`、`apikey`、`token`、`access_token` 或 `auth_token`（不区分大小写）的查询参数的完整值。请求行或请求头中其他任何位置（路径、其他请求头、夹在其他文本中）出现占位符的请求会以 400 拒绝，请求体则永远不会被改动：放进请求体的值可能被提交到 Agent 能读回的地方，例如消息的文本、文件的名称或类型、对象的元数据、gist，或另一个服务会去抓取的 URL；要求把密钥放在路径中的 API（Telegram 的 `/bot<token>/`）无法使用受保护的密钥。请求必须恰好带有一个 `Host`，且须指明隧道的主机，并带着它转发出去。绑定关系对每个请求重新读取，因此被删除、修改或解除绑定的密钥此后不会进入任何请求，在已打开的隧道中也是如此。主机发回的内容会被检查是否含有这些值，因为 Agent 从不持有值：在响应头、响应体和 trailer 中，值会被还原为其占位符，包括原样的、按 JSON 字符串转义的（`/` 也转义）、URL 转义的（大小写均可）和 base64 编码的（标准或 URL 安全字母表，有无填充均可，单独出现或位于更长的 base64 文本中，例如 Basic 凭据中）；主机以其他方式改变过的值无法被发现，因此只把密钥绑定到使用它的主机。短于 8 个字符的值会被放入，但不会被查找，因为它们会匹配到太多内容。为此，请求会要求不使用编码（`Accept-Encoding: identity`，不带 `TE`）且不请求范围；仍使用内容编码或传输编码的响应会以 502 应答；若响应体某一部分的结尾可能是一个值的开头，这段结尾会先留住，等下一部分到来后再处理。主机自定义的原因短语不会被转发。其他所有隧道仍和以前一样，代理不解密，也看不到其中的内容。Agent 的工具通过 `SSL_CERT_FILE`、`CURL_CA_BUNDLE`、`REQUESTS_CA_BUNDLE`、`PIP_CERT`、`GIT_SSL_CAINFO`、`NODE_EXTRA_CA_CERTS` 和 `DENO_CERT` 信任该 CA，这些变量指向一个包含系统根证书和该 CA 的文件（工作区中的 `.havn/egress-ca.pem`）；远程 MCP 服务器的连接同样信任它。受保护时，未绑定任何主机的密钥在哪里都不起作用；由工具自行校验而不发送出去的密钥（例如校验令牌格式的 CLI）无法使用：页面会说明这一点。Agent 的远程 MCP 服务器的 OAuth 访问令牌也按同样方式处理：每个服务器一个占位符（`havn-secret-mcp:` 加 32 位十六进制数字，在 Agent 启动时随机生成，因此其工具无法构造出它），代理在发往该服务器主机的请求中把它替换为令牌（每次刷新后为新的令牌）；即使暂时没有令牌，代理也会查看发往该主机的隧道，因此重新连接后的令牌在已打开的隧道中也会被放入。保护由 Agent 的所有者按 Agent 设置（`config.protect_secrets`），或在 config.toml 中以 `[secrets] protect = true` 对每个 Agent 开启（也可在 Dashboard 的网关设置 `/settings/secrets` 中开启，启用 `trust_header` 时除外），此时任何所有者都无法关闭；保护需要出站代理，因此没有出站代理的网关无法保护密钥，两个页面都会说明这一点。保护从 Agent 下次启动时生效，因为其网络和工具对证书的信任在启动时设定；在此之前，页面会说明正在运行的 Agent 是如何启动的。`secret_request` 工具会告知受保护的 Agent：它持有的是占位符，以及占位符在哪里有效。
+**受保护的密钥。** 开启保护后，Agent 永远不持有值：其运行时为每个密钥获得一个占位符（`havn-secret-<name>-` 加十二位十六进制数字），shell 变量和 `secret:<name>` 引用解析为该占位符；其网络经由出站代理（参见[安全模型](#security-model)），代理照常就新域名进行询问。代理只在发往该密钥所绑定主机的 HTTPS 请求中用值替换占位符；这些主机在设置页面上每个密钥旁设置（须写出完整主机名，例如 `api.github.com`，最多 20 个；不支持通配符，因为对外分配名称的域名，例如 `github.io`，会让值到达任何人都能搭建的主机）。对于发往这类主机的隧道，代理自己应答 Agent 的 TLS，使用网关自有的 CA 为该主机签发的证书（`egress-ca.pem` 和 `egress-ca.key`，位于数据库旁，首次启动时生成，私钥仅运行网关的用户可读；启动时若其中任一被截断或缺失、二者并不配对，或 CA 在一年内到期，会重新生成，此前启动的受保护 Agent 在重启前仍信任旧的 CA），在隧道内使用 HTTP/1.1（查找值期间，WebSocket 等升级请求会以 400 拒绝，因为升级之后的内容是分帧的，代理无法查看其中的内容），并通过 TLS 将每个请求转发出去，按系统根证书校验对端。它只在凭据所在的位置放入值，且只替换构成该位置全部内容的占位符：`Authorization` 的完整值（用于在此处接受裸密钥的 API）或其中认证方案之后的部分（`Bearer <placeholder>`；Basic 会先解码，占位符作为用户名或密码，即 git 发送 `https://x-access-token:<token>@github.com/...` 时的形式）、携带密钥的请求头的完整值（`X-Api-Key`、`Api-Key`、`Apikey`、`X-Auth-Token`、`X-Access-Token`、`Private-Token`、`X-Goog-Api-Key`、`X-Subscription-Token`、`Ocp-Apim-Subscription-Key`、`X-Figma-Token`、`DD-API-KEY`、`X-Shopify-Access-Token`、`X-RapidAPI-Key`、`X-Auth-Key`），或名为 `key`、`api_key`、`apikey`、`token`、`access_token` 或 `auth_token`（不区分大小写）的查询参数的完整值。对于要求把密钥放在其他位置的 API，所有者可在设置页面上该密钥的主机旁指定它放在哪里，此后它只放在这些位置，适用于发往其每个主机的请求（最多 8 个位置）：`authorization`（认证方案之后的部分，Basic 先解码）、`header <name>`（其完整值；裸密钥用 `header authorization`，指定了位置后，除非写明这一项，否则不会替换裸密钥）、`query <name>`（其完整值，名称须与所写的完全一致），或 `path <pattern>`，即从开头起的路径，用 `{}` 标出值所在之处，且须位于一个路径段的末尾：其后必须跟 `/` 时写作 `{}/`，例如对 Telegram 的 `/bot<token>/sendMessage` 写作 `path /bot{}/`；它也可能位于路径末尾时写作 `{}`（`:` 和 `@` 原样放入，其余字符按百分号编码，只由点组成的值则全部编码），这样 Agent 就无法创建以该值命名的文件或对象。无法读取的位置（手动恢复的数据库中可能出现）不会把值放到任何地方，直到所有者重新保存它们。用于给请求分帧或路由的请求头（`Host`、`Content-Length`、`Transfer-Encoding`、`Connection`、`Upgrade`、`TE`、`Trailer`、`Keep-Alive`、`Expect`、`Proxy-Authorization`、`Proxy-Connection`、`Forwarded`、`X-Forwarded-Host`、`X-Forwarded-For`、`X-Original-URL`、`X-Rewrite-URL`、`X-HTTP-Method-Override`）以及代理自己设置或移除的请求头（`Accept-Encoding`、`Content-Encoding`、`Range`、`If-Range`）不能作为位置。请求行或请求头中其他任何位置（路径、其他请求头、夹在其他文本中）出现占位符的请求会以 400 拒绝，请求体则永远不会被改动：放进请求体的值可能被提交到 Agent 能读回的地方，例如消息的文本、文件的名称或类型、对象的元数据、gist，或另一个服务会去抓取的 URL。请求必须恰好带有一个 `Host`，且须指明隧道的主机，并带着它转发出去。绑定关系对每个请求重新读取，因此被删除、修改或解除绑定的密钥此后不会进入任何请求，在已打开的隧道中也是如此。主机发回的内容会被检查是否含有这些值，因为 Agent 从不持有值：在响应头、响应体和 trailer 中，值会被还原为其占位符，包括原样的、按 JSON 字符串转义的（`/` 也转义）、URL 转义的（大小写均可，也包括放入路径时的编码方式）和 base64 编码的（标准或 URL 安全字母表，有无填充均可，单独出现或位于更长的 base64 文本中，例如 Basic 凭据中）；主机以其他方式改变过的值无法被发现，因此只把密钥绑定到使用它的主机。短于 8 个字符的值会被放入，但不会被查找，因为它们会匹配到太多内容。为此，请求会要求不使用编码（`Accept-Encoding: identity`，不带 `TE`）且不请求范围；仍使用内容编码或传输编码的响应会以 502 应答；若响应体某一部分的结尾可能是一个值的开头，这段结尾会先留住，等下一部分到来后再处理。主机自定义的原因短语不会被转发。其他所有隧道仍和以前一样，代理不解密，也看不到其中的内容。Agent 的工具通过 `SSL_CERT_FILE`、`CURL_CA_BUNDLE`、`REQUESTS_CA_BUNDLE`、`PIP_CERT`、`GIT_SSL_CAINFO`、`NODE_EXTRA_CA_CERTS` 和 `DENO_CERT` 信任该 CA，这些变量指向一个包含系统根证书和该 CA 的文件（工作区中的 `.havn/egress-ca.pem`）；远程 MCP 服务器的连接同样信任它。受保护时，未绑定任何主机的密钥在哪里都不起作用；由工具自行校验而不发送出去的密钥（例如校验令牌格式的 CLI）无法使用：页面会说明这一点。Agent 的远程 MCP 服务器的 OAuth 访问令牌也按同样方式处理：每个服务器一个占位符（`havn-secret-mcp:` 加 32 位十六进制数字，在 Agent 启动时随机生成，因此其工具无法构造出它），代理在发往该服务器主机的请求中把它替换为令牌（每次刷新后为新的令牌）；即使暂时没有令牌，代理也会查看发往该主机的隧道，因此重新连接后的令牌在已打开的隧道中也会被放入。保护由 Agent 的所有者按 Agent 设置（`config.protect_secrets`），或在 config.toml 中以 `[secrets] protect = true` 对每个 Agent 开启（也可在 Dashboard 的网关设置 `/settings/secrets` 中开启，启用 `trust_header` 时除外），此时任何所有者都无法关闭；保护需要出站代理，因此没有出站代理的网关无法保护密钥，两个页面都会说明这一点。保护从 Agent 下次启动时生效，因为其网络和工具对证书的信任在启动时设定；在此之前，页面会说明正在运行的 Agent 是如何启动的。`secret_request` 工具会告知受保护的 Agent：它持有的是占位符，以及占位符在哪里有效。
 
-`GET /agents/{id}/secrets` 列出名称、是否已设置、其变量和主机、任何申请、被拒绝获得密钥的 MCP 服务器，以及 Agent 的保护状态；`PUT /agents/{id}/secrets/{name}/hosts` 加上 `{"hosts": [...]}` 把密钥绑定到主机（审计为 `secret.hosts`）；`GET`/`PUT /settings/secrets` 加上 `{"protect": true}` 保护每个 Agent 的密钥（审计为 `secrets.protect.changed`）；`PUT /agents/{id}/secrets/{name}` 加上 `{"value": "...", "env": "GH_TOKEN"}`（`env` 可选；密钥设置后若无法添加变量，会返回 409 说明密钥已设置但没有该变量）用于设置；`DELETE /agents/{id}/secrets/{name}` 删除一个密钥或申请；`PUT /agents/{id}/shell-env` 加上 `{"env": {...}}` 替换 shell environment（审计为 `agent.shell_env`，附带变量名）。
+`GET /agents/{id}/secrets` 列出名称、是否已设置、其变量和主机、任何申请、被拒绝获得密钥的 MCP 服务器，以及 Agent 的保护状态；`PUT /agents/{id}/secrets/{name}/hosts` 加上 `{"hosts": [...]}` 把密钥绑定到主机（审计为 `secret.hosts`）；`PUT /agents/{id}/secrets/{name}/places` 加上 `{"places": [...]}` 指定它放在哪里，`[]` 表示凭据所在的位置（审计为 `secret.places`）；`GET`/`PUT /settings/secrets` 加上 `{"protect": true}` 保护每个 Agent 的密钥（审计为 `secrets.protect.changed`）；`PUT /agents/{id}/secrets/{name}` 加上 `{"value": "...", "env": "GH_TOKEN"}`（`env` 可选；密钥设置后若无法添加变量，会返回 409 说明密钥已设置但没有该变量）用于设置；`DELETE /agents/{id}/secrets/{name}` 删除一个密钥或申请；`PUT /agents/{id}/shell-env` 加上 `{"env": {...}}` 替换 shell environment（审计为 `agent.shell_env`，附带变量名）。
 
 <a id="skills"></a>
 ## 技能
@@ -671,7 +679,7 @@ max_tokens_ceiling = 16000   # 0 会被拒绝
 anthropic = "https://llm-gateway.internal.example"
 ```
 
-本地模型服务（Ollama、llama.cpp 的 server、vLLM、LM Studio）或任何其他 OpenAI / Anthropic API 服务，可在 `[llm.endpoints]` 下以自定义名称添加，其模型随后以该名称作为 provider（如 `ollama:qwen3`，用于 `[[llm.models]]`、`havn model add`、模型页面和 Agent 配置），内置提供方保持不变。`api` 为 `openai`（Chat Completions，地址为 `<base_url>/chat/completions`，发送 `max_tokens`，思考通过 `reasoning_effort` 指定，即按档位或开/关）或 `anthropic`（Messages，地址为 `<base_url>/v1/messages`）。若需要密钥，则存为 `llm:<name>`（`havn credential add llm:ollama <key>`，或在凭据页面列表中选择该端点），且只查找这个名称，不查找不带前缀的名称；调用者没有该密钥时，请求不带密钥发送，但仍计入 Agent 的预算并显示在用量页面。名称以小写字母开头，后跟最多 31 个小写字母、数字、`-` 或 `_`，且不能与内置提供方重名。`base_url` 为 http(s) URL：明文 `http` 只能用于网关主机或你自己的网络，因为提示词、回复和密钥都会以明文传输（对其他主机使用明文 `http` 时网关会记录警告）。端点仅由运维者配置，在 `havn gateway restart` 时生效：在此之前，引用了启动后新增、删除或修改的端点的模型列表不会重新加载（网关会记录原因），模型页面和 `havn model` 也不会保存运行中的网关无法调用、或 config.toml 无法据以启动的配置：
+本地模型服务（Ollama、llama.cpp 的 server、vLLM、LM Studio）或任何其他 OpenAI / Anthropic API 服务，可在 `[llm.endpoints]` 下以自定义名称添加，其模型随后以该名称作为 provider（如 `ollama:qwen3`，用于 `[[llm.models]]`、`havn model add`、模型页面和 Agent 配置），内置提供方保持不变。`api` 为 `openai`（Chat Completions，地址为 `<base_url>/chat/completions`，发送 `max_tokens`，思考通过 `reasoning_effort` 指定，即按档位或开/关）或 `anthropic`（Messages，地址为 `<base_url>/v1/messages`）；下文的 `claude-cli` 则改为运行 Claude Code。若需要密钥，则存为 `llm:<name>`（`havn credential add llm:ollama <key>`，或在凭据页面列表中选择该端点），且只查找这个名称，不查找不带前缀的名称；调用者没有该密钥时，请求不带密钥发送，但仍计入 Agent 的预算并显示在用量页面。名称以小写字母开头，后跟最多 31 个小写字母、数字、`-` 或 `_`，且不能与内置提供方重名。`base_url` 为 http(s) URL：明文 `http` 只能用于网关主机或你自己的网络，因为提示词、回复和密钥都会以明文传输（对其他主机使用明文 `http` 时网关会记录警告）。端点仅由运维者配置，在 `havn gateway restart` 时生效：在此之前，引用了启动后新增、删除或修改的端点的模型列表不会重新加载（网关会记录原因），模型页面和 `havn model` 也不会保存运行中的网关无法调用、或 config.toml 无法据以启动的配置：
 
 ```toml
 [llm.endpoints.ollama]
@@ -685,6 +693,26 @@ base_url = "http://192.168.1.20:8000/v1"
 [[llm.models]]
 id = "ollama:qwen3:8b"
 context_window = 32768          # 与服务启动时的设置一致
+```
+
+**将 Claude Code 用作模型。** `api = "claude-cli"` 的端点用 `claude` 命令（Claude Code）作答，所用的是在网关主机上以运行网关的用户身份执行过 `claude /login` 的人的订阅计划（参考 unit 为 root：先 `sudo claude`，再 `/login`）。它使用 `command` 而不是 `base_url`：`PATH` 中的命令名（未设置时为 `claude`）或绝对路径。在 systemd 下，网关的 `PATH` 不包含 Claude Code 安装程序存放它的 `~/.local/bin`，因此请写出该路径（`/root/.local/bin/claude`）；用 npm 安装的还需要该 `PATH` 中有 `node`。Havn 只负责运行该命令：订阅计划是否允许 Agent 在其所有对话中使用它，由登录者依据 [Anthropic 关于 Claude Code 的条款](https://code.claude.com/docs/en/legal-and-compliance) 自行判断。模型是端点名称之后的部分：别名（`sonnet`、`opus`、`haiku`）或模型的完整名称（字母、数字、`.`、`_`、`-`、`[`、`]`）。思考只能按档位设置（`thinking = { style = "effort", levels = ["low", "medium", "high"] }`，档位须是 `claude --effort` 接受的值）；聊天选择的档位以 `--effort` 传入，“关”则不传任何档位，但这不会阻止当前的模型思考。
+
+每次调用都在网关用户缓存下的一个独立目录中运行 `claude -p`（`~/.cache/havn/claude-runs`，权限 `0700`，调用结束后删除；网关在此期间停止而遗留的目录会在下次调用时删除）：
+- 仅作为模型：不使用 Claude Code 自己的工具、MCP 服务器、技能、斜杠命令或记忆，不读取任何目录的 `CLAUDE.md`，也不使用用户或项目的设置（`--setting-sources local`），并以 Agent 的提示词取代 Claude Code 自己的提示词；
+- 环境中只有该命令所需的变量（`HOME`、`PATH`、区域设置、代理和 CA 文件、`CLAUDE_CONFIG_DIR`），Agent 的输出上限以 `CLAUDE_CODE_MAX_OUTPUT_TOKENS` 传入，并关闭其自动更新：绝不传入 `HAVN_AGE_KEY`，也不传入 `ANTHROPIC_API_KEY` 或其他密钥，因为它们会取代登录状态；
+- 仅限文本：Agent 的工具在系统提示词中描述，此前的对话作为一条消息发送，每一轮都放在以随机单词结尾的标签之间，因此 Agent 读到的网页或工具输出无法冒充单独的一轮；模型写出的调用会作为工具调用返回，由 Agent 像执行其他模型的调用一样执行，在写出过程中不会显示。图片、音频和其他文件不会发送（模型会被告知有内容未显示，也不会为它读取图片），因此 `claude-cli` 模型不会作为转写或视频的可选模型。
+
+网关上最多同时进行 4 次运行，因为它们共享同一个订阅计划的限额，每次运行最长 15 分钟；已给出回答却没有结束的运行会被终止。触及订阅计划限额的运行视为限流，并按命令给出的原话说明；在限额重置之前，不会再为该模型启动该命令的运行（其他模型仍会尝试，因为限额可能只针对某个模型）：若该模型的条目列出了 `fallback`，在此期间由它作答。缺少登录或登录已过期时会如实说明，并给出重新登录的命令；超出模型可接受长度的提示词会作为提示词过长报告，从而缩短聊天。用量与其他模型一样以 token 记录；不要为它设置 `price`，因为订阅计划不按 token 计费；`context_window` 请设为该模型在该订阅计划下的上下文窗口（Claude Code 报告 Max 订阅计划下 Sonnet 5.5 为 1,000,000 个 token）；设得更小只会让聊天更早被缩短。
+
+```toml
+[llm.endpoints.claude]
+api = "claude-cli"
+command = "/root/.local/bin/claude"
+
+[[llm.models]]
+id = "claude:sonnet"
+context_window = 200000          # 或订阅计划给出的值
+thinking = { style = "effort", levels = ["low", "medium", "high"] }
 ```
 
 <a id="web-search"></a>
