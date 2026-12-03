@@ -40,6 +40,7 @@ use tokio::sync::Mutex;
 use tracing::warn;
 
 use crate::agent_registry::AgentRegistry;
+use crate::egress_tls::Place;
 use crate::keyring::KeyRing;
 
 pub const TOOL_NAME: &str = "secret_request";
@@ -201,13 +202,15 @@ impl SecretStore {
                     name: format!("mcp:{server}"),
                     placeholder: token.placeholder.clone(),
                     value,
+                    places: Vec::new(),
                 });
             }
         }
         bound
     }
 
-    /// The agent's secrets bound to `host`, with their values.
+    /// The agent's secrets bound to `host`, with their values and where
+    /// they go. One whose places do not read goes nowhere.
     async fn secrets_bound(&self, agent_id: AgentId, host: &str) -> Vec<crate::egress_tls::Bound> {
         let rows = match agent_secrets::list(&self.db, agent_id).await {
             Ok(rows) => rows,
@@ -216,10 +219,16 @@ impl SecretStore {
                 return Vec::new();
             }
         };
-        let names: Vec<String> = rows
+        let names: Vec<(String, Vec<Place>)> = rows
             .into_iter()
             .filter(|row| row.hosts.iter().any(|bound| bound == host))
-            .map(|row| row.name)
+            .filter_map(|row| match read_places(&row.places) {
+                Ok(places) => Some((row.name, places)),
+                Err(e) => {
+                    warn!(%agent_id, secret = %row.name, error = %e, "a secret's places do not read: it goes nowhere");
+                    None
+                }
+            })
             .collect();
         if names.is_empty() {
             return Vec::new();
@@ -233,12 +242,13 @@ impl SecretStore {
         };
         names
             .into_iter()
-            .filter_map(|name| {
+            .filter_map(|(name, places)| {
                 let value = values.get(&name)?.clone();
                 Some(crate::egress_tls::Bound {
                     placeholder: placeholder(agent_id, &name),
                     name,
                     value,
+                    places,
                 })
             })
             .collect()
@@ -656,6 +666,33 @@ pub fn check_hosts(raw: &[String]) -> Result<Vec<String>, String> {
     Ok(hosts)
 }
 
+/// Places a secret's value may go in.
+pub const MAX_PLACES: usize = 8;
+
+/// The places `raw` names (issue #403), as they are kept: each as
+/// [`Place::text`] writes it, once. Empty: where a credential goes.
+pub fn check_places(raw: &[String]) -> Result<Vec<String>, String> {
+    let mut places: Vec<String> = Vec::new();
+    for entry in raw {
+        if entry.trim().is_empty() {
+            continue;
+        }
+        let place = Place::parse(entry)?.text();
+        if !places.contains(&place) {
+            places.push(place);
+        }
+    }
+    if places.len() > MAX_PLACES {
+        return Err(format!("a secret goes in at most {MAX_PLACES} places"));
+    }
+    Ok(places)
+}
+
+/// The places kept for a secret.
+fn read_places(kept: &[String]) -> Result<Vec<Place>, String> {
+    kept.iter().map(|text| Place::parse(text)).collect()
+}
+
 /// Bytes an agent's secrets may take in all, as JSON escapes them in the
 /// frames that carry them to its runtime (each frame at most 4 MiB).
 pub const MAX_TOTAL_BYTES: usize = 512 * 1024;
@@ -835,7 +872,8 @@ pub fn spec() -> GatewayToolSpec {
                       one), and MCP servers through `secret:<name>` in their env. Its value \
                       shows as [secret:<name>] in tool output. When your owner protects your \
                       secrets, what you get is a placeholder that works only in HTTPS \
-                      requests to the hosts the secret is bound to: use it there, as it is. \
+                      requests to the hosts the secret is bound to, in the places a \
+                      credential goes or the owner names: use it there, as it is. \
                       Tell the person you are talking to that you asked."
             .into(),
         input_schema: json!({
@@ -979,12 +1017,20 @@ pub async fn run_request(
             )
         };
         let held = if protected(&agent.config) {
-            let hosts = agent_secrets::find(db, agent.id, name)
+            let (hosts, places) = agent_secrets::find(db, agent.id, name)
                 .await
                 .ok()
                 .flatten()
-                .map(|row| row.hosts)
+                .map(|row| (row.hosts, row.places))
                 .unwrap_or_default();
+            let places = if places.is_empty() {
+                "where a credential goes: Authorization, a header that carries keys (such as \
+                 X-Api-Key) or a query parameter named as one (such as api_key), as all of its \
+                 value"
+                    .to_string()
+            } else {
+                format!("in {}", places.join(", "))
+            };
             if hosts.is_empty() {
                 " Your secrets are protected, and this one is bound to no host: what you hold \
                  is a placeholder that works nowhere until the owner binds it to one."
@@ -992,8 +1038,9 @@ pub async fn run_request(
             } else {
                 format!(
                     " Your secrets are protected: what you hold is a placeholder, which the \
-                     gateway replaces with the value in HTTPS requests to {} only. Send it \
-                     there as it is; it will not work anywhere else, nor locally.",
+                     gateway replaces with the value in HTTPS requests to {}, {places}, and \
+                     nowhere else. Send it there as it is; it will not work anywhere else, \
+                     nor locally.",
                     hosts.join(", ")
                 )
             }

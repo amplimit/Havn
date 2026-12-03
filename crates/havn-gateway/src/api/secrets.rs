@@ -12,7 +12,9 @@
 //!
 //! Protection (phase 2): `PUT /agents/:id/secrets/:name/hosts` binds a
 //! secret to the hosts the egress proxy sends its value to, audited as
-//! `secret.hosts`; the owner turns protection on with the agent's
+//! `secret.hosts`; `PUT /agents/:id/secrets/:name/places` names where in a
+//! request it goes (issue #403), audited as `secret.places`; the owner
+//! turns protection on with the agent's
 //! `protect_secrets`, and `/settings/secrets` turns it on for every agent.
 
 use std::collections::BTreeMap;
@@ -76,6 +78,8 @@ pub struct SecretView {
     pub variables: Vec<String>,
     /// The hosts its value is sent to while protected.
     pub hosts: Vec<String>,
+    /// Where in a request to them it goes; empty, where a credential goes.
+    pub places: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -107,6 +111,7 @@ async fn view(state: &AppState, agent: &Agent) -> Result<SecretsView, ApiError> 
         .map(|row| SecretView {
             variables: secrets::variables_of(&agent.config, &row.name),
             hosts: row.hosts,
+            places: row.places,
             set: row.value_ciphertext.is_some(),
             updated_at: row.updated_at,
             requested: row.request.map(|r| RequestView {
@@ -317,6 +322,38 @@ pub async fn put_hosts(
         agent.id,
         "secret.hosts",
         serde_json::json!({"name": name, "hosts": hosts}),
+    )
+    .await;
+    Ok(Json(view(&state, &agent).await?))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PlacesRequest {
+    pub places: Vec<String>,
+}
+
+/// `PUT /agents/:id/secrets/:name/places` with `{places}` — where in a
+/// request to its hosts the secret's value goes while protected
+/// (`authorization`, `header <name>`, `query <name>`, `path <pattern>`;
+/// none, where a credential goes), from the next request. 404 when the
+/// agent has no such secret.
+pub async fn put_places(
+    State(state): State<AppState>,
+    user: AuthedUser,
+    Path((id, name)): Path<(String, String)>,
+    Json(body): Json<PlacesRequest>,
+) -> Result<Json<SecretsView>, ApiError> {
+    let agent = crate::api::agents::resolve_agent(&id, &user, &state).await?;
+    let places = secrets::check_places(&body.places).map_err(ApiError::BadRequest)?;
+    if !agent_secrets::set_places(&state.db, agent.id, &name, &places).await? {
+        return Err(ApiError::NotFound);
+    }
+    audit::record_agent_action(
+        &state.db,
+        user.id,
+        agent.id,
+        "secret.places",
+        serde_json::json!({"name": name, "places": places}),
     )
     .await;
     Ok(Json(view(&state, &agent).await?))
@@ -591,6 +628,85 @@ mod tests {
         .await
         .expect("audit");
         assert_eq!(logged.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn where_a_secret_goes_is_named_by_its_owner_only() {
+        let (state, owner, other, agent) = setup().await;
+        let id = agent.id.to_string();
+        let places = |list: &[&str]| {
+            Json(PlacesRequest {
+                places: list.iter().map(|p| (*p).to_string()).collect(),
+            })
+        };
+        let missing = put_places(
+            State(state.clone()),
+            owner.clone(),
+            Path((id.clone(), "telegram".into())),
+            places(&["path /bot{}/"]),
+        )
+        .await;
+        assert!(matches!(missing, Err(ApiError::NotFound)));
+        state
+            .secrets
+            .set(agent.id, "telegram", "123456:ABCdefGHIjkl")
+            .await
+            .expect("set");
+        for wrong in [
+            "path /files/{}/x",
+            "path bot{}/",
+            "path /a//b{}",
+            "header host",
+            "header content-length",
+            "query a=b",
+            "cookie t",
+        ] {
+            let bad = put_places(
+                State(state.clone()),
+                owner.clone(),
+                Path((id.clone(), "telegram".into())),
+                places(&[wrong]),
+            )
+            .await;
+            assert!(matches!(bad, Err(ApiError::BadRequest(_))), "{wrong}");
+        }
+        let stranger = put_places(
+            State(state.clone()),
+            other,
+            Path((id.clone(), "telegram".into())),
+            places(&["query x"]),
+        )
+        .await;
+        assert!(matches!(stranger, Err(ApiError::NotFound)));
+        let Json(view) = put_places(
+            State(state.clone()),
+            owner,
+            Path((id, "telegram".into())),
+            places(&[
+                "Path /bot{}/",
+                "Header X-Bot-Token",
+                "",
+                "header x-bot-token",
+            ]),
+        )
+        .await
+        .expect("named");
+        assert_eq!(
+            view.secrets[0].places,
+            ["path /bot{}/", "header x-bot-token"]
+        );
+        let logged = audit_repo::list(
+            &state.db,
+            ListFilter {
+                action_prefix: Some("secret.places".into()),
+                limit: 10,
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("audit");
+        assert_eq!(logged.len(), 1);
+        assert!(!logged[0].details.to_string().contains("ABCdefGHIjkl"));
     }
 
     #[tokio::test]

@@ -4305,6 +4305,8 @@ function SecretsEditor({ agentId }: { agentId: string }) {
   const [savedEnv, flashEnv] = useFlash();
   // The hosts typed for each secret, by name, while not saved.
   const [hostDrafts, setHostDrafts] = useState<Record<string, string>>({});
+  // The places typed for each secret, by name, while not saved.
+  const [placeDrafts, setPlaceDrafts] = useState<Record<string, string>>({});
   useEffect(() => {
     let cancelled = false;
     api.secrets.list(agentId).then(
@@ -4375,6 +4377,20 @@ function SecretsEditor({ agentId }: { agentId: string }) {
       });
     }
   }
+  async function savePlaces(secret: string, text: string) {
+    const places = text
+      .split(",")
+      .map((p) => p.trim())
+      .filter(Boolean);
+    const ok = await act(() => api.secrets.setPlaces(agentId, secret, places));
+    if (ok) {
+      setPlaceDrafts((all) => {
+        const next = { ...all };
+        delete next[secret];
+        return next;
+      });
+    }
+  }
   if (!view) return error ? <p className="mt-10 text-sm" role="alert">{error}</p> : null;
   const muted = { color: "var(--color-body)" };
   const requested = view.secrets.filter((s) => !s.set);
@@ -4410,7 +4426,7 @@ function SecretsEditor({ agentId }: { agentId: string }) {
           <span className="font-mono">[secret:&lt;name&gt;]</span> in place of a value (values under{" "}
           {view.min_redacted_chars} characters are not replaced; spaces around a value are dropped).{" "}
           {protection.on
-            ? "Protected, the agent holds a placeholder for each secret, never the value: the egress proxy puts the value in only in HTTPS requests to the hosts you bind the secret to (named in full), and only where a credential goes: the Authorization header, a header that carries keys (such as X-Api-Key) or a query parameter such as api_key, as all of its value. A request with the placeholder anywhere else is refused, and a body is never touched."
+            ? "Protected, the agent holds a placeholder for each secret, never the value: the egress proxy puts the value in only in HTTPS requests to the hosts you bind the secret to (named in full), and only where a credential goes: the Authorization header, a header that carries keys (such as X-Api-Key) or a query parameter such as api_key, as all of its value; or only where you say, beside its hosts: authorization (after its scheme), header <name>, query <name> or path <pattern> (the path from its start, {} where the value goes, as /bot{}/), separated by commas. A request with the placeholder anywhere else is refused, and a body is never touched."
             : "The agent can still use the value it is given, and send it where it can reach: give a secret only to an agent you trust with it, or protect them."}
         </p>
         <label className="mb-1 inline-flex items-center gap-2 text-sm">
@@ -4579,6 +4595,28 @@ function SecretsEditor({ agentId }: { agentId: string }) {
                         bound to no host: the agent cannot use it
                       </span>
                     )}
+                  </div>
+                )}
+                {(protection.on || protection.running === true) && (
+                  <div className="mt-1 flex flex-wrap items-center gap-2">
+                    <input
+                      className="input font-mono text-xs"
+                      style={{ maxWidth: 320 }}
+                      spellCheck={false}
+                      placeholder="where a credential goes"
+                      aria-label={`where in a request ${secret.name} goes`}
+                      value={placeDrafts[secret.name] ?? secret.places.join(", ")}
+                      disabled={busy}
+                      onChange={(e) => setPlaceDrafts((all) => ({ ...all, [secret.name]: e.target.value }))}
+                    />
+                    <button
+                      type="button"
+                      className="btn-ghost"
+                      disabled={busy || placeDrafts[secret.name] === undefined}
+                      onClick={() => void savePlaces(secret.name, placeDrafts[secret.name] ?? "")}
+                    >
+                      save places
+                    </button>
                   </div>
                 )}
                 <div className="mt-1 flex flex-wrap items-center gap-2">

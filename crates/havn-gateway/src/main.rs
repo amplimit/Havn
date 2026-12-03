@@ -865,6 +865,10 @@ async fn serve() -> anyhow::Result<()> {
             "/agents/{id}/secrets/{name}/hosts",
             put(api::secrets::put_hosts),
         )
+        .route(
+            "/agents/{id}/secrets/{name}/places",
+            put(api::secrets::put_places),
+        )
         .route("/agents/{id}/shell-env", put(api::secrets::put_shell_env))
         .route(
             "/settings/secrets",
