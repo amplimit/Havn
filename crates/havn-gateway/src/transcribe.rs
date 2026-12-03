@@ -640,7 +640,7 @@ async fn by_model(
         .api_of(entry.provider())
         .unwrap_or_default()
     {
-        "anthropic" => {
+        "anthropic" | "claude-cli" => {
             return Err(format!(
                 "{} takes no audio: use an OpenRouter or Gemini model that does",
                 entry.id

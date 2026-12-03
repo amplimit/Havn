@@ -729,6 +729,7 @@ mod tests {
             crate::config::Endpoint {
                 api: crate::config::EndpointApi::Openai,
                 base_url: "http://127.0.0.1:11434/v1".into(),
+                command: None,
             },
         );
         new.llm.models = vec![serde_json::from_value(json!({"id": "ollama:qwen3"})).unwrap()];

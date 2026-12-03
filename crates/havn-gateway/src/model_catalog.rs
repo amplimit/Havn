@@ -1625,6 +1625,7 @@ mod tests {
             Endpoint {
                 api: EndpointApi::Openai,
                 base_url: "http://127.0.0.1:11434/v1".into(),
+                command: None,
             },
         );
         endpoints.0.insert(
@@ -1632,6 +1633,7 @@ mod tests {
             Endpoint {
                 api: EndpointApi::Anthropic,
                 base_url: "http://10.0.0.5:8000".into(),
+                command: None,
             },
         );
         let c = catalog(&["ollama:qwen3", "anthropic:claude-opus-4-7"], None);

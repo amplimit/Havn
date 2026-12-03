@@ -6474,6 +6474,7 @@ mod tests {
             crate::config::Endpoint {
                 api: crate::config::EndpointApi::Anthropic,
                 base_url: base,
+                command: None,
             },
         );
         ctx.llm = Arc::new(crate::config::LlmConfig {

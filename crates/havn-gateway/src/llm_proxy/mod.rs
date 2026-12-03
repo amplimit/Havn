@@ -22,6 +22,7 @@
 //! - The provider trait dispatch in [`dispatch_provider`].
 
 pub mod anthropic;
+pub mod claude_cli;
 pub mod gemini;
 pub mod openai;
 pub mod provider;
@@ -435,7 +436,7 @@ fn route<'a>(
         return Ok(Route {
             provider: endpoint_provider(endpoint.api),
             name: provider_name,
-            base_url: &endpoint.base_url,
+            base_url: endpoint.target(),
             max_output_tokens,
             keyless: true,
         });
@@ -465,9 +466,11 @@ pub fn base_url_of(provider_name: &str, llm: &LlmConfig) -> Option<String> {
 fn endpoint_provider(api: crate::config::EndpointApi) -> &'static dyn LlmProvider {
     static ANTHROPIC: anthropic::AnthropicProvider = anthropic::AnthropicProvider;
     static COMPATIBLE: openai::OpenAiProvider = openai::OpenAiProvider::COMPATIBLE;
+    static CLAUDE_CLI: claude_cli::ClaudeCliProvider = claude_cli::ClaudeCliProvider;
     match api {
         crate::config::EndpointApi::Anthropic => &ANTHROPIC,
         crate::config::EndpointApi::Openai => &COMPATIBLE,
+        crate::config::EndpointApi::ClaudeCli => &CLAUDE_CLI,
     }
 }
 
@@ -872,7 +875,10 @@ async fn complete_through(
     if let Some((status, message, turned_off)) = refused
         && (route.keyless || status != 401)
     {
-        let hint = if status == 401 {
+        let hint = if status == 401 && route.provider.name() == claude_cli::ClaudeCliProvider::NAME
+        {
+            String::new()
+        } else if status == 401 {
             format!(
                 "; the endpoint wants a key it takes: add one with `havn credential add llm:{} \
                  <key>`",
@@ -5903,6 +5909,7 @@ mod tests {
                 Endpoint {
                     api: EndpointApi::Openai,
                     base_url: format!("{base}/v1"),
+                    command: None,
                 },
             );
             endpoints.0.insert(
@@ -5910,6 +5917,7 @@ mod tests {
                 Endpoint {
                     api: EndpointApi::Anthropic,
                     base_url: format!("{base}/lan"),
+                    command: None,
                 },
             );
             LlmConfig {
