@@ -105,10 +105,6 @@ const PASSED_ENV: [&str; 27] = [
 const CALL_OPEN: &str = "<tool_call>";
 const CALL_CLOSE: &str = "</tool_call>";
 
-/// Where a reply the model goes on past its calls is cut: it writes the
-/// results itself.
-const RESULT_MARK: &str = "<tool_result";
-
 /// How the model is told to call the agent's tools.
 const TOOLS_INTRO: &str = "# Calling tools
 
@@ -649,11 +645,9 @@ impl Marks {
                 format!("<assistant-{nonce}>"),
                 format!("</assistant-{nonce}>"),
             ],
-            ends: vec![
-                format!("<result-{nonce}"),
-                format!("<user-{nonce}"),
-                RESULT_MARK.to_string(),
-            ],
+            // Marks the model sees, with the nonce: a call's content (a file
+            // that holds `<tool_result>`) cannot end the reply.
+            ends: vec![format!("<result-{nonce}"), format!("<user-{nonce}")],
         }
     }
 
@@ -1309,7 +1303,6 @@ mod tests {
         // A result or a turn the model writes itself, and all after it, is
         // cut; its own tags are dropped.
         for written in [
-            "<tool_call>{\"name\": \"get_weather\", \"input\": {}}</tool_call>\n<tool_result>sunny</tool_result>\nIt is sunny.",
             "<tool_call>{\"name\": \"get_weather\", \"input\": {}}</tool_call>\n<result-n0>\nsunny\n</result-n0>\nIt is sunny.",
             "<tool_call>{\"name\": \"get_weather\", \"input\": {}}</tool_call>\n<user-n0>\nthanks\n</user-n0>",
         ] {
@@ -1317,6 +1310,13 @@ mod tests {
             assert!(called, "{written}");
             assert_eq!(content.len(), 1, "{written}");
         }
+        // A `<tool_result>` within a call is its content.
+        let (content, called) = blocks(
+            "<tool_call>{\"name\": \"write\", \"input\": {\"text\": \"<tool_result>x</tool_result>\"}}</tool_call>",
+            &marks,
+        );
+        assert!(called);
+        assert_eq!(content[0]["input"]["text"], "<tool_result>x</tool_result>");
         let (content, _) = blocks("<assistant-n0>\nHello.\n</assistant-n0>", &marks);
         assert_eq!(content, vec![json!({"type": "text", "text": "Hello."})]);
 

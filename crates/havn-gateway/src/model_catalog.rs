@@ -648,7 +648,8 @@ impl ModelCatalog {
                 && !crate::llm_proxy::claude_cli::is_model_name(model)
             {
                 anyhow::bail!(
-                    "[[llm.models]] {:?}: a claude-cli model is an alias or a model's name, of                      letters, digits, `.`, `_`, `-`, `[` and `]`",
+                    "[[llm.models]] {:?}: a claude-cli model is an alias or a model's name, of \
+                     letters, digits, `.`, `_`, `-`, `[` and `]`",
                     entry.id
                 );
             }

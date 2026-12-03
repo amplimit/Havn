@@ -1967,6 +1967,19 @@ mod tests {
             assert!(msg.contains("[llm.endpoints]"), "{msg}");
             let _ = std::fs::remove_file(&p);
         }
+
+        // Its models are names `claude --model` takes, thought by effort.
+        for bad in [
+            "[[llm.models]]\nid = \"claude:--bare\"\n",
+            "[[llm.models]]\nid = \"claude:sonnet\"\nthinking = { style = \"toggle\" }\n",
+        ] {
+            let p = write_tmp_config(&format!(
+                "[llm.endpoints.claude]\napi = \"claude-cli\"\n\n{bad}"
+            ));
+            let msg = format!("{:#}", GatewayConfig::load_from(&p).expect_err(bad));
+            assert!(msg.contains("claude-cli model"), "{msg}");
+            let _ = std::fs::remove_file(&p);
+        }
     }
 
     #[test]
