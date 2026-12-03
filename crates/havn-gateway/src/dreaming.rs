@@ -7,6 +7,9 @@
 //! without a message (`idle_minutes`): the agent's `config.dreaming`, each
 //! one it sets, else the gateway's `[dreaming]`, which the dashboard's
 //! settings page changes ([`Defaults`]).
+//!
+//! What the audit log shows the owner set in the agent's memory is read,
+//! and sent, only when the agent says a pass is due (issue #412).
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -15,6 +18,7 @@ use havn_core::{AgentId, UserId};
 use havn_db::repo::{agents, audit};
 use havn_proto::{DataQuery, DreamingDue, OwnerSave, OwnerSet};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sqlx::SqlitePool;
 use tracing::{info, warn};
 
@@ -201,24 +205,40 @@ async fn tick_once(state: &AppState, round: usize) {
         let Some(when) = due_of(&agent.config, defaults) else {
             continue;
         };
+        let ask = |start: bool, owner_set: OwnerSet| {
+            crate::api::agents::agent_data_within::<Value>(
+                state,
+                agent.owner_id,
+                agent_id,
+                DataQuery::Dreaming {
+                    start,
+                    when_due: Some(when),
+                    owner_set,
+                },
+                false,
+                ASK_TIMEOUT,
+            )
+        };
+        // Whether one is due first: what the owner set is read and sent
+        // only then. A runtime that does not say is taken as due.
+        match ask(false, OwnerSet::default()).await {
+            Ok(status)
+                if status.get("due") == Some(&Value::Bool(false))
+                    || status.get("running") == Some(&Value::Bool(true)) =>
+            {
+                continue;
+            }
+            Ok(_) => {}
+            Err(e) => {
+                warn!(%agent_id, error = ?e, "could not ask the agent about dreaming");
+                continue;
+            }
+        }
         let Some(owner_set) = owner_set(&state.db, agent_id, agent.owner_id).await else {
             continue;
         };
-        let asked = crate::api::agents::agent_data_within::<serde_json::Value>(
-            state,
-            agent.owner_id,
-            agent_id,
-            DataQuery::Dreaming {
-                start: true,
-                when_due: Some(when),
-                owner_set,
-            },
-            false,
-            ASK_TIMEOUT,
-        )
-        .await;
-        match asked {
-            Ok(status) if status.get("started") == Some(&serde_json::Value::Bool(true)) => {
+        match ask(true, owner_set).await {
+            Ok(status) if status.get("started") == Some(&Value::Bool(true)) => {
                 started += 1;
                 info!(%agent_id, "dreaming pass started on schedule");
                 crate::audit::record_agent_action(

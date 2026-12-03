@@ -43,6 +43,7 @@
 //! and after how long without a message.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ffi::CString;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -1563,9 +1564,7 @@ async fn instruction_files(workspace: &Path, turns: &[ChatTurn]) -> Vec<(String,
         if name == "SOUL.md" && !soul_is_persona(workspace).await {
             continue;
         }
-        let text = tokio::fs::read_to_string(workspace.join(name))
-            .await
-            .unwrap_or_default();
+        let text = read_text(workspace, name).await.unwrap_or_default();
         files.push((name.to_string(), text));
     }
     let said: String = turns
@@ -1589,7 +1588,7 @@ async fn instruction_files(workspace: &Path, turns: &[ChatTurn]) -> Vec<(String,
         {
             continue;
         }
-        if let Ok(text) = tokio::fs::read_to_string(workspace.join(&file)).await {
+        if let Some(text) = read_text(workspace, &file).await.filter(|t| !t.is_empty()) {
             files.push((file, text));
             named += 1;
         }
@@ -1597,14 +1596,14 @@ async fn instruction_files(workspace: &Path, turns: &[ChatTurn]) -> Vec<(String,
     files
 }
 
-/// The text of `path`: empty when there is no such file, `None` when it
-/// cannot be read as text.
-async fn read_text(path: &Path) -> Option<String> {
-    match tokio::fs::read_to_string(path).await {
-        Ok(text) => Some(text),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(String::new()),
-        Err(_) => None,
-    }
+/// [`read_within`] on a blocking thread: not through a link, and not
+/// waiting on a pipe the agent's tools put in a file's place (issue #412).
+async fn read_text(workspace: &Path, file: &str) -> Option<String> {
+    let (root, file) = (workspace.to_path_buf(), file.to_string());
+    tokio::task::spawn_blocking(move || read_within(&root, &file))
+        .await
+        .ok()
+        .flatten()
 }
 
 /// Whether `SOUL.md` is the agent's persona: not empty, or no `SYSTEM.md`
@@ -1613,11 +1612,11 @@ async fn read_text(path: &Path) -> Option<String> {
 async fn soul_is_persona(workspace: &Path) -> bool {
     // A file that cannot be read is taken as saying something.
     let empty = |name: &'static str| async move {
-        read_text(&workspace.join(name))
+        read_text(workspace, name)
             .await
             .is_some_and(|text| text.trim().is_empty())
     };
-    let soul = read_text(&workspace.join("SOUL.md")).await;
+    let soul = read_text(workspace, "SOUL.md").await;
     soul.as_deref().is_some_and(|text| !text.trim().is_empty())
         || (soul.is_some() && empty("SYSTEM.md").await && empty("IDENTITY.md").await)
 }
@@ -1795,6 +1794,132 @@ pub fn proposal_id(file: &str, old: &str, new: &str, why: &str, turn: &str) -> S
     digest[..16].iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// The folder `file` (plain names, `/` between them) is in under
+/// `workspace`, opened one name after another without following a link
+/// (issue #412), and the file's own name: what the agent's tools put on
+/// its way after it was checked is not followed either.
+fn folder_of(workspace: &Path, file: &str) -> std::io::Result<(std::os::fd::OwnedFd, CString)> {
+    use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
+    use std::os::unix::ffi::OsStrExt as _;
+    let refused = || std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a plain path");
+    let name_of = |part: &str| {
+        if part.is_empty() || part == "." || part == ".." {
+            return Err(refused());
+        }
+        CString::new(part).map_err(|_| refused())
+    };
+    let opened = |fd: libc::c_int| {
+        if fd < 0 {
+            Err(std::io::Error::last_os_error())
+        } else {
+            // SAFETY: a descriptor just opened, owned by nothing else.
+            Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+        }
+    };
+    let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC;
+    let root = CString::new(workspace.as_os_str().as_bytes()).map_err(|_| refused())?;
+    // SAFETY: a valid C string; the descriptor is checked by `opened`.
+    let mut folder = opened(unsafe { libc::open(root.as_ptr(), flags) })?;
+    let mut parts: Vec<&str> = file.split('/').collect();
+    let name = name_of(parts.pop().ok_or_else(refused)?)?;
+    for part in parts {
+        let part = name_of(part)?;
+        // SAFETY: an open folder and a valid C string.
+        folder = opened(unsafe {
+            libc::openat(folder.as_raw_fd(), part.as_ptr(), flags | libc::O_NOFOLLOW)
+        })?;
+    }
+    Ok((folder, name))
+}
+
+/// The text of `file` under `workspace`, read as [`folder_of`] opens it,
+/// not through a link: empty when there is none, `None` when it cannot be
+/// read as text.
+fn read_within(workspace: &Path, file: &str) -> Option<String> {
+    use std::io::Read as _;
+    use std::os::fd::{AsRawFd as _, FromRawFd as _};
+    let (folder, name) = match folder_of(workspace, file) {
+        Ok(found) => found,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(String::new()),
+        Err(_) => return None,
+    };
+    // SAFETY: an open folder and a valid C string.
+    let fd = unsafe {
+        libc::openat(
+            folder.as_raw_fd(),
+            name.as_ptr(),
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        let e = std::io::Error::last_os_error();
+        return (e.kind() == std::io::ErrorKind::NotFound).then(String::new);
+    }
+    // SAFETY: a descriptor just opened, owned by nothing else.
+    let mut opened = unsafe { std::fs::File::from_raw_fd(fd) };
+    if !opened.metadata().is_ok_and(|meta| meta.is_file()) {
+        return None;
+    }
+    let mut text = String::new();
+    opened.read_to_string(&mut text).ok()?;
+    Some(text)
+}
+
+/// Write `body` whole over `file` under `workspace` (issue #412): beside
+/// it in its folder, opened as [`folder_of`] does, then renamed over it
+/// there, which replaces a link of that name rather than following it.
+fn write_within(workspace: &Path, file: &str, body: &[u8]) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd as _;
+    let (folder, name) = folder_of(workspace, file)?;
+    let mut next = name.as_bytes().to_vec();
+    next.extend_from_slice(b".next");
+    let next = CString::new(next).map_err(|_| std::io::ErrorKind::InvalidInput)?;
+    let at = folder.as_raw_fd();
+    // SAFETY: an open folder and a valid C string; a failure is ignored.
+    unsafe { libc::unlinkat(at, next.as_ptr(), 0) };
+    let written = write_beside(at, &next, &name, body);
+    if written.is_err() {
+        // SAFETY: as above; a failure is ignored.
+        unsafe { libc::unlinkat(at, next.as_ptr(), 0) };
+    }
+    written
+}
+
+/// Write `body` to the new file `next` in folder `at`, then rename it to
+/// `name` there.
+fn write_beside(
+    at: libc::c_int,
+    next: &CString,
+    name: &CString,
+    body: &[u8],
+) -> std::io::Result<()> {
+    use std::io::Write as _;
+    use std::os::fd::FromRawFd as _;
+    let mode: libc::c_uint = 0o666;
+    // SAFETY: an open folder and a valid C string.
+    let fd = unsafe {
+        libc::openat(
+            at,
+            next.as_ptr(),
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            mode,
+        )
+    };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: a descriptor just opened, owned by nothing else.
+    let mut out = unsafe { std::fs::File::from_raw_fd(fd) };
+    out.write_all(body)?;
+    out.sync_all()?;
+    drop(out);
+    // SAFETY: an open folder and valid C strings.
+    if unsafe { libc::renameat(at, next.as_ptr(), at, name.as_ptr()) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 /// Whether `file`, or a folder on its way from `workspace`, is a symbolic
 /// link (issue #408): an approved edit is written only to the file named.
 async fn through_link(workspace: &Path, file: &str) -> bool {
@@ -1862,15 +1987,14 @@ pub async fn decide(dreamer: &Dreamer, id: &str, approve: bool) -> Decided {
         if through_link(workspace, &proposal.file).await {
             return Decided::Stale;
         }
-        let path = workspace.join(&proposal.file);
-        let Some(text) = read_text(&path).await else {
+        let Some(text) = read_text(workspace, &proposal.file).await else {
             return Decided::Stale;
         };
         let edited = edited_text(&text, &proposal.old, &proposal.new)
             .filter(|edited| skill_edit_refused(&proposal.file, &text, edited).is_none());
         let persona = proposal.file != "SOUL.md" || soul_is_persona(workspace).await;
         match edited {
-            Some(edited) if persona => Some((path, edited)),
+            Some(edited) if persona => Some(edited),
             _ => return Decided::Stale,
         }
     } else {
@@ -1884,10 +2008,18 @@ pub async fn decide(dreamer: &Dreamer, id: &str, approve: bool) -> Decided {
         warn!(error = %e, "writing the dreaming state failed");
         return Decided::Unwritten;
     }
-    let Some((path, edited)) = edited else {
+    let Some(edited) = edited else {
         return Decided::Declined;
     };
-    if let Err(e) = write_whole(&path, edited.as_bytes()).await {
+    let (root, file, body) = (
+        workspace.to_path_buf(),
+        proposal.file.clone(),
+        edited.clone(),
+    );
+    let written = tokio::task::spawn_blocking(move || write_within(&root, &file, body.as_bytes()))
+        .await
+        .unwrap_or_else(|e| Err(std::io::Error::other(e)));
+    if let Err(e) = written {
         warn!(error = %e, file = %proposal.file, "writing an approved proposal failed");
         // Back with those waiting, to be approved again.
         state.proposals = waiting;
@@ -4041,6 +4173,45 @@ mod tests {
             .expect("link");
         assert!(through_link(&dir, "HEARTBEAT.md").await);
         assert!(through_link(&dir, "skills/linked/SKILL.md").await);
+        // Read and written as the folders are when it is, not through a
+        // link put on its way after the check (issue #412).
+        assert!(read_within(&dir, "HEARTBEAT.md").is_none());
+        assert!(read_within(&dir, "skills/linked/SKILL.md").is_none());
+        assert!(write_within(&dir, "skills/linked/SKILL.md", b"x").is_err());
+        assert!(!outside.join("SKILL.md").exists());
+        write_within(&dir, "HEARTBEAT.md", b"checked").expect("write");
+        assert!(!outside.join("HEARTBEAT.md").exists());
+        assert!(
+            !std::fs::symlink_metadata(dir.join("HEARTBEAT.md"))
+                .expect("meta")
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(
+            read_within(&dir, "HEARTBEAT.md").as_deref(),
+            Some("checked")
+        );
+        write_within(&dir, "skills/plain/SKILL.md", b"plain").expect("write");
+        assert_eq!(
+            read_within(&dir, "skills/plain/SKILL.md").as_deref(),
+            Some("plain")
+        );
+        assert_eq!(
+            read_within(&dir, "skills/none/SKILL.md").as_deref(),
+            Some("")
+        );
+        assert!(write_within(&dir, "../x", b"x").is_err());
+        assert!(write_within(&dir, "skills//SKILL.md", b"x").is_err());
+        // A pipe in a file's place is not waited on.
+        let pipe = dir.join("SYSTEM.md");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&pipe)
+                .status()
+                .expect("mkfifo")
+                .success()
+        );
+        assert!(read_text(&dir, "SYSTEM.md").await.is_none());
         let _ = tokio::fs::remove_dir_all(&dir).await;
         let _ = tokio::fs::remove_dir_all(&outside).await;
     }

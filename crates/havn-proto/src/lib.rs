@@ -790,8 +790,8 @@ pub enum DataQuery {
     },
     /// The dreaming pass (issue #336), started first with `start` unless
     /// one runs, and with `when_due` only if it is due: `{"started": bool,
-    /// "running": bool, "last_ran_at": time | null, "last_report": markdown
-    /// | null}`.
+    /// "due": bool, "running": bool, "last_ran_at": time | null,
+    /// "last_report": markdown | null}`.
     Dreaming {
         #[serde(default)]
         start: bool,

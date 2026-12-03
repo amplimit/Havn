@@ -421,7 +421,9 @@ function Settings({ id }: { id: string }) {
           <span className="caption">
             {summary.dreaming === undefined
               ? ""
-              : summary.dreaming.last_ran_at
+              : summary.dreaming.running
+                ? "dreaming now"
+                : summary.dreaming.last_ran_at
                 ? `dreaming ${ago(summary.dreaming.last_ran_at)}${changesNote(summary.dreaming)}`
                 : "dreaming has not run yet"}
           </span>
@@ -770,6 +772,26 @@ function useSummary(id: string, round: number): Summary {
       cancelled = true;
     };
   }, [id, round]);
+  // While a pass runs, the tile looks again every few seconds.
+  const dreaming = summary.dreaming;
+  useEffect(() => {
+    if (!dreaming?.running) return;
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      api.memory.dreaming(id).then(
+        (d) => {
+          if (!cancelled) setSummary((was) => ({ ...was, dreaming: d }));
+        },
+        () => {
+          if (!cancelled) setSummary((was) => ({ ...was, dreaming: undefined }));
+        },
+      );
+    }, 5000);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [id, dreaming]);
   return summary;
 }
 

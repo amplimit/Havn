@@ -5368,6 +5368,7 @@ async fn answer_data_request(req: DataRequest, ctx: &Ctx) -> DataResponse {
                 let running = started || dreaming::running(&ctx.dreamer);
                 let mut status = dreaming::status(&ctx.dreamer, running).await;
                 status["started"] = serde_json::Value::Bool(started);
+                status["due"] = serde_json::Value::Bool(due);
                 Ok(status)
             }
             DataQuery::DecideProposal { id, approve } => {
