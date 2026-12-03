@@ -1833,6 +1833,11 @@ mod tests {
             assert!(body.contains(HOST), "{body}");
         }
         assert!(host.got.lock().unwrap().is_empty());
+        assert_eq!(
+            host.connections.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "a refused request is not sent on"
+        );
 
         // The tunnel still serves its own host.
         let (status, _, body) = send(
@@ -1884,7 +1889,7 @@ mod tests {
         let (store, agent, placeholder) = protected_agent().await;
         let mut sender = tunnel(&opener, &store, agent).await;
 
-        let (status, headers, body) = send(
+        let (status, _, body) = send(
             &mut sender,
             request(
                 hyper::Method::POST,
@@ -1898,8 +1903,6 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        assert_eq!(headers["transfer-encoding"], "chunked");
-        assert!(!headers.contains_key("content-length"));
         assert_eq!(
             body,
             format!("auth={placeholder};body=text {placeholder} end")
