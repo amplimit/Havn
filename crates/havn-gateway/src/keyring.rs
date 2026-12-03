@@ -40,7 +40,9 @@
 //!   factor age writes, so [`KeyRing::open`], [`KeyRing::read`] and
 //!   [`KeyRing::seal`] run it on a blocking thread in the ring's turn:
 //!   many agents starting together decrypt one value after another, not
-//!   all at once (issue #412).
+//!   all at once (issue #412). A credential's key, which a model call
+//!   waits for, goes ahead of the rest: those wait one at a time in a
+//!   lane of their own before the turn.
 
 use age::secrecy::SecretString;
 use secrecy::{ExposeSecret as _, SecretSlice};
@@ -103,6 +105,10 @@ struct Opened {
     /// all find nothing kept, as after a restart, decrypt one after
     /// another, and each value once, also when a caller stops waiting.
     turn: Arc<tokio::sync::Mutex<()>>,
+    /// Held by a [`KeyRing::read`] or [`KeyRing::seal`] until it has the
+    /// turn: one of them waits for the turn at a time, so an
+    /// [`KeyRing::open`] waits behind at most one of them.
+    lane: tokio::sync::Mutex<()>,
     #[cfg(test)]
     runs: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
@@ -221,7 +227,7 @@ impl KeyRing {
     /// is kept. For values kept by their owner, which may change: an
     /// agent's secrets, its MCP servers' OAuth.
     pub async fn read(&self, ciphertext: &[u8]) -> Result<Vec<u8>, KeyringError> {
-        let turn = Arc::clone(&self.opened.turn).lock_owned().await;
+        let turn = self.turn_after_lane().await;
         let ciphertext = ciphertext.to_vec();
         self.in_turn(turn, KeyringError::Decrypt, move |ring| {
             ring.decrypt(&ciphertext)
@@ -231,12 +237,18 @@ impl KeyRing {
 
     /// [`Self::encrypt`] on a blocking thread, in the ring's turn.
     pub async fn seal(&self, plaintext: &[u8]) -> Result<Vec<u8>, KeyringError> {
-        let turn = Arc::clone(&self.opened.turn).lock_owned().await;
+        let turn = self.turn_after_lane().await;
         let plaintext = SecretSlice::from(plaintext.to_vec());
         self.in_turn(turn, KeyringError::Encrypt, move |ring| {
             ring.encrypt(plaintext.expose_secret())
         })
         .await
+    }
+
+    /// The turn, waited for in the lane (see [`Opened::lane`]).
+    async fn turn_after_lane(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        let _lane = self.opened.lane.lock().await;
+        Arc::clone(&self.opened.turn).lock_owned().await
     }
 
     /// Run `work`, which runs scrypt, on a blocking thread holding `turn`
@@ -432,6 +444,34 @@ mod tests {
         assert_eq!(ring.read(&sealed).await.expect("read"), b"sk-sealed");
         assert!(ring.kept(&digest(&sealed)).is_none(), "read keeps nothing");
         assert_eq!(ring.runs(), 5);
+    }
+
+    #[tokio::test]
+    async fn a_credential_s_key_goes_ahead_of_secrets_waiting() {
+        let ring = KeyRing::from_passphrase("ahead");
+        let secret = ring.encrypt(b"a secret").expect("encrypt");
+        let key = ring.encrypt(b"sk-ahead").expect("encrypt");
+        let done = Arc::new(Mutex::new(Vec::new()));
+        let mut reads = Vec::new();
+        for n in 0..4 {
+            let (ring, secret, done) = (ring.clone(), secret.clone(), Arc::clone(&done));
+            reads.push(tokio::spawn(async move {
+                ring.read(&secret).await.expect("read");
+                done.lock().unwrap().push(format!("read {n}"));
+            }));
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(ring.open(&key).await.expect("open"), b"sk-ahead");
+        done.lock().unwrap().push("open".to_string());
+        for read in reads {
+            read.await.expect("read");
+        }
+        let done = done.lock().unwrap().clone();
+        let at = done.iter().position(|d| d == "open").expect("open");
+        assert!(
+            at <= 2,
+            "behind the one running and the one in the lane: {done:?}"
+        );
     }
 
     #[tokio::test]

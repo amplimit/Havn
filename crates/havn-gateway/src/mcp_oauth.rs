@@ -362,11 +362,6 @@ impl OAuthGrants {
         .map_err(|e| OAuthError::Internal(e.to_string()))
     }
 
-    async fn save(&self, agent_id: AgentId, server: &str, grant: &Grant) -> Result<(), OAuthError> {
-        let ciphertext = self.encrypt(grant).await?;
-        self.store(agent_id, server, grant, &ciphertext).await
-    }
-
     /// `server`'s grant as it is now.
     async fn grant(&self, agent_id: AgentId, server: &str) -> Option<Grant> {
         let slot = self.slot(agent_id).await;
@@ -594,10 +589,14 @@ impl OAuthGrants {
             metadata: pending.metadata,
             credentials,
         };
+        // Encrypted before the agent's lock is taken, which its start
+        // waits for.
+        let ciphertext = self.encrypt(&grant).await?;
         let slot = self.slot(pending.agent_id).await;
         let mut held = slot.lock().await;
         let mut grants = self.loaded(pending.agent_id, &mut held).await;
-        self.save(pending.agent_id, &pending.server, &grant).await?;
+        self.store(pending.agent_id, &pending.server, &grant, &ciphertext)
+            .await?;
         grants.insert(pending.server.clone(), grant);
         *held = Some(grants);
         self.failures
@@ -1060,10 +1059,13 @@ impl OAuthGrants {
                 Some(received),
             ),
         };
+        let ciphertext = self.encrypt(&grant).await.expect("encrypt");
         let slot = self.slot(agent_id).await;
         let mut held = slot.lock().await;
         let mut grants = self.loaded(agent_id, &mut held).await;
-        self.save(agent_id, server, &grant).await.expect("save");
+        self.store(agent_id, server, &grant, &ciphertext)
+            .await
+            .expect("store");
         grants.insert(server.to_string(), grant);
         *held = Some(grants);
     }
