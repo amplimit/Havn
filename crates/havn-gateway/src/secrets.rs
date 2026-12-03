@@ -273,10 +273,14 @@ impl SecretStore {
                 let Ok((_, host)) = havn_core::policy::remote_url(&token.url) else {
                     continue;
                 };
-                let access_token = was
+                // One that cannot be drawn is not given.
+                let Some(access_token) = was
                     .and_then(|was| was.oauth.get(&server))
                     .filter(|before| before.url == token.url)
-                    .map_or_else(oauth_placeholder, |before| before.placeholder.clone());
+                    .map_or_else(oauth_placeholder, |before| Some(before.placeholder.clone()))
+                else {
+                    continue;
+                };
                 held.oauth.insert(
                     server.clone(),
                     HeldToken {
@@ -594,8 +598,11 @@ pub fn protected(config: &serde_json::Value) -> bool {
 /// A placeholder for a remote MCP server's OAuth token, drawn at random:
 /// the agent's tools, which may send it through the proxy too, cannot make
 /// one, and only the runtime holds it. No secret's has a `:` where it has.
-fn oauth_placeholder() -> String {
-    format!("havn-secret-mcp:{}", uuid::Uuid::new_v4().simple())
+fn oauth_placeholder() -> Option<String> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).ok()?;
+    let digits: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    Some(format!("havn-secret-mcp:{digits}"))
 }
 
 /// What the agent holds in place of its secret `name` while its secrets
