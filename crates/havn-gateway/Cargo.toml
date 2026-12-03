@@ -33,6 +33,7 @@ aho-corasick.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 uuid.workspace = true
+getrandom.workspace = true
 futures-util.workspace = true
 notify.workspace = true
 arc-swap.workspace = true

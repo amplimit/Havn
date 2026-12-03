@@ -2035,6 +2035,7 @@ dependencies = [
  "chrono",
  "encoding_rs",
  "futures-util",
+ "getrandom 0.4.3",
  "havn-core",
  "havn-db",
  "havn-proto",

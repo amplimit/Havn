@@ -288,22 +288,20 @@ impl EgressProxy {
         }
         if request.connect
             && let Some(opener) = &self.opener
+            && self.secrets.binds(agent.id, &request.host).await
         {
-            let bound = self.secrets.bound(agent.id, &request.host).await;
-            if !bound.is_empty() {
-                // A client sends its TLS once the tunnel is answered.
-                if !rest.is_empty() {
-                    let _ = reply(&mut client, 400, "data sent before the tunnel opened").await;
-                    return Err("data before the tunnel opened".into());
-                }
-                client
-                    .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
-                    .await
-                    .map_err(|e| e.to_string())?;
-                return Arc::clone(opener)
-                    .open(client, request.host, agent.id, self.secrets.clone())
-                    .await;
+            // A client sends its TLS once the tunnel is answered.
+            if !rest.is_empty() {
+                let _ = reply(&mut client, 400, "data sent before the tunnel opened").await;
+                return Err("data before the tunnel opened".into());
             }
+            client
+                .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                .await
+                .map_err(|e| e.to_string())?;
+            return Arc::clone(opener)
+                .open(client, request.host, agent.id, self.secrets.clone())
+                .await;
         }
         let mut upstream = match connect_public(&request.host, request.port).await {
             Ok(stream) => stream,

@@ -4435,7 +4435,8 @@ function SecretsEditor({ agentId }: { agentId: string }) {
         )}
         {protection.on && !protection.available && (
           <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-ruby)" }}>
-            The egress proxy does not run on this gateway, or has no CA: protected, no secret reaches any host.
+            The egress proxy does not run on this gateway, or has no CA: protected, no secret, nor a remote MCP
+            server&apos;s OAuth token, reaches any host.
           </p>
         )}
         {protection.on && (
@@ -4553,7 +4554,7 @@ function SecretsEditor({ agentId }: { agentId: string }) {
                       : " · no shell variable gets it"}
                   </span>
                 </div>
-                {protection.on && (
+                {(protection.on || protection.running === true) && (
                   <div className="mt-1 flex flex-wrap items-center gap-2">
                     <input
                       className="input font-mono text-xs"
