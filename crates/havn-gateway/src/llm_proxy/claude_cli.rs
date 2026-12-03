@@ -424,7 +424,7 @@ impl Shown {
         loop {
             let mark = if self.in_call { CALL_CLOSE } else { CALL_OPEN };
             if let Some(at) = self.pending.find(mark) {
-                self.pass(&self.pending[..at].to_string(), text);
+                self.pass(&self.pending[..at], text);
                 self.pending.drain(..at + mark.len());
                 self.in_call = !self.in_call;
                 continue;

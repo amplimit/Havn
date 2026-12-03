@@ -652,7 +652,7 @@ To send a provider's calls to another endpoint that speaks the same API (an inte
 anthropic = "https://llm-gateway.internal.example"
 ```
 
-A local model server (Ollama, llama.cpp's server, vLLM, LM Studio) or any other server of the OpenAI or Anthropic API is added under `[llm.endpoints]` with a name of its own, which its models then use as their provider (`ollama:qwen3`, in `[[llm.models]]`, `havn model add`, the models page and agent configs), leaving the built-in providers as they are. `api` is `openai` (Chat Completions at `<base_url>/chat/completions`, sent `max_tokens`, with thinking as `reasoning_effort`, so by effort or on/off) or `anthropic` (Messages at `<base_url>/v1/messages`). Its key, if it wants one, is stored as `llm:<name>` (`havn credential add llm:ollama <key>`, or the endpoint in the credentials page's list), and only that name is looked up, not the bare one; without one of the caller's, calls go to it without a key, and still count against the agent's budget and on the usage page. A name is a lowercase letter, then up to 31 lowercase letters, digits, `-` or `_`, and not a built-in provider's. `base_url` is an http(s) URL: plain `http` only to the gateway host or your own network, as prompts, replies and any key cross it unencrypted (the gateway logs a warning for plain `http` to another host). Endpoints are the operator's config only, and apply on `havn gateway restart`: until then a model list that names an endpoint added, removed or changed since the start is not reloaded (the gateway logs why), and the models page and `havn model` do not save one the running gateway could not call, or that config.toml could not be started with:
+A local model server (Ollama, llama.cpp's server, vLLM, LM Studio) or any other server of the OpenAI or Anthropic API is added under `[llm.endpoints]` with a name of its own, which its models then use as their provider (`ollama:qwen3`, in `[[llm.models]]`, `havn model add`, the models page and agent configs), leaving the built-in providers as they are. `api` is `openai` (Chat Completions at `<base_url>/chat/completions`, sent `max_tokens`, with thinking as `reasoning_effort`, so by effort or on/off) or `anthropic` (Messages at `<base_url>/v1/messages`); `claude-cli`, below, runs Claude Code instead. Its key, if it wants one, is stored as `llm:<name>` (`havn credential add llm:ollama <key>`, or the endpoint in the credentials page's list), and only that name is looked up, not the bare one; without one of the caller's, calls go to it without a key, and still count against the agent's budget and on the usage page. A name is a lowercase letter, then up to 31 lowercase letters, digits, `-` or `_`, and not a built-in provider's. `base_url` is an http(s) URL: plain `http` only to the gateway host or your own network, as prompts, replies and any key cross it unencrypted (the gateway logs a warning for plain `http` to another host). Endpoints are the operator's config only, and apply on `havn gateway restart`: until then a model list that names an endpoint added, removed or changed since the start is not reloaded (the gateway logs why), and the models page and `havn model` do not save one the running gateway could not call, or that config.toml could not be started with:
 
 ```toml
 [llm.endpoints.ollama]
@@ -666,6 +666,25 @@ base_url = "http://192.168.1.20:8000/v1"
 [[llm.models]]
 id = "ollama:qwen3:8b"
 context_window = 32768          # what the server was started with
+```
+
+**Claude Code as a model.** An endpoint of `api = "claude-cli"` answers with the `claude` command (Claude Code), signed in with the plan of whoever ran `claude /login` on the gateway's host as the user the gateway runs as (`sudo -u <that user> claude`, then `/login`). It takes `command` instead of `base_url`: a name on `PATH` (`claude` when unset) or an absolute path. Havn only runs the command: whether a plan allows its use by an agent, for every conversation the agent has, is for the one who signed in to judge, under [Anthropic's terms for Claude Code](https://code.claude.com/docs/en/legal-and-compliance). The model is the part after the endpoint's name: an alias (`sonnet`, `opus`, `haiku`) or a model's full name; with `thinking = { style = "effort" }` in its entry, the level a chat picks is passed as `--effort`.
+
+Each call runs `claude -p` once, in an empty directory of its own, removed after it:
+- as a model only: none of Claude Code's own tools, MCP servers, skills or memory, and none of the user's settings (`--setting-sources project,local`), with the agent's prompt in place of Claude Code's;
+- with no environment but what the command needs (`HOME`, `PATH`, the locale, proxies, `CLAUDE_CONFIG_DIR`): never `HAVN_AGE_KEY`, nor `ANTHROPIC_API_KEY` or another key, which would take the place of the sign-in;
+- text only: the agent's tools are described in the system prompt and the conversation so far is sent as one message; the calls the model writes come back as tool calls, run by the agent as any other model's are, and are not shown while they are written. Images, audio and other files are not sent (the model is told one is not shown), so a `claude-cli` model is not offered for transcription or video.
+
+At most 4 runs go at once on the gateway, as they share one plan's limits, and one may take 15 minutes. A run that hits a limit of the plan is a rate limit until the time it resets, and the chat is told the model is unavailable, with what the command said (the limit and when it resets); a sign-in that is missing or expired is said so, with the command that signs in again. Usage is recorded in tokens as for any model; set no `price` for it, as a plan is not billed by the token.
+
+```toml
+[llm.endpoints.claude]
+api = "claude-cli"
+# command = "/home/me/.local/bin/claude"
+
+[[llm.models]]
+id = "claude:sonnet"
+context_window = 1000000
 ```
 
 ### Web search
