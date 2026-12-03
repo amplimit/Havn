@@ -1,3 +1,6 @@
+import { createTranslator, type Messages } from "use-intl";
+import { current } from "./language";
+import { messages } from "@/messages";
 import type { Attachment } from "./protocol";
 /**
  * Thin REST client for the gateway management API (spec §8.3, §10.3).
@@ -58,6 +61,8 @@ export type MeView = {
   display_name: string;
   created_at: string;
   ws_token: string;
+  /** The language the user reads the dashboard in; null until they choose. */
+  language: "en" | "zh" | null;
 };
 
 export type CredentialView = {
@@ -699,11 +704,19 @@ export type AuditListResponse = {
 const ERROR_KINDS = /^(bad request|forbidden|conflict): /i;
 const MAX_ERROR_LENGTH = 300;
 
+/** The dashboard's own words for an error, in its language. */
+function errorWords() {
+  const language = current();
+  return createTranslator({ locale: language, messages: messages[language] as Messages, namespace: "errors" });
+}
+
+// Said in the dashboard's language; what the gateway says stays its own.
 function statusMessage(status: number): string {
-  if (status === 401) return "you are not signed in; reload the page to sign in again";
-  if (status === 403) return "you are not allowed to do this";
-  if (status === 502 || status === 503 || status === 504) return "the gateway is not reachable";
-  return `request failed (${status})`;
+  const t = errorWords();
+  if (status === 401) return t("signedOut");
+  if (status === 403) return t("forbidden");
+  if (status === 502 || status === 503 || status === 504) return t("unreachable");
+  return t("failed", { status: String(status) });
 }
 
 // The gateway's `{"error": ...}` message, or a short plain-text body (the
@@ -775,7 +788,7 @@ async function request<T>(
       res.status,
       await res.text(),
       type,
-      "the response was not from the gateway; your sign-in may have expired, reload the page",
+      errorWords()("notGateway"),
     );
   }
   return (await res.json()) as T;
@@ -979,19 +992,8 @@ export type DreamingDefaultsView = {
   editable: boolean;
 };
 
-/** How often a dreaming pass may run, in hours: `0` never. */
-export const DREAMING_EVERY: { hours: number; label: string }[] = [
-  { hours: 0, label: "never" },
-  { hours: 6, label: "every 6 hours" },
-  { hours: 24, label: "every day" },
-  { hours: 72, label: "every 3 days" },
-  { hours: 168, label: "every week" },
-];
-
-/** What `hours` between dreaming passes reads as. */
-export function dreamingEvery(hours: number): string {
-  return DREAMING_EVERY.find((c) => c.hours === hours)?.label ?? `every ${hours} hours`;
-}
+/** How often a dreaming pass may run, in hours, as the pages offer it: `0` never. */
+export const DREAMING_EVERY: readonly number[] = [0, 6, 24, 72, 168];
 
 /** The gateway's workspace browsing switch. */
 export type BrowseView = {
@@ -1172,6 +1174,12 @@ export const api = {
         body: JSON.stringify({ protect }),
       }),
   },
+  /** The language the caller reads the dashboard in; null for the browser's. */
+  setLanguage: (language: "en" | "zh" | null) =>
+    request<{ language: "en" | "zh" | null }>("/me/language", {
+      method: "PUT",
+      body: JSON.stringify({ language }),
+    }),
   setTimezone: (timezone: string | null) =>
     request<TimezoneView>("/me/timezone", {
       method: "PUT",

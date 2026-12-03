@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
+import { useFormatter, useTranslations } from "use-intl";
 import {
   api,
   type AgentView,
@@ -63,6 +64,10 @@ import {
 import { confirmed } from "@/components/Confirm";
 
 type ApprovalRequest = Extract<ServerMessage, { type: "approval" }>;
+
+/** The page's words, in the language on screen. */
+type Words = ReturnType<typeof useTranslations<"agentChat">>;
+type Formatter = ReturnType<typeof useFormatter>;
 
 type Bubble = {
   id: number;
@@ -313,6 +318,12 @@ export default function ChatPage() {
 }
 
 function Chat({ id }: { id: string }) {
+  const t = useTranslations("agentChat");
+  // For the socket's handlers, which outlive a render.
+  const words = useRef(t);
+  useEffect(() => {
+    words.current = t;
+  }, [t]);
 
   const [agent, setAgent] = useState<AgentView | null>(null);
   const [me, setMe] = useState<MeView | null>(null);
@@ -547,10 +558,10 @@ function Chat({ id }: { id: string }) {
       }
     }
     tick();
-    const t = setInterval(tick, AGENT_POLL_MS);
+    const timer = setInterval(tick, AGENT_POLL_MS);
     return () => {
       cancelled = true;
-      clearInterval(t);
+      clearInterval(timer);
     };
   }, [id]);
 
@@ -746,7 +757,7 @@ function Chat({ id }: { id: string }) {
           if (msg.type === "agent_message") {
             pushBubble("agent", msg.content, { buttons: msg.buttons, poll: msg.poll, fresh: !written });
           } else if (msg.type === "error") {
-            pushBubble("system", `error: ${msg.message}`);
+            pushBubble("system", words.current("errorLine", { message: msg.message }));
           }
         },
         onError: () => {
@@ -822,12 +833,12 @@ function Chat({ id }: { id: string }) {
     }
     if (jump.branched || jump.onBranch) {
       jumpTo.current = null;
-      pushBubble("system", "That message is further back than this chat shows.");
+      pushBubble("system", t("notice.furtherBack"));
       return;
     }
     if (waiting > 0) {
       jumpTo.current = null;
-      pushBubble("system", "That message is on another version of this chat; wait for the reply, then open it again.");
+      pushBubble("system", t("notice.otherVersion"));
       return;
     }
     // Decided once the chat is on the message's branch, whatever arrives
@@ -952,7 +963,7 @@ function Chat({ id }: { id: string }) {
       if (known?.name === "retry") {
         const last = [...bubbles].map((b, i) => [b, i] as const).reverse().find(([b]) => b.role === "agent" && b.turn);
         if (last) regenerate(last[1], last[0].turn!);
-        else pushBubble("system", "There is no reply here to answer again.");
+        else pushBubble("system", t("notice.noReply"));
         return;
       }
       pushBubble("system", text.trim());
@@ -998,7 +1009,7 @@ function Chat({ id }: { id: string }) {
       if (settings.model !== undefined) setChatModel(settings.model);
       if (settings.thinking !== undefined) setChatThinking(settings.thinking);
     } catch (e) {
-      pushBubble("system", `error: ${e instanceof Error ? e.message : String(e)}`);
+      pushBubble("system", t("errorLine", { message: e instanceof Error ? e.message : String(e) }));
     }
   }
 
@@ -1018,18 +1029,21 @@ function Chat({ id }: { id: string }) {
   // as it goes: `done` gets each one uploaded.
   async function uploadFiles(picked: File[], room: number, done: (a: Attachment) => void) {
     if (picked.length > room) {
-      pushBubble("system", `error: a message carries up to ${MAX_ATTACHMENTS} files`);
+      pushBubble("system", t("notice.tooManyFiles", { max: String(MAX_ATTACHMENTS) }));
     }
     const batch = picked.slice(0, Math.max(0, room)).filter((file) => {
       if (file.size <= MAX_UPLOAD_BYTES) return true;
-      pushBubble("system", `error: ${file.name} is over ${MAX_UPLOAD_BYTES / (1024 * 1024)} MB`);
+      pushBubble("system", t("notice.tooLarge", { name: file.name, size: String(MAX_UPLOAD_BYTES / (1024 * 1024)) }));
       return false;
     });
     for (const file of batch) {
       try {
         done(await api.files.upload(id, file));
       } catch (e) {
-        pushBubble("system", `error: could not attach ${file.name}: ${e instanceof Error ? e.message : String(e)}`);
+        pushBubble(
+          "system",
+          t("notice.attachFailed", { name: file.name, message: e instanceof Error ? e.message : String(e) }),
+        );
       }
     }
   }
@@ -1097,7 +1111,7 @@ function Chat({ id }: { id: string }) {
       );
       return true;
     } catch (e) {
-      pushBubble("system", `error: ${e instanceof Error ? e.message : String(e)}`);
+      pushBubble("system", t("errorLine", { message: e instanceof Error ? e.message : String(e) }));
       return false;
     }
   }
@@ -1154,17 +1168,17 @@ function Chat({ id }: { id: string }) {
       selectChat(current, null);
       await refreshChats();
     } catch (e) {
-      pushBubble("system", `error: ${e instanceof Error ? e.message : String(e)}`);
+      pushBubble("system", t("errorLine", { message: e instanceof Error ? e.message : String(e) }));
     }
   }
 
   async function renameChat(c: ChatSummary) {
-    const title = prompt("Rename this chat", c.title)?.trim();
+    const title = prompt(t("renamePrompt"), c.title)?.trim();
     if (!title || title === c.title) return;
     try {
       await api.chats.rename(id, c.id, title);
     } catch (e) {
-      pushBubble("system", `error: ${e instanceof Error ? e.message : String(e)}`);
+      pushBubble("system", t("errorLine", { message: e instanceof Error ? e.message : String(e) }));
     }
     void refreshChats();
   }
@@ -1172,9 +1186,9 @@ function Chat({ id }: { id: string }) {
   async function deleteChat(c: ChatSummary) {
     if (
       !(await confirmed({
-        title: "Delete this chat?",
-        body: `"${c.title || "untitled"}" and its messages are deleted.`,
-        action: "delete",
+        title: t("deleteChat.title"),
+        body: t("deleteChat.body", { title: c.title || t("untitled") }),
+        action: t("deleteChat.action"),
         danger: true,
       }))
     )
@@ -1182,7 +1196,7 @@ function Chat({ id }: { id: string }) {
     try {
       await api.chats.delete(id, c.id);
     } catch (e) {
-      pushBubble("system", `error: ${e instanceof Error ? e.message : String(e)}`);
+      pushBubble("system", t("errorLine", { message: e instanceof Error ? e.message : String(e) }));
       return;
     }
     deletedChats.current.add(c.id);
@@ -1215,7 +1229,7 @@ function Chat({ id }: { id: string }) {
   if (!agent && !error) {
     return (
       <div className="px-4 py-8 sm:px-8 sm:py-12" style={{ color: "var(--color-body)" }}>
-        loading…
+        {t("loading")}
       </div>
     );
   }
@@ -1229,7 +1243,7 @@ function Chat({ id }: { id: string }) {
           {error}
         </div>
         <Link href="/" className="btn-ghost mt-4 inline-block">
-          back to agents
+          {t("backToAgents")}
         </Link>
       </div>
     );
@@ -1264,7 +1278,7 @@ function Chat({ id }: { id: string }) {
         >
           <div className="min-w-0">
             <p className="flex items-center gap-2 text-xs" style={{ color: "var(--color-body)" }}>
-              <span className="truncate font-medium" title={`agent ${agent.id}`}>
+              <span className="truncate font-medium" title={t("header.agentTitle", { id: agent.id })}>
                 {agent.name}
               </span>
               <ConnectionPill state={wsState} agent={agent} />
@@ -1274,7 +1288,7 @@ function Chat({ id }: { id: string }) {
                 const shown = scope
                   ? channelChats.find((c) => c.id === chat && c.scope === scope)
                   : chats.find((c) => c.id === chat);
-                return shown ? shown.title || "untitled" : "new chat";
+                return shown ? shown.title || t("untitled") : t("newChat");
               })()}
             </h1>
           </div>
@@ -1285,50 +1299,50 @@ function Chat({ id }: { id: string }) {
               onClick={() => setShowChats(true)}
             >
               <MessagesSquare size={16} className="shrink-0" aria-hidden="true" />
-              chats
+              {t("header.chats")}
             </button>
             <button
               type="button"
               className="tool-button text-sm md:hidden"
               onClick={() => openChatById(null)}
-              title="Start a new chat; this one stays in the list"
+              title={t("header.newChatTitle")}
             >
               <MessageSquarePlus size={16} className="shrink-0" aria-hidden="true" />
-              new chat
+              {t("newChat")}
             </button>
             <Link
               href={`/agent/memory?id=${agent.id}`}
               className="tool-button text-sm"
-              title="See what the agent remembers about you"
+              title={t("header.memoryTitle")}
             >
               <Brain size={16} className="shrink-0" aria-hidden="true" />
-              memory
+              {t("header.memory")}
             </Link>
             <Link
               href={`/agent/skills?id=${agent.id}`}
               className="tool-button text-sm"
-              title="Installed skills + curator log"
+              title={t("header.skillsTitle")}
             >
               <BookOpen size={16} className="shrink-0" aria-hidden="true" />
-              skills
+              {t("header.skills")}
             </Link>
             {workspaceOpen && (
               <Link
                 href={`/agent/workspace?id=${agent.id}`}
                 className="tool-button text-sm"
-                title="Browse the files in the agent's workspace"
+                title={t("header.workspaceTitle")}
               >
                 <FolderOpen size={16} className="shrink-0" aria-hidden="true" />
-                workspace
+                {t("header.workspace")}
               </Link>
             )}
             <Link
               href={`/agent/settings?id=${agent.id}`}
               className="tool-button text-sm"
-              title="Rename, change model, edit policy"
+              title={t("header.settingsTitle")}
             >
               <Settings size={16} className="shrink-0" aria-hidden="true" />
-              settings
+              {t("header.settings")}
             </Link>
             <ExportMenu
               agentId={agent.id}
@@ -1338,7 +1352,7 @@ function Chat({ id }: { id: string }) {
               title={
                 (scope
                   ? channelChats.find((c) => c.id === chat && c.scope === scope)?.title
-                  : chats.find((c) => c.id === chat)?.title) || "chat"
+                  : chats.find((c) => c.id === chat)?.title) || t("header.exportTitle")
               }
             />
           </div>
@@ -1354,7 +1368,7 @@ function Chat({ id }: { id: string }) {
               color: "var(--color-ruby)",
             }}
           >
-            <p className="mb-1 font-medium">The agent exited before it was ready. Its runtime said:</p>
+            <p className="mb-1 font-medium">{t("failure")}</p>
             <pre className="overflow-x-auto whitespace-pre-wrap font-mono text-xs">{agent.failure}</pre>
           </div>
         )}
@@ -1399,10 +1413,10 @@ function Chat({ id }: { id: string }) {
                 </h2>
                 <p className="mt-1" style={{ color: "var(--color-body)" }}>
                   {wsState === "connecting"
-                    ? "starting…"
+                    ? t("greeting.starting")
                     : wsState === "error" || wsState === "closed"
-                      ? "reconnecting…"
-                      : "What would you like to work on?"}
+                      ? t("greeting.reconnecting")
+                      : t("greeting.prompt")}
                 </p>
               </div>
             )}
@@ -1471,17 +1485,17 @@ function Chat({ id }: { id: string }) {
                 key={a.id}
                 className="card px-4 py-3 text-sm"
                 role="alertdialog"
-                aria-label={`approve ${a.tool}`}
+                aria-label={t("approval.label", { tool: a.tool })}
               >
                 <p className="mb-1">
                   <strong>
-                    {a.kind === "network" ? "Allow this network access?" : "Approve this tool call?"}
+                    {a.kind === "network" ? t("approval.network") : t("approval.call")}
                   </strong>{" "}
                   <span className="font-mono">{a.tool}</span>
                   {a.conversation && (
                     <span style={{ color: "var(--color-body)" }}>
                       {" "}
-                      (in the conversation {a.conversation})
+                      {t("approval.inConversation", { conversation: a.conversation })}
                     </span>
                   )}
                 </p>
@@ -1498,7 +1512,7 @@ function Chat({ id }: { id: string }) {
                     disabled={wsState !== "open"}
                     onClick={() => decide(a.id, true, false)}
                   >
-                    {a.kind === "network" ? "allow for 10 minutes" : "approve"}
+                    {a.kind === "network" ? t("approval.allowTenMinutes") : t("approval.approve")}
                   </button>
                   <button
                     type="button"
@@ -1507,11 +1521,11 @@ function Chat({ id }: { id: string }) {
                     onClick={() => decide(a.id, true, true)}
                     title={
                       a.kind === "network"
-                        ? "Add these domains to the agent's allowed domains"
-                        : "Approve this tool with this exact input for the rest of the conversation, until the agent restarts"
+                        ? t("approval.alwaysAllowTitle")
+                        : t("approval.approveConversationTitle")
                     }
                   >
-                    {a.kind === "network" ? "always allow" : "approve for this conversation"}
+                    {a.kind === "network" ? t("approval.alwaysAllow") : t("approval.approveConversation")}
                   </button>
                   <button
                     type="button"
@@ -1519,7 +1533,7 @@ function Chat({ id }: { id: string }) {
                     disabled={wsState !== "open"}
                     onClick={() => decide(a.id, false, false)}
                   >
-                    deny
+                    {t("approval.deny")}
                   </button>
                 </div>
               </div>
@@ -1559,7 +1573,7 @@ function Chat({ id }: { id: string }) {
                 }}
               >
                 <ArrowDown size={14} className="shrink-0" aria-hidden="true" />
-                jump to latest
+                {t("jumpToLatest")}
               </button>
             </div>
           )}
@@ -1567,7 +1581,7 @@ function Chat({ id }: { id: string }) {
         {/* Composer; a channel chat continues in its app, or moves here */}
         {scope ? (
           <ChannelChatBar
-            channel={channelChats.find((c) => c.id === chat && c.scope === scope)?.channel ?? "the chat app"}
+            channel={channelChats.find((c) => c.id === chat && c.scope === scope)?.channel ?? t("channel.someApp")}
             onMove={continueOnWeb}
           />
         ) : (
@@ -1609,19 +1623,16 @@ function appName(channel: string): string {
  * continues there, or moves to the web for good.
  */
 function ChannelChatBar({ channel, onMove }: { channel: string; onMove: () => Promise<void> }) {
+  const t = useTranslations("agentChat");
   const [moving, setMoving] = useState(false);
   return (
     <div
       className="flex flex-wrap items-center justify-between gap-3 border-t px-4 py-4 text-sm sm:px-8"
       style={{ borderColor: "var(--color-border-default)", color: "var(--color-body)" }}
       role="region"
-      aria-label="channel chat"
+      aria-label={t("channel.region")}
     >
-      <p>
-        This chat lives in {appName(channel)} and continues there. Continue it here instead: it
-        becomes a web chat, and your next message in {appName(channel)} starts a new chat. There
-        is no way back.
-      </p>
+      <p>{t("channel.lives", { app: appName(channel) })}</p>
       <button
         type="button"
         className="btn-ghost"
@@ -1631,7 +1642,7 @@ function ChannelChatBar({ channel, onMove }: { channel: string; onMove: () => Pr
           void onMove().finally(() => setMoving(false));
         }}
       >
-        continue on the web
+        {t("channel.move")}
       </button>
     </div>
   );
@@ -1664,6 +1675,7 @@ function ChatList({
   onFound: (chat: string, turn: string | null, onBranch?: boolean) => void;
   className: string;
 }) {
+  const t = useTranslations("agentChat");
   const fresh = current !== null && !chats.some((c) => c.id === current);
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<ChatSearch | null>(null);
@@ -1706,14 +1718,14 @@ function ChatList({
           onClick={() => onOpen(null)}
         >
           <MessageSquarePlus size={16} className="shrink-0" aria-hidden="true" />
-          new chat
+          {t("newChat")}
         </button>
         {(chats.length > 0 || query !== "") && (
         <input
           type="search"
           className="input mt-2 w-full text-sm"
-          placeholder="search chats"
-          aria-label="search chats"
+          placeholder={t("list.search")}
+          aria-label={t("list.search")}
           value={query}
           maxLength={200}
           onChange={(e) => {
@@ -1736,16 +1748,16 @@ function ChatList({
           onFound={onFound}
         />
       ) : (
-      <nav aria-label="chats" className="flex-1 overflow-y-auto px-2 pb-3">
+      <nav aria-label={t("list.nav")} className="flex-1 overflow-y-auto px-2 pb-3">
         <ul className="flex flex-col gap-0.5">
           {fresh && (
             <li className="rounded px-2 py-1.5 text-sm" style={itemStyle(true)} aria-current="true">
-              new chat
+              {t("newChat")}
             </li>
           )}
           {chats.map((c) => {
             const on = c.id === current;
-            const title = c.title || "untitled";
+            const title = c.title || t("untitled");
             return (
               <li key={c.id} className="flex items-center gap-0.5 rounded" style={itemStyle(on)}>
                 <button
@@ -1762,8 +1774,8 @@ function ChatList({
                   className="shrink-0 p-1.5"
                   style={{ color: "var(--color-body)" }}
                   onClick={() => onRename(c)}
-                  aria-label={`rename ${title}`}
-                  title="rename"
+                  aria-label={t("list.renameLabel", { title })}
+                  title={t("list.rename")}
                 >
                   <Pencil size={14} aria-hidden="true" />
                 </button>
@@ -1772,8 +1784,8 @@ function ChatList({
                   className="shrink-0 p-1.5"
                   style={{ color: "var(--color-body)" }}
                   onClick={() => onDelete(c)}
-                  aria-label={`delete ${title}`}
-                  title="delete"
+                  aria-label={t("list.deleteLabel", { title })}
+                  title={t("list.delete")}
                 >
                   <Trash2 size={14} aria-hidden="true" />
                 </button>
@@ -1782,19 +1794,19 @@ function ChatList({
           })}
           {chats.length === 0 && !fresh && (
             <li className="px-2 py-1.5 text-xs" style={{ color: "var(--color-body)" }}>
-              no chats yet
+              {t("list.empty")}
             </li>
           )}
         </ul>
         {channelChats.length > 0 && (
           <>
             <p className="mt-4 px-2 pb-1 text-xs" style={{ color: "var(--color-body)" }}>
-              in chat apps
+              {t("list.inApps")}
             </p>
-            <ul className="flex flex-col gap-0.5" aria-label="chats in chat apps">
+            <ul className="flex flex-col gap-0.5" aria-label={t("list.inAppsLabel")}>
               {channelChats.map((c) => {
                 const on = currentChannel?.chat === c.id && currentChannel.scope === c.scope;
-                const title = c.title || "untitled";
+                const title = c.title || t("untitled");
                 return (
                   <li key={`${c.scope}/${c.id}`} className="flex items-center gap-1.5 rounded" style={itemStyle(on)}>
                     <button
@@ -1802,7 +1814,7 @@ function ChatList({
                       className="min-w-0 flex-1 truncate px-2 py-1.5 text-left text-sm"
                       onClick={() => onOpenChannel(c)}
                       aria-current={on ? "true" : undefined}
-                      title={`${title} (${appName(c.channel)}, read-only here)`}
+                      title={t("list.channelTitle", { title, app: appName(c.channel) })}
                     >
                       {title}
                     </button>
@@ -1853,6 +1865,8 @@ function SearchResults({
   error: string | null;
   onFound: (chat: string, turn: string | null, onBranch?: boolean) => void;
 }) {
+  const t = useTranslations("agentChat");
+  const format = useFormatter();
   const muted = { color: "var(--color-body)" };
   if (error) {
     return (
@@ -1864,23 +1878,23 @@ function SearchResults({
   if (!results) {
     return (
       <p className="px-4 text-xs" style={muted}>
-        searching…
+        {t("search.searching")}
       </p>
     );
   }
   if (results.chats.length === 0 && results.turns.length === 0) {
     return (
       <p className="px-4 text-xs" style={muted}>
-        nothing found
+        {t("search.nothing")}
       </p>
     );
   }
   return (
-    <nav aria-label="search results" className="flex-1 overflow-y-auto px-2 pb-3">
+    <nav aria-label={t("search.label")} className="flex-1 overflow-y-auto px-2 pb-3">
       {results.chats.length > 0 && (
         <>
           <h3 className="px-2 pt-1 text-xs uppercase" style={muted}>
-            titles
+            {t("search.titles")}
           </h3>
           <ul className="flex flex-col gap-0.5">
             {results.chats.map((c) => (
@@ -1891,7 +1905,7 @@ function SearchResults({
                   onClick={() => onFound(c.id, null)}
                   title={c.title}
                 >
-                  <Marked text={c.title || "untitled"} query={query} />
+                  <Marked text={c.title || t("untitled")} query={query} />
                 </button>
               </li>
             ))}
@@ -1901,22 +1915,22 @@ function SearchResults({
       {results.turns.length > 0 && (
         <>
           <h3 className="px-2 pt-2 text-xs uppercase" style={muted}>
-            messages
+            {t("search.messages")}
           </h3>
           <ul className="flex flex-col gap-1">
-            {results.turns.map((t) => (
-              <li key={t.id}>
+            {results.turns.map((turn) => (
+              <li key={turn.id}>
                 <button
                   type="button"
                   className="w-full rounded px-2 py-1.5 text-left"
-                  onClick={() => onFound(t.chat, t.id, t.on_branch)}
+                  onClick={() => onFound(turn.chat, turn.id, turn.on_branch)}
                 >
                   <span className="block truncate text-xs" style={muted}>
-                    {t.title || "untitled"} · {t.role === "user" ? "you" : "agent"} ·{" "}
-                    {new Date(t.created_at).toLocaleDateString()}
+                    {turn.title || t("untitled")} · {turn.role === "user" ? t("search.you") : t("search.agent")} ·{" "}
+                    {format.dateTime(new Date(turn.created_at), { year: "numeric", month: "numeric", day: "numeric" })}
                   </span>
                   <span className="line-clamp-3 block text-sm">
-                    <Marked text={t.excerpt} query={query} />
+                    <Marked text={turn.excerpt} query={query} />
                   </span>
                 </button>
               </li>
@@ -1937,6 +1951,7 @@ function Choices({
   bubble: Bubble;
   onChoose: (data: string, shown: string) => void;
 }) {
+  const t = useTranslations("agentChat");
   const [ticked, setTicked] = useState<number[]>([]);
   const done = bubble.answered === true;
   if (bubble.poll) {
@@ -1967,11 +1982,11 @@ function Choices({
               const numbers = [...ticked].sort((a, b) => a - b);
               const shown = numbers.length
                 ? numbers.map((n) => poll.options[n - 1]).join(", ")
-                : "none of these";
-              onChoose(`${poll.answer} ${numbers.join(",")}`.trim(), `Chose: ${shown}`);
+                : t("choices.none");
+              onChoose(`${poll.answer} ${numbers.join(",")}`.trim(), t("choices.chose", { choice: shown }));
             }}
           >
-            send
+            {t("choices.send")}
           </button>
         </div>
       </div>
@@ -1985,7 +2000,7 @@ function Choices({
           type="button"
           className="btn-secondary"
           disabled={done}
-          onClick={() => onChoose(button.data, `Chose: ${button.label}`)}
+          onClick={() => onChoose(button.data, t("choices.chose", { choice: button.label }))}
         >
           {button.label}
         </button>
@@ -2026,6 +2041,7 @@ function Bubble({
   /** Answer the question it asks: what to send, and what to show sent. */
   onChoose?: (data: string, shown: string) => void;
 }) {
+  const t = useTranslations("agentChat");
   const [editing, setEditing] = useState(false);
   const align =
     bubble.role === "you" ? "items-end" : "items-start";
@@ -2111,22 +2127,22 @@ function Bubble({
             <RowButton
               onClick={() => setEditing(true)}
               disabled={busy}
-              title="Edit and send again; the messages after it stay on their own branch. What tools already did (files written, messages sent) is not undone."
-              label="edit"
+              title={t("bubble.editTitle")}
+              label={t("bubble.edit")}
             >
               <Pencil size={14} className="shrink-0" aria-hidden="true" />
-              edit
+              {t("bubble.edit")}
             </RowButton>
           )}
           {onRegenerate && (
             <RowButton
               onClick={onRegenerate}
               disabled={busy}
-              title="Answer your last message before this reply again; this reply stays as another version. What tools already did is not undone."
-              label="regenerate"
+              title={t("bubble.regenerateTitle")}
+              label={t("bubble.regenerate")}
             >
               <RefreshCw size={14} className="shrink-0" aria-hidden="true" />
-              regenerate
+              {t("bubble.regenerate")}
             </RowButton>
           )}
           {bubble.turn && bubble.versions && bubble.versions.length > 1 && (
@@ -2151,8 +2167,9 @@ function AttachmentCards({
   onRemove?: (index: number) => void;
   align?: "start" | "end";
 }) {
+  const t = useTranslations("agentChat");
   return (
-    <div className={`flex flex-wrap gap-2 ${align === "end" ? "justify-end" : ""}`} aria-label="attached files">
+    <div className={`flex flex-wrap gap-2 ${align === "end" ? "justify-end" : ""}`} aria-label={t("attachments.label")}>
       {files.map((f, i) => (
         <AttachmentCard
           key={`${i}:${f.path}`}
@@ -2176,6 +2193,7 @@ function AttachmentCard({
 }) {
   // The gateway shows an inbox image in place and gives anything else as a
   // download; the thumbnail is the copy it made of a HEIC or large photo.
+  const t = useTranslations("agentChat");
   const url = `/api/agents/${agentId}/files?path=${encodeURIComponent(file.path)}`;
   const thumbnail = `${url}&shown=true`;
   const [unshown, setUnshown] = useState(false);
@@ -2233,8 +2251,8 @@ function AttachmentCard({
         <button
           type="button"
           onClick={onRemove}
-          aria-label={`remove ${file.name}`}
-          title="Remove it from the message (it stays in the agent's inbox/)"
+          aria-label={t("attachments.remove", { name: file.name })}
+          title={t("attachments.removeTitle")}
           className="absolute -right-1.5 -top-1.5 rounded-full p-0.5"
           style={{ backgroundColor: "var(--color-deep-navy)", color: "white" }}
         >
@@ -2361,6 +2379,7 @@ function MessageEditor({
   onCancel: () => void;
   onSend: (text: string, files: Attachment[]) => void;
 }) {
+  const t = useTranslations("agentChat");
   const [draft, setDraft] = useState(text);
   const [kept, setKept] = useState(files);
   const [uploading, setUploading] = useState(0);
@@ -2416,7 +2435,7 @@ function MessageEditor({
         onEscape={onCancel}
         onFiles={(picked) => void add(picked)}
         autoFocus
-        label="edit message"
+        label={t("editor.label")}
       />
       <div className="flex items-center gap-2">
         <input
@@ -2434,26 +2453,26 @@ function MessageEditor({
           className="btn-ghost mr-auto inline-flex items-center gap-1.5"
           onClick={() => fileInput.current?.click()}
           disabled={kept.length + uploading >= MAX_ATTACHMENTS}
-          title="Attach files to the message"
+          title={t("editor.attachTitle")}
         >
           <Paperclip size={16} className="shrink-0" aria-hidden="true" />
-          attach
+          {t("editor.attach")}
         </button>
         {uploading > 0 && (
           <span className="inline-flex items-center gap-1 text-xs" role="status" style={{ color: "var(--color-body)" }}>
-            <Spinner /> uploading
+            <Spinner /> {t("editor.uploading")}
           </span>
         )}
         <button type="button" className="btn-ghost" onClick={onCancel}>
-          cancel
+          {t("editor.cancel")}
         </button>
         <button
           type="submit"
           className="btn-primary"
           disabled={blocked}
-          title={unchanged ? "Change the text or the files to send it again" : undefined}
+          title={unchanged ? t("editor.unchangedTitle") : undefined}
         >
-          send
+          {t("editor.send")}
         </button>
       </div>
     </form>
@@ -2462,6 +2481,7 @@ function MessageEditor({
 
 /** A file the agent sent, as a download. */
 function FileCard({ url, name, caption }: { url: string; name: string; caption?: string }) {
+  const t = useTranslations("agentChat");
   return (
     <div className="flex flex-col items-start gap-1 self-start">
       {caption && (
@@ -2473,7 +2493,7 @@ function FileCard({ url, name, caption }: { url: string; name: string; caption?:
         href={`/api${url}`}
         download={name}
         className="card inline-flex items-center gap-2 px-3 py-2 text-sm"
-        title="Download the file the agent sent"
+        title={t("fileTitle")}
       >
         <Paperclip size={14} className="shrink-0" aria-hidden="true" />
         <span className="wrap-anywhere">{name}</span>
@@ -2498,6 +2518,7 @@ function MemoryNote({ agentId, changes }: { agentId: string; changes: MemoryChan
 }
 
 function MemoryChangeLine({ agentId, change }: { agentId: string; change: MemoryChange }) {
+  const t = useTranslations("agentChat");
   const [state, setState] = useState<"shown" | "undoing" | "undone">("shown");
   const [error, setError] = useState<string | null>(null);
   const [visibility, setVisibility] = useState(change.visibility);
@@ -2510,10 +2531,11 @@ function MemoryChangeLine({ agentId, change }: { agentId: string; change: Memory
     const next = visibility === "public" ? "private" : "public";
     const ask =
       next === "public"
-        ? `Make "${change.key}" public? It is then in the agent's prompt in every chat, other people's and groups' too, as it says:\n\n${change.value}`
-        : `Make "${change.key}" private? From now on it is in your own private chats only. What others already read cannot be taken back.`;
-    const title = next === "public" ? "Make it public?" : "Make it private?";
-    if (!(await confirmed({ title, body: ask, action: next === "public" ? "make public" : "make private" }))) return;
+        ? t("memory.publicBody", { key: change.key, value: change.value })
+        : t("memory.privateBody", { key: change.key });
+    const title = next === "public" ? t("memory.publicQuestion") : t("memory.privateQuestion");
+    const action = next === "public" ? t("memory.makePublic") : t("memory.makePrivate");
+    if (!(await confirmed({ title, body: ask, action }))) return;
     setSwitching(true);
     setError(null);
     try {
@@ -2544,15 +2566,19 @@ function MemoryChangeLine({ agentId, change }: { agentId: string; change: Memory
     <div className="flex flex-wrap items-baseline gap-x-2">
       <Brain size={12} className="shrink-0 self-center" aria-hidden="true" />
       <span>
-        {saved ? "Saved to memory" : "Forgot"} <code className="font-mono">{change.key}</code>
-        {": "}
-        <span style={{ textDecoration: state === "undone" ? "line-through" : undefined }}>
-          {change.value}
-          {change.value_cut && "…"}
-        </span>
+        {t.rich(saved ? "memory.saved" : "memory.forgot", {
+          key: change.key,
+          code: (chunks) => <code className="font-mono">{chunks}</code>,
+          value: () => (
+            <span style={{ textDecoration: state === "undone" ? "line-through" : undefined }}>
+              {change.value}
+              {change.value_cut && "…"}
+            </span>
+          ),
+        })}
       </span>
       {state === "undone" ? (
-        <span>(undone)</span>
+        <span>{t("memory.undone")}</span>
       ) : (
         <button
           type="button"
@@ -2562,12 +2588,12 @@ function MemoryChangeLine({ agentId, change }: { agentId: string; change: Memory
           title={
             saved
               ? change.before
-                ? "Put back what it replaced"
-                : "Forget this memory"
-              : "Bring it back as it was"
+                ? t("memory.putBack")
+                : t("memory.forget")
+              : t("memory.bringBack")
           }
         >
-          {state === "undoing" ? "undoing…" : "undo"}
+          {state === "undoing" ? t("memory.undoing") : t("memory.undo")}
         </button>
       )}
       {saved && change.visibility && change.after && state !== "undone" && (
@@ -2576,8 +2602,8 @@ function MemoryChangeLine({ agentId, change }: { agentId: string; change: Memory
               The agent only suggests public: the owner makes it so. */}
           <span>
             {change.visibility === "private" && change.suggested_public
-              ? "(saved as private, suggested public)"
-              : `(saved as ${change.visibility})`}
+              ? t("memory.savedSuggested")
+              : t("memory.savedAs", { visibility: change.visibility })}
           </span>
           {visibility !== "public" && change.value_cut ? (
             // Only what the owner read in full is made public: the memory
@@ -2585,9 +2611,9 @@ function MemoryChangeLine({ agentId, change }: { agentId: string; change: Memory
             <Link
               href={`/agent/memory?id=${agentId}`}
               className="underline"
-              title="It says more than is shown here: read it all on the memory page and make it public there."
+              title={t("memory.onMemoryPageTitle")}
             >
-              make public on the memory page
+              {t("memory.onMemoryPage")}
             </Link>
           ) : (
             <button
@@ -2597,14 +2623,18 @@ function MemoryChangeLine({ agentId, change }: { agentId: string; change: Memory
               disabled={switching}
               title={
                 visibility === "public"
-                  ? "Make it private: in your own private chats only."
-                  : "Make it public: in the prompt of every chat, other people's and groups' too."
+                  ? t("memory.makePrivateTitle")
+                  : t("memory.makePublicTitle")
               }
             >
-              {switching ? "switching…" : visibility === "public" ? "make private" : "make public"}
+              {switching
+                ? t("memory.switching")
+                : visibility === "public"
+                  ? t("memory.makePrivate")
+                  : t("memory.makePublic")}
             </button>
           )}
-          {visibility !== change.visibility && <span>(now {visibility})</span>}
+          {visibility !== change.visibility && <span>{t("memory.now", { visibility: visibility ?? "private" })}</span>}
         </>
       )}
       {error && (
@@ -2627,14 +2657,15 @@ function Versions({
   busy: boolean;
   onVersion: (turn: string) => void;
 }) {
+  const t = useTranslations("agentChat");
   const at = versions.indexOf(turn);
   return (
-    <span className="inline-flex items-center gap-0.5" aria-label="versions">
+    <span className="inline-flex items-center gap-0.5" aria-label={t("versions.label")}>
       <RowButton
         onClick={() => onVersion(versions[at - 1])}
         disabled={busy || at <= 0}
-        title="previous version"
-        label="previous version"
+        title={t("versions.previous")}
+        label={t("versions.previous")}
       >
         <ChevronLeft size={12} className="shrink-0" aria-hidden="true" />
       </RowButton>
@@ -2644,8 +2675,8 @@ function Versions({
       <RowButton
         onClick={() => onVersion(versions[at + 1])}
         disabled={busy || at >= versions.length - 1}
-        title="next version"
-        label="next version"
+        title={t("versions.next")}
+        label={t("versions.next")}
       >
         <ChevronRight size={12} className="shrink-0" aria-hidden="true" />
       </RowButton>
@@ -2696,6 +2727,7 @@ function ActionRow({
   align: "start" | "end";
   children?: React.ReactNode;
 }) {
+  const t = useTranslations("agentChat");
   const [copied, setCopied] = useState(false);
 
   async function onCopy() {
@@ -2729,8 +2761,8 @@ function ActionRow({
       <button
         type="button"
         onClick={onCopy}
-        title="copy markdown source"
-        aria-label={copied ? "copied" : "copy message"}
+        title={t("actions.copyTitle")}
+        aria-label={copied ? t("actions.copied") : t("actions.copyLabel")}
         className="rounded px-2 py-1 transition-colors hover:bg-[rgba(100,116,141,0.08)]"
         style={{ background: "transparent", color: copied ? "var(--color-success-text)" : undefined }}
       >
@@ -2740,21 +2772,21 @@ function ActionRow({
           ) : (
             <Copy size={14} className="shrink-0" aria-hidden="true" />
           )}
-          {copied ? "copied" : "copy"}
+          {copied ? t("actions.copied") : t("actions.copy")}
         </span>
       </button>
       {onRetry && (
         <button
           type="button"
           onClick={onRetry}
-          title="re-send the previous user message"
-          aria-label="retry"
+          title={t("actions.retryTitle")}
+          aria-label={t("actions.retry")}
           className="rounded px-2 py-1 transition-colors hover:bg-[rgba(100,116,141,0.08)]"
           style={{ background: "transparent" }}
         >
           <span className="inline-flex items-center gap-1">
             <RotateCcw size={14} className="shrink-0" aria-hidden="true" />
-            retry
+            {t("actions.retry")}
           </span>
         </button>
       )}
@@ -2781,6 +2813,8 @@ function ChatModelMenus({
   disabled: boolean;
   onSettings: (settings: { model?: string | null; thinking?: string | null }) => void;
 }) {
+  const t = useTranslations("agentChat");
+  const format = useFormatter();
   const agentModel = models.agent_model ?? models.default_model;
   const model = chatModel ?? agentModel;
   const spec = models.models.find((m) => m.id === model)?.thinking;
@@ -2793,17 +2827,23 @@ function ChatModelMenus({
   };
   const name = (id: string | null) => {
     const m = models.models.find((x) => x.id === id);
-    return id ? short(m ?? { id }) : "default";
+    return id ? short(m ?? { id }) : t("model.default");
   };
   const thinkingName = (c: string) =>
-    c === "off" ? "thinking off" : c === "on" ? "thinking on" : spec?.style === "budget" ? `think ${Number(c).toLocaleString()} tokens` : `think ${c}`;
+    c === "off"
+      ? t("model.thinkingOff")
+      : c === "on"
+        ? t("model.thinkingOn")
+        : spec?.style === "budget"
+          ? t("model.thinkTokens", { tokens: format.number(Number(c)) })
+          : t("model.thinkLevel", { level: c });
   return (
     <>
       <select
         className="composer-select min-w-0"
         style={{ maxWidth: 280 }}
-        aria-label="model of this chat"
-        title={`The model of this chat; others keep theirs. Now: ${model ?? "the default"}`}
+        aria-label={t("model.label")}
+        title={t("model.title", { model: model ?? t("model.theDefault") })}
         value={chatModel ?? ""}
         disabled={disabled}
         onChange={(e) => onSettings({ model: e.target.value || null })}
@@ -2811,8 +2851,7 @@ function ChatModelMenus({
         <option value="">{name(agentModel)}</option>
         {models.models.map((m) => (
           <option key={m.id} value={m.id} title={m.id}>
-            {short(m)}
-            {m.id === agentModel ? " (kept for this chat)" : ""}
+            {m.id === agentModel ? t("model.kept", { name: short(m) }) : short(m)}
           </option>
         ))}
       </select>
@@ -2820,16 +2859,15 @@ function ChatModelMenus({
         <select
           className="composer-select min-w-0"
           style={{ maxWidth: 180 }}
-          aria-label="thinking of this chat"
-          title="How much this chat's model thinks"
+          aria-label={t("model.thinkingLabel")}
+          title={t("model.thinkingTitle")}
           value={thinking}
           disabled={disabled}
           onChange={(e) => onSettings({ thinking: e.target.value })}
         >
           {choices.map((c) => (
             <option key={c} value={c}>
-              {thinkingName(c)}
-              {c === fallback && !chatThinking ? " (default)" : ""}
+              {c === fallback && !chatThinking ? t("model.withDefault", { name: thinkingName(c) }) : thinkingName(c)}
             </option>
           ))}
         </select>
@@ -2842,6 +2880,7 @@ function ChatModelMenus({
 // Its head says what it is on now, its latest line, and while the model
 // still thinks, a highlight runs over it; a click folds the rest away.
 function LiveThinking({ text, active }: { text: string; active: boolean }) {
+  const t = useTranslations("agentChat");
   const box = useRef<HTMLDivElement>(null);
   const [started] = useState(() => Date.now());
   // Already under way when shown (the page was opened again): how long it
@@ -2865,7 +2904,11 @@ function LiveThinking({ text, active }: { text: string; active: boolean }) {
           <>
             <Brain size={14} className="shrink-0" aria-hidden="true" style={{ color: "var(--color-stripe-purple-mid)" }} />
             <span className={`min-w-0 truncate font-medium ${active ? "shimmer" : ""}`}>
-              {active || took === null ? "Thinking…" : resumed ? "Thought" : `Thought for ${took} s`}
+              {active || took === null
+                ? t("thinking.active")
+                : resumed
+                  ? t("thinking.thought")
+                  : t("thinking.thoughtFor", { seconds: String(took) })}
             </span>
           </>
         }
@@ -2962,9 +3005,9 @@ function briefInput(input: string): string {
 }
 
 /** How long, in words a person reads: "12 s", "3 min". */
-function took(ms: number): string {
+function took(ms: number, t: Words): string {
   const s = Math.max(1, Math.round(ms / 1000));
-  return s < 60 ? `${s} s` : `${Math.round(s / 60)} min`;
+  return s < 60 ? t("trace.seconds", { count: String(s) }) : t("trace.minutes", { count: String(Math.round(s / 60)) });
 }
 
 /**
@@ -2986,11 +3029,12 @@ function TraceFold({
   /** A chat-app chat's scope. */
   scope?: string | null;
 }) {
+  const t = useTranslations("agentChat");
   const [trace, setTrace] = useState<TurnTrace | null>(null);
   const [error, setError] = useState<string | null>(null);
   const parts = [
-    summary.thought ? "Thought" : null,
-    summary.steps > 0 ? `${summary.steps} tool call${summary.steps === 1 ? "" : "s"}` : null,
+    summary.thought ? t("thinking.thought") : null,
+    summary.steps > 0 ? t("trace.toolCalls", { count: summary.steps }) : null,
   ].filter(Boolean);
   return (
     <Fold
@@ -2998,7 +3042,7 @@ function TraceFold({
       style={{ color: "var(--color-body)" }}
       head={
         <span>
-          {parts.join(" · ")} · {took(summary.ms)}
+          {parts.join(" · ")} · {took(summary.ms, t)}
         </span>
       }
       onOpen={() => {
@@ -3011,7 +3055,7 @@ function TraceFold({
     >
       {!trace ? (
         <p className="mt-1 pl-5" role={error ? "alert" : undefined}>
-          {error ?? "loading…"}
+          {error ?? t("trace.loading")}
         </p>
       ) : (
         <TraceList items={trace.items} leftOut={trace.left_out} />
@@ -3025,6 +3069,7 @@ const STEPS_SHOWN = 8;
 
 /** What a turn did, in order, a line each; a subagent's own steps under its call. */
 function TraceList({ items, leftOut }: { items: TraceItem[]; leftOut: number }) {
+  const t = useTranslations("agentChat");
   const [all, setAll] = useState(items.length <= STEPS_SHOWN + 2);
   const shown = all ? items : items.slice(0, STEPS_SHOWN);
   return (
@@ -3044,17 +3089,18 @@ function TraceList({ items, leftOut }: { items: TraceItem[]; leftOut: number }) 
             className="py-0.5 underline decoration-dotted underline-offset-2 hover:text-[var(--color-deep-navy)]"
             onClick={() => setAll(true)}
           >
-            show {items.length - STEPS_SHOWN} more
+            {t("trace.showMore", { count: String(items.length - STEPS_SHOWN) })}
           </button>
         </li>
       )}
-      {all && leftOut > 0 && <li className="py-0.5">…and {leftOut} more, not kept.</li>}
+      {all && leftOut > 0 && <li className="py-0.5">{t("trace.leftOut", { count: String(leftOut) })}</li>}
     </ol>
   );
 }
 
 /** The model's reasoning: its first words, and opened, all of it. */
 function ThinkingStep({ text }: { text: string }) {
+  const t = useTranslations("agentChat");
   const [all, setAll] = useState(false);
   const long = text.length > THINKING_SHOWN_CHARS || text.split("\n").length > THINKING_SHOWN_LINES;
   return (
@@ -3063,7 +3109,7 @@ function ThinkingStep({ text }: { text: string }) {
         <>
           <Brain size={14} className="shrink-0" aria-hidden="true" style={{ color: "var(--color-stripe-purple-mid)" }} />
           <span className="shrink-0 font-medium" style={{ color: "var(--color-deep-navy)" }}>
-            Thought
+            {t("thinking.thought")}
           </span>
         </>
       }
@@ -3078,7 +3124,7 @@ function ThinkingStep({ text }: { text: string }) {
         {long && (
           <div className="mt-1">
             <button type="button" className="btn-quiet text-xs" onClick={() => setAll(!all)}>
-              {all ? "show less" : "show all"}
+              {all ? t("trace.showLess") : t("trace.showAll")}
             </button>
           </div>
         )}
@@ -3094,7 +3140,8 @@ const THINKING_SHOWN_LINES = 8;
 
 /** A tool call: its name and what it was given, and opened, its input and result. */
 function ToolStep({ step }: { step: Extract<TraceItem, { kind: "step" }> }) {
-  const { did, what } = stepWords(step.tool, step.input);
+  const t = useTranslations("agentChat");
+  const { did, what } = stepWords(step.tool, step.input, t);
   const inner = step.steps?.length ?? 0;
   return (
     <Fold
@@ -3108,19 +3155,19 @@ function ToolStep({ step }: { step: Extract<TraceItem, { kind: "step" }> }) {
             {did}
           </span>
           {what && <span className="min-w-0 truncate">{what}</span>}
-          {inner > 0 && <span className="shrink-0">· {inner} step{inner === 1 ? "" : "s"}</span>}
+          {inner > 0 && <span className="shrink-0">· {t("trace.steps", { count: inner })}</span>}
           {step.error && (
             <span className="shrink-0" style={{ color: "var(--color-warning-text)" }}>
-              · failed
+              · {t("trace.failed")}
             </span>
           )}
         </>
       }
     >
       <div className="mb-2 ml-5 mt-1 flex flex-col gap-2">
-        <TraceBlock label={`input to ${step.tool}`} text={readable(step.input)} />
+        <TraceBlock label={t("trace.inputTo", { tool: step.tool })} text={readable(step.input)} />
         {inner > 0 && <TraceList items={step.steps ?? []} leftOut={step.left_out ?? 0} />}
-        <TraceBlock label={step.error ? "error" : "result"} text={step.result} />
+        <TraceBlock label={step.error ? t("trace.error") : t("trace.result")} text={step.result} />
       </div>
     </Fold>
   );
@@ -3148,46 +3195,46 @@ function ToolIcon({ tool, color }: { tool: string; color: string }) {
 }
 
 /** A tool call as a person reads it: what was done, and to what. */
-function stepWords(tool: string, input: string): { did: string; what: string } {
+function stepWords(tool: string, input: string, t: Words): { did: string; what: string } {
   const brief = briefInput(input);
   const words: Record<string, string> = {
-    web_search: "Searched the web",
-    web_fetch: "Read",
-    memory_search: "Searched memory",
-    memory_remember: "Remembered",
-    memory_store: "Remembered",
-    memory_forget: "Forgot",
-    conversation_search: "Searched past chats",
-    file_read: "Read file",
-    file_write: "Wrote file",
-    file_edit: "Edited file",
-    file_find: "Found files",
-    file_search: "Searched files",
-    shell: "Ran",
-    process: "Checked a command",
-    send_file: "Sent",
-    view_image: "Looked at",
-    transcribe: "Transcribed",
-    watch_video: "Watched",
-    schedule: "Scheduled",
-    set_timezone: "Set the time zone",
-    skill_manage: "Updated a skill",
-    subagent_spawn: "Handed off",
-    agent_query: "Asked another agent",
-    ask_choice: "Asked",
+    web_search: t("trace.done.webSearch"),
+    web_fetch: t("trace.done.webFetch"),
+    memory_search: t("trace.done.memorySearch"),
+    memory_remember: t("trace.done.memoryRemember"),
+    memory_store: t("trace.done.memoryRemember"),
+    memory_forget: t("trace.done.memoryForget"),
+    conversation_search: t("trace.done.conversationSearch"),
+    file_read: t("trace.done.fileRead"),
+    file_write: t("trace.done.fileWrite"),
+    file_edit: t("trace.done.fileEdit"),
+    file_find: t("trace.done.fileFind"),
+    file_search: t("trace.done.fileSearch"),
+    shell: t("trace.done.shell"),
+    process: t("trace.done.process"),
+    send_file: t("trace.done.sendFile"),
+    view_image: t("trace.done.viewImage"),
+    transcribe: t("trace.done.transcribe"),
+    watch_video: t("trace.done.watchVideo"),
+    schedule: t("trace.done.schedule"),
+    set_timezone: t("trace.done.setTimezone"),
+    skill_manage: t("trace.done.skillManage"),
+    subagent_spawn: t("trace.done.subagentSpawn"),
+    agent_query: t("trace.done.agentQuery"),
+    ask_choice: t("trace.done.askChoice"),
   };
   if (tool === "web_fetch") {
     try {
       const url = new URL(brief);
       const path = url.pathname === "/" ? "" : url.pathname;
-      return { did: "Read", what: `${url.hostname.replace(/^www\./, "")}${path}` };
+      return { did: words.web_fetch, what: `${url.hostname.replace(/^www\./, "")}${path}` };
     } catch {
-      return { did: "Read", what: brief };
+      return { did: words.web_fetch, what: brief };
     }
   }
   if (tool.startsWith("mcp__")) {
     const [, server, name] = tool.split("__");
-    return { did: `Used ${name ?? tool}`, what: server ? `(${server}) ${brief}` : brief };
+    return { did: t("trace.used", { name: name ?? tool }), what: server ? `(${server}) ${brief}` : brief };
   }
   return { did: words[tool] ?? tool, what: brief };
 }
@@ -3238,6 +3285,7 @@ function OwnerApproval({
   disabled: boolean;
   onDecide: (approve: boolean, remember: boolean, note?: string) => void;
 }) {
+  const t = useTranslations("agentChat");
   const [note, setNote] = useState("");
   let shown: { from?: string; said?: string; input?: unknown; found?: string; owner?: boolean } = {};
   try {
@@ -3253,22 +3301,29 @@ function OwnerApproval({
     <div
       className="card px-4 py-3 text-sm"
       role="alertdialog"
-      aria-label={before ? `allow ${request.tool}` : `use what ${request.tool} gave`}
+      aria-label={
+        before
+          ? t("ownerApproval.labelCall", { tool: request.tool })
+          : t("ownerApproval.labelResult", { tool: request.tool })
+      }
     >
       <p className="mb-1">
-        <strong>{before ? "Let the agent run this?" : "Let the agent use what this gave?"}</strong>{" "}
+        <strong>{before ? t("ownerApproval.questionCall") : t("ownerApproval.questionResult")}</strong>{" "}
         <span className="font-mono">{request.tool}</span>{" "}
         <span style={muted}>
-          {shown.owner
-            ? "You asked in a group, which the others there read; always allowing it there allows it for each of them too"
-            : "Someone other than you asked"}
-          {request.conversation ? ` (${request.conversation})` : ""}.
+          {request.conversation
+            ? shown.owner
+              ? t("ownerApproval.groupIn", { conversation: request.conversation })
+              : t("ownerApproval.otherIn", { conversation: request.conversation })
+            : shown.owner
+              ? t("ownerApproval.group")
+              : t("ownerApproval.other")}
         </span>
       </p>
       <dl className="mb-2 grid gap-1 text-xs" style={{ gridTemplateColumns: "auto 1fr" }}>
-        <dt style={muted}>from</dt>
+        <dt style={muted}>{t("ownerApproval.from")}</dt>
         <dd className="font-mono wrap-anywhere">{shown.from || "?"}</dd>
-        <dt style={muted}>they wrote</dt>
+        <dt style={muted}>{t("ownerApproval.theyWrote")}</dt>
         <dd className="wrap-anywhere" style={{ whiteSpace: "pre-wrap" }}>{shown.said || "?"}</dd>
       </dl>
       <pre className="mb-2 max-h-40 overflow-auto whitespace-pre-wrap text-xs font-mono" style={muted}>
@@ -3277,7 +3332,7 @@ function OwnerApproval({
       {!before && (
         <>
           <p className="mb-1 text-xs" style={muted}>
-            It gave, which is exactly what the agent gets:
+            {t("ownerApproval.gave")}
           </p>
           <pre className="mb-2 max-h-64 overflow-auto whitespace-pre-wrap text-xs font-mono" style={muted}>
             {shown.found}
@@ -3285,8 +3340,7 @@ function OwnerApproval({
         </>
       )}
       <label className="mb-2 block text-xs" style={muted}>
-        What not to say (optional), such as &quot;not my address&quot;; with always allow it stays the
-        conversation&apos;s rule
+        {t("ownerApproval.note")}
         <textarea
           className="input mt-1 w-full"
           rows={2}
@@ -3297,7 +3351,7 @@ function OwnerApproval({
       </label>
       <div className="flex flex-wrap gap-2">
         <button type="button" className="btn-primary" disabled={disabled} onClick={() => onDecide(true, false, given)}>
-          {before ? "allow once" : "use"}
+          {before ? t("ownerApproval.allowOnce") : t("ownerApproval.use")}
         </button>
         <button
           type="button"
@@ -3306,14 +3360,14 @@ function OwnerApproval({
           onClick={() => onDecide(true, true, given)}
           title={
             before
-              ? "Let this exact call run in this conversation from now on, without asking"
-              : `Let ${request.tool} answer in this conversation from now on, without asking`
+              ? t("ownerApproval.alwaysCallTitle")
+              : t("ownerApproval.alwaysResultTitle", { tool: request.tool })
           }
         >
-          {before ? "always allow this call there" : "always allow there"}
+          {before ? t("ownerApproval.alwaysCall") : t("ownerApproval.alwaysResult")}
         </button>
         <button type="button" className="btn-ghost" disabled={disabled} onClick={() => onDecide(false, false)}>
-          deny
+          {t("ownerApproval.deny")}
         </button>
       </div>
     </div>
@@ -3346,31 +3400,31 @@ function LiveBubble({ text }: { text: string }) {
 type Step = { tool: string; detail: string };
 
 /** What a step does, as the chat shows it. */
-function stepText({ tool, detail }: Step): string {
+function stepText({ tool, detail }: Step, t: Words): string {
   const verbs: Record<string, string> = {
-    web_search: "Searching the web",
-    web_fetch: "Reading a page",
-    shell: "Running",
-    process: "Checking a background command",
-    file_read: "Reading",
-    file_write: "Writing",
-    file_edit: "Editing",
-    memory_search: "Searching memory",
-    memory_remember: "Remembering",
-    memory_forget: "Forgetting",
-    memory_store: "Remembering",
-    skill_manage: "Updating a skill",
-    conversation_search: "Searching past chats",
-    send_file: "Sending",
-    transcribe: "Transcribing",
-    watch_video: "Watching",
-    schedule: "Scheduling",
-    set_timezone: "Setting the time zone",
-    subagent_spawn: "Handing off a task",
-    agent_query: "Asking another agent",
+    web_search: t("step.doing.webSearch"),
+    web_fetch: t("step.doing.webFetch"),
+    shell: t("step.doing.shell"),
+    process: t("step.doing.process"),
+    file_read: t("step.doing.fileRead"),
+    file_write: t("step.doing.fileWrite"),
+    file_edit: t("step.doing.fileEdit"),
+    memory_search: t("step.doing.memorySearch"),
+    memory_remember: t("step.doing.memoryRemember"),
+    memory_forget: t("step.doing.memoryForget"),
+    memory_store: t("step.doing.memoryRemember"),
+    skill_manage: t("step.doing.skillManage"),
+    conversation_search: t("step.doing.conversationSearch"),
+    send_file: t("step.doing.sendFile"),
+    transcribe: t("step.doing.transcribe"),
+    watch_video: t("step.doing.watchVideo"),
+    schedule: t("step.doing.schedule"),
+    set_timezone: t("step.doing.setTimezone"),
+    subagent_spawn: t("step.doing.subagentSpawn"),
+    agent_query: t("step.doing.agentQuery"),
   };
-  const verb = verbs[tool] ?? `Using ${tool}`;
-  return detail ? `${verb}: ${detail}` : verb;
+  const verb = verbs[tool] ?? t("step.using", { tool });
+  return detail ? t("step.detail", { step: verb, detail }) : verb;
 }
 
 /**
@@ -3381,11 +3435,13 @@ function stepText({ tool, detail }: Step): string {
  * the step running, which fades in as each one starts.
  */
 function TypingBubble({ step }: { step: Step | null }) {
+  const t = useTranslations("agentChat");
+  const doing = step ? stepText(step, t) : "";
   return (
     <div className="enter flex flex-col items-start gap-1">
       <p className="wrap-anywhere px-1 text-xs" style={{ color: "var(--color-body)" }} role="status">
         {step && (
-          <span key={stepText(step)} className="enter flex items-center gap-1.5">
+          <span key={doing} className="enter flex items-center gap-1.5">
             <span
               aria-hidden="true"
               className="shrink-0"
@@ -3397,14 +3453,14 @@ function TypingBubble({ step }: { step: Step | null }) {
                 animation: "havn-breathe 1.6s ease-in-out infinite",
               }}
             />
-            {stepText(step)}
+            {doing}
           </span>
         )}
       </p>
       <div
         className="flex items-center gap-1 py-2"
         style={{ color: "var(--color-body)" }}
-        aria-label="agent is replying"
+        aria-label={t("replyingLabel")}
       >
         <Dot delayMs={0} />
         <Dot delayMs={180} />
@@ -3490,6 +3546,7 @@ function Composer({
   chatThinking: string | null;
   onSettings: (settings: { model?: string | null; thinking?: string | null }) => void;
 }) {
+  const t = useTranslations("agentChat");
   const fileInput = useRef<HTMLInputElement>(null);
   // Commands that start with what is typed after a slash, before any
   // space: picking one puts it in the box.
@@ -3524,7 +3581,7 @@ function Composer({
           <ul
             className="card enter mb-2 overflow-y-auto py-1 text-sm"
             role="listbox"
-            aria-label="Commands"
+            aria-label={t("composer.commands")}
             style={{ maxHeight: 240, backgroundColor: "var(--color-surface)", boxShadow: "var(--shadow-ambient)" }}
           >
             {suggested.map((c) => (
@@ -3544,7 +3601,7 @@ function Composer({
                   </span>
                   <span style={{ color: "var(--color-body)" }}>
                     {c.about}
-                    {c.admin && " (owner only)"}
+                    {c.admin && ` ${t("composer.ownerOnly")}`}
                   </span>
                 </button>
               </li>
@@ -3560,7 +3617,7 @@ function Composer({
               <AttachmentCards agentId={agentId} files={attached} onRemove={(i) => onDetach(attached[i].path)} />
               {uploading > 0 && (
                 <span className="inline-flex items-center gap-1 text-xs" role="status" style={{ color: "var(--color-body)" }}>
-                  <Spinner /> uploading
+                  <Spinner /> {t("composer.uploading")}
                 </span>
               )}
             </div>
@@ -3571,8 +3628,8 @@ function Composer({
               bare
               placeholder={
                 ready
-                  ? `Message ${agentName}`
-                  : "Waiting for the agent…"
+                  ? t("composer.placeholder", { name: agentName })
+                  : t("composer.waitingForAgent")
               }
               value={draft}
               onChange={setDraft}
@@ -3583,13 +3640,13 @@ function Composer({
                 if (ready) onAttach(files);
               }}
               disabled={!ready}
-              label="message"
+              label={t("composer.label")}
             />
           ) : (
             <div
               className="w-full overflow-y-auto px-3 pb-1 pt-3"
               style={{ minHeight: 56, maxHeight: 360, color: "var(--color-deep-navy)" }}
-              aria-label="preview of the message"
+              aria-label={t("composer.previewLabel")}
             >
               <Markdown>{draft}</Markdown>
             </div>
@@ -3611,8 +3668,8 @@ function Composer({
               className="tool-button"
               onClick={() => fileInput.current?.click()}
               disabled={!ready}
-              title="Attach files: they are saved in the agent's inbox/ and sent with your message (up to 25 MB each)"
-              aria-label="attach files"
+              title={t("composer.attachTitle")}
+              aria-label={t("composer.attachLabel")}
             >
               <Paperclip size={16} className="shrink-0" aria-hidden="true" />
             </button>
@@ -3622,14 +3679,14 @@ function Composer({
               aria-pressed={tab === "preview"}
               onClick={() => setTab(tab === "write" ? "preview" : "write")}
               disabled={tab === "write" && !draft.trim()}
-              title={tab === "write" ? "Preview the message as it will show (markdown)" : "Back to writing"}
+              title={tab === "write" ? t("composer.previewTitle") : t("composer.writeTitle")}
             >
               {tab === "write" ? (
                 <Eye size={16} className="shrink-0" aria-hidden="true" />
               ) : (
                 <Pencil size={16} className="shrink-0" aria-hidden="true" />
               )}
-              <span className="text-[13px]">{tab === "write" ? "preview" : "write"}</span>
+              <span className="text-[13px]">{tab === "write" ? t("composer.preview") : t("composer.write")}</span>
             </button>
             {models && models.models.length > 0 && (
               <div className="flex min-w-0 items-center gap-1">
@@ -3660,8 +3717,7 @@ function Composer({
                       animation: "havn-breathe 1.6s ease-in-out infinite",
                     }}
                   />
-                  replying
-                  {waiting > 1 && `, ${waiting - 1} queued`}
+                  {waiting > 1 ? t("composer.replyingQueued", { count: String(waiting - 1) }) : t("composer.replying")}
                 </span>
               )}
               {pending && (
@@ -3670,10 +3726,10 @@ function Composer({
                   className="tool-button"
                   onClick={onStop}
                   disabled={wsState !== "open"}
-                  title="Stop the reply in progress; queued messages still get answered"
+                  title={t("composer.stopTitle")}
                 >
                   <Square size={14} className="shrink-0" aria-hidden="true" />
-                  <span className="text-[13px]">stop</span>
+                  <span className="text-[13px]">{t("composer.stop")}</span>
                 </button>
               )}
               <button
@@ -3683,7 +3739,7 @@ function Composer({
                 style={{ padding: "7px 14px", fontSize: 14 }}
               >
                 <ArrowUp size={16} className="shrink-0" aria-hidden="true" />
-                {pending ? "queue" : "send"}
+                {pending ? t("composer.queue") : t("composer.send")}
               </button>
             </div>
           </div>
@@ -3741,22 +3797,32 @@ async function readChat(
 }
 
 /** An exported chat as Markdown: a heading per message, its files listed. */
-function chatMarkdown(c: ExportedChat): string {
-  const when = (at: string) => new Date(at).toLocaleString();
+function chatMarkdown(c: ExportedChat, t: Words, format: Formatter): string {
+  const when = (at: string) =>
+    format.dateTime(new Date(at), {
+      year: "numeric",
+      month: "numeric",
+      day: "numeric",
+      hour: "numeric",
+      minute: "numeric",
+      second: "numeric",
+    });
+  const intro = { agent: c.agent.name, date: when(c.exported_at) };
   const lines = [
     `# ${c.chat.title}`,
     "",
-    `A chat with ${c.agent.name}, exported ${when(c.exported_at)}.` +
-      (c.newest_only ? ` Its newest ${EXPORT_LIMIT} messages only.` : ""),
+    c.newest_only
+      ? t("exporting.introNewest", { ...intro, count: String(EXPORT_LIMIT) })
+      : t("exporting.intro", intro),
   ];
   for (const m of c.messages) {
-    lines.push("", `## ${m.role === "you" ? "You" : c.agent.name} · ${when(m.at)}`, "", m.text.trim());
+    lines.push("", `## ${m.role === "you" ? t("exporting.you") : c.agent.name} · ${when(m.at)}`, "", m.text.trim());
     if (m.files.length > 0) {
-      lines.push("", ...m.files.map((f) => `- Attached: ${f.name} (${f.path})`));
+      lines.push("", ...m.files.map((f) => `- ${t("exporting.attached", { name: f.name, path: f.path })}`));
     }
   }
   if (c.sent_files.length > 0) {
-    lines.push("", "## Files the agent sent", "");
+    lines.push("", `## ${t("exporting.sentFiles")}`, "");
     for (const f of c.sent_files) {
       lines.push(`- ${f.name}${f.caption ? `: ${f.caption}` : ""} (${when(f.at)})`);
     }
@@ -3802,6 +3868,8 @@ function ExportMenu({
   title: string;
   scope: string | null;
 }) {
+  const t = useTranslations("agentChat");
+  const formatter = useFormatter();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   async function save(format: "md" | "json") {
@@ -3810,8 +3878,11 @@ function ExportMenu({
     setError(null);
     try {
       const read = await readChat(agentId, agentName, chat, title, scope);
-      if (format === "md") saveFile(exportName(title, "md"), "text/markdown;charset=utf-8", chatMarkdown(read));
-      else saveFile(exportName(title, "json"), "application/json", `${JSON.stringify(read, null, 2)}\n`);
+      if (format === "md") {
+        saveFile(exportName(title, "md"), "text/markdown;charset=utf-8", chatMarkdown(read, t, formatter));
+      } else {
+        saveFile(exportName(title, "json"), "application/json", `${JSON.stringify(read, null, 2)}\n`);
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -3819,11 +3890,11 @@ function ExportMenu({
     }
   }
   return (
-    <span className="inline-flex items-center gap-1" title="Save this chat as a file">
+    <span className="inline-flex items-center gap-1" title={t("exporting.title")}>
       <Download size={16} className="shrink-0" aria-hidden="true" style={{ color: "var(--color-body)" }} />
       <select
         className="composer-select"
-        aria-label="export this chat"
+        aria-label={t("exporting.label")}
         value=""
         disabled={!chat || busy}
         onChange={(e) => {
@@ -3832,9 +3903,9 @@ function ExportMenu({
           if (format === "md" || format === "json") void save(format);
         }}
       >
-        <option value="">{busy ? "exporting…" : "export"}</option>
-        <option value="md">as Markdown</option>
-        <option value="json">as JSON</option>
+        <option value="">{busy ? t("exporting.busy") : t("exporting.export")}</option>
+        <option value="md">{t("exporting.markdown")}</option>
+        <option value="json">{t("exporting.json")}</option>
       </select>
       {error && (
         <span role="alert" className="text-xs" style={{ color: "var(--color-warning-text)" }}>
@@ -3852,13 +3923,14 @@ function ConnectionPill({
   state: "idle" | "connecting" | "open" | "closed" | "error";
   agent: AgentView;
 }) {
+  const t = useTranslations("agentChat");
   // The chat WS lifecycle is the source of truth — agent.status from
   // the polling fetch is only used as a fallback hint when WS hasn't
   // started yet (idle).
-  if (state === "open") return <span className="pill pill-running">live</span>;
+  if (state === "open") return <span className="pill pill-running">{t("pill.live")}</span>;
   if (state === "connecting")
-    return <span className="pill pill-stopped">starting…</span>;
+    return <span className="pill pill-stopped">{t("pill.starting")}</span>;
   if (state === "error" || state === "closed")
-    return <span className="pill pill-stopped">reconnecting…</span>;
-  return <span className="pill pill-stopped">{agent.status}</span>;
+    return <span className="pill pill-stopped">{t("pill.reconnecting")}</span>;
+  return <span className="pill pill-stopped">{t(`pill.status.${agent.status}`)}</span>;
 }

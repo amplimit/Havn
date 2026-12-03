@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { TriangleAlert } from "lucide-react";
+import { useTranslations } from "use-intl";
 import {
   api,
   endpointOf,
@@ -16,6 +17,7 @@ import {
 } from "@/lib/api";
 
 export default function NewAgentPage() {
+  const t = useTranslations("agentsNew");
   const router = useRouter();
   const [name, setName] = useState("");
   // Empty: the agent follows the gateway's default model.
@@ -85,17 +87,15 @@ export default function NewAgentPage() {
 
   return (
     <div className="mx-auto max-w-xl px-4 py-8 sm:px-8 sm:py-12">
-      <h1 className="display-h2 mb-2">new agent</h1>
+      <h1 className="display-h2 mb-2">{t("title")}</h1>
       <p style={{ color: "var(--color-body)" }} className="mb-8">
-        Pick a name and model. The agent gets its own workspace, three bootstrap
-        files (SOUL / USER / HEARTBEAT), and a WebChat channel
-        binding automatically.
+        {t("intro")}
       </p>
 
       <form onSubmit={onSubmit} className="card-elevated p-8">
         <div className="mb-5">
           <label htmlFor="name" className="label">
-            agent name
+            {t("name.label")}
           </label>
           <input
             id="name"
@@ -103,6 +103,7 @@ export default function NewAgentPage() {
             required
             minLength={1}
             maxLength={64}
+            // eslint-disable-next-line no-restricted-syntax -- an example of what is typed, the same in every language
             placeholder="research-helper"
             value={name}
             onChange={(e) => setName(e.target.value)}
@@ -112,14 +113,14 @@ export default function NewAgentPage() {
             className="mt-1.5 text-xs"
             style={{ color: "var(--color-body)" }}
           >
-            Must be unique within your account. Lowercase / hyphens recommended.
+            {t("name.hint")}
           </p>
         </div>
 
         {teams.length > 0 && (
           <div className="mb-5">
             <label htmlFor="team" className="label">
-              team
+              {t("team.label")}
             </label>
             <select
               id="team"
@@ -127,10 +128,10 @@ export default function NewAgentPage() {
               onChange={(e) => setTeamId(e.target.value)}
               className="input"
             >
-              <option value="">none (personal agent)</option>
-              {teams.map((t) => (
-                <option key={t.id} value={t.id} disabled={!t.can_create_agents}>
-                  {t.can_create_agents ? t.name : `${t.name} (agent limit reached)`}
+              <option value="">{t("team.none")}</option>
+              {teams.map((team) => (
+                <option key={team.id} value={team.id} disabled={!team.can_create_agents}>
+                  {team.can_create_agents ? team.name : t("team.limitReached", { name: team.name })}
                 </option>
               ))}
             </select>
@@ -138,17 +139,14 @@ export default function NewAgentPage() {
               className="mt-1.5 text-xs"
               style={{ color: "var(--color-body)" }}
             >
-              A personal agent can use your keys and those of all your
-              teams. A team agent uses your keys and that team&apos;s, runs
-              under your role in the team and counts toward your role&apos;s
-              agent limit there.
+              {t("team.hint")}
             </p>
           </div>
         )}
 
         <div className="mb-7">
           <label htmlFor="model" className="label">
-            model
+            {t("model.label")}
           </label>
           <select
             id="model"
@@ -158,22 +156,24 @@ export default function NewAgentPage() {
           >
             <option value="">
               {models?.effective_default
-                ? `gateway default (${models.effective_default})`
-                : "gateway default"}
+                ? t("model.gatewayDefaultNamed", { model: models.effective_default })
+                : t("model.gatewayDefault")}
             </option>
             {(models?.models ?? []).map((m) => (
               <option key={m.id} value={m.id}>
-                {m.label ? `${m.label} (${m.id})` : m.id}
+                {m.label ? t("model.labelled", { label: m.label, id: m.id }) : m.id}
               </option>
             ))}
           </select>
           {models && models.models.length === 0 && (
             <p className="mt-1.5 text-xs" style={{ color: "var(--color-warning-text)" }}>
-              The gateway lists no models yet, so the agent cannot chat.{" "}
-              <Link href="/models" className="underline">
-                Add one
-              </Link>{" "}
-              first.
+              {t.rich("model.noModels", {
+                link: (chunks) => (
+                  <Link href="/models" className="underline">
+                    {chunks}
+                  </Link>
+                ),
+              })}
             </p>
           )}
           <div role="status">
@@ -184,14 +184,15 @@ export default function NewAgentPage() {
               >
                 <TriangleAlert size={14} className="mt-px shrink-0" aria-hidden="true" />
                 <span>
-                  No key for <strong className="font-normal">{provider}</strong> reaches
-                  this agent, so it cannot chat yet.{" "}
-                  <Link href="/credentials" className="underline">
-                    Add your own
-                  </Link>
-                  {teamId
-                    ? ", or ask a team admin to add one to the team's credentials."
-                    : ", or ask a team admin to add one to a team you are in."}
+                  {t.rich(teamId ? "model.noKeyTeam" : "model.noKeyPersonal", {
+                    provider: provider ?? "",
+                    strong: (chunks) => <strong className="font-normal">{chunks}</strong>,
+                    link: (chunks) => (
+                      <Link href="/credentials" className="underline">
+                        {chunks}
+                      </Link>
+                    ),
+                  })}
                 </span>
               </p>
             )}
@@ -219,14 +220,14 @@ export default function NewAgentPage() {
             disabled={submitting}
             onClick={() => router.push("/")}
           >
-            cancel
+            {t("cancel")}
           </button>
           <button
             type="submit"
             className="btn-primary"
             disabled={submitting || !name.trim()}
           >
-            {submitting ? "creating…" : "create agent"}
+            {submitting ? t("creating") : t("create")}
           </button>
         </div>
       </form>

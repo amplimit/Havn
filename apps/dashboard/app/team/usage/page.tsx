@@ -10,14 +10,15 @@
  */
 
 import { useEffect, useState } from "react";
+import { useTranslations } from "use-intl";
 import { useSearchParams } from "next/navigation";
 import { api, type TeamUsageEntry } from "@/lib/api";
 
-const WINDOWS: Array<{ days: number; label: string }> = [
-  { days: 7, label: "7d" },
-  { days: 30, label: "30d" },
-  { days: 90, label: "90d" },
-  { days: 365, label: "1y" },
+const WINDOWS: Array<{ days: number; label: "week" | "month" | "quarter" | "year" }> = [
+  { days: 7, label: "week" },
+  { days: 30, label: "month" },
+  { days: 90, label: "quarter" },
+  { days: 365, label: "year" },
 ];
 
 export default function TeamUsagePage() {
@@ -26,6 +27,7 @@ export default function TeamUsagePage() {
 }
 
 function TeamUsage({ id }: { id: string }) {
+  const t = useTranslations("team.usage");
   const [days, setDays] = useState(30);
   const [entries, setEntries] = useState<TeamUsageEntry[] | null>(null);
   const [since, setSince] = useState<string | null>(null);
@@ -75,7 +77,7 @@ function TeamUsage({ id }: { id: string }) {
 
       <div className="flex items-center gap-3">
         <span className="text-sm" style={{ color: "var(--color-body)" }}>
-          window:
+          {t("window")}
         </span>
         {WINDOWS.map((w) => (
           <button
@@ -91,7 +93,7 @@ function TeamUsage({ id }: { id: string }) {
               textDecoration: w.days === days ? "underline" : "none",
             }}
           >
-            {w.label}
+            {t(`windows.${w.label}`)}
           </button>
         ))}
         {since && (
@@ -99,7 +101,7 @@ function TeamUsage({ id }: { id: string }) {
             className="ml-auto text-xs font-mono"
             style={{ color: "var(--color-body)" }}
           >
-            since {new Date(since).toISOString().slice(0, 10)}
+            {t("since", { date: new Date(since).toISOString().slice(0, 10) })}
           </span>
         )}
       </div>
@@ -109,7 +111,7 @@ function TeamUsage({ id }: { id: string }) {
           className="card px-4 py-6 text-sm"
           style={{ color: "var(--color-body)" }}
         >
-          loading…
+          {t("loading")}
         </p>
       ) : (
         <>
@@ -118,25 +120,32 @@ function TeamUsage({ id }: { id: string }) {
               className="text-xs uppercase tracking-wider"
               style={{ color: "var(--color-body)" }}
             >
-              team total
+              {t("teamTotal")}
             </p>
             <p className="mt-1 text-lg tabular">
-              {fmtNum(total.tokens_in + total.tokens_out)} tokens
-              <span
-                className="ml-3 text-sm"
-                style={{ color: "var(--color-body)" }}
-              >
-                ({fmtNum(total.tokens_in)} in / {fmtNum(total.tokens_out)} out){" "}
-                across {fmtNum(total.call_count)} calls
-              </span>
+              {t.rich("total", {
+                tokens: fmtNum(total.tokens_in + total.tokens_out),
+                tokensIn: fmtNum(total.tokens_in),
+                tokensOut: fmtNum(total.tokens_out),
+                calls: fmtNum(total.call_count),
+                count: total.call_count,
+                detail: (chunks) => (
+                  <span
+                    className="ml-3 text-sm"
+                    style={{ color: "var(--color-body)" }}
+                  >
+                    {chunks}
+                  </span>
+                ),
+              })}
             </p>
           </section>
 
           <section>
-            <h2 className="display-h3 mb-3">per member</h2>
+            <h2 className="display-h3 mb-3">{t("perMember")}</h2>
             {entries.length === 0 ? (
               <p style={{ color: "var(--color-body)" }}>
-                No LLM calls in this window.
+                {t("noCalls")}
               </p>
             ) : (
               <table className="w-full text-sm">
@@ -148,11 +157,11 @@ function TeamUsage({ id }: { id: string }) {
                       color: "var(--color-body)",
                     }}
                   >
-                    <th className="py-2">user</th>
-                    <th className="py-2 text-right">in</th>
-                    <th className="py-2 text-right">out</th>
-                    <th className="py-2 text-right">total</th>
-                    <th className="py-2 text-right">calls</th>
+                    <th className="py-2">{t("columns.user")}</th>
+                    <th className="py-2 text-right">{t("columns.in")}</th>
+                    <th className="py-2 text-right">{t("columns.out")}</th>
+                    <th className="py-2 text-right">{t("columns.total")}</th>
+                    <th className="py-2 text-right">{t("columns.calls")}</th>
                   </tr>
                 </thead>
                 <tbody>

@@ -15,6 +15,16 @@ Inter's `ss01` stylistic set toggled on — the closest open match for
 "geometric, modern letterforms at light weights." All other tokens (colors,
 shadows, radii, spacing) are reproduced verbatim.
 
+## Words
+
+Every word the dashboard shows is in `messages/en/<page>.ts` and
+`messages/zh/<page>.ts`, read with use-intl's `useTranslations("<page>")`
+(`components/Sidebar.tsx` shows how). `npm run type-check` fails when a page
+uses a key the English lacks or leaves out an argument, when the Chinese lacks
+a key or has one more, or when it takes other `{arguments}` or `<tags>` than
+the English. A literal with `<`, `{` or `}` (`secret:<name>`) goes in as an
+argument, not in the message.
+
 ## Release
 
 `npm run build` exports static pages to `out/`. Build it before the

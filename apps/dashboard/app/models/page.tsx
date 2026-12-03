@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { MoreHorizontal } from "lucide-react";
+import { useFormatter, useTranslations } from "use-intl";
 import {
   ApiError,
   LLM_PROVIDERS as PROVIDERS,
@@ -17,11 +18,27 @@ import {
 import { SkeletonList } from "@/components/SkeletonList";
 
 type Price = NonNullable<ModelEntry["price"]>;
+type ModelsT = ReturnType<typeof useTranslations<"models">>;
 
-// As the usage page shows dollars: with a point and no grouping, whatever
-// the locale, so what it shows can be typed back.
-function perMillion(n: number): string {
-  return `$${n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 6, useGrouping: false })}`;
+// As the usage page shows dollars: with no grouping, so what it shows can
+// be typed back.
+function perMillion(n: number, format: ReturnType<typeof useFormatter>): string {
+  return format.number(n, {
+    style: "currency",
+    currency: "USD",
+    currencyDisplay: "narrowSymbol",
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 6,
+    useGrouping: false,
+  });
+}
+
+// A thinking choice as read: "on" and "off" in the dashboard's language,
+// levels and budgets as the provider names them.
+function choiceName(choice: string, t: ModelsT): string {
+  if (choice === "on") return t("thinking.on");
+  if (choice === "off") return t("thinking.off");
+  return choice;
 }
 
 // A price as typed: decimal digits, with a point or a comma; nothing a
@@ -37,6 +54,8 @@ function parsePrice(typed: string): number | null {
 }
 
 export default function ModelsPage() {
+  const t = useTranslations("models");
+  const format = useFormatter();
   const [view, setView] = useState<ModelsView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -78,7 +97,7 @@ export default function ModelsPage() {
       return true;
     } catch (e) {
       if (e instanceof ApiError && e.status === 409) {
-        setError("The list was changed elsewhere; this is the current list. Try again.");
+        setError(t("conflict"));
         api.models.get().then(setView).catch(() => {});
       } else {
         setError(e instanceof Error ? e.message : String(e));
@@ -100,7 +119,7 @@ export default function ModelsPage() {
     if (maxOutput.trim()) {
       const n = Number(maxOutput);
       if (!Number.isInteger(n) || n <= 0) {
-        setError("max output tokens must be a whole number above 0, or blank");
+        setError(t("add.maxOutputInvalid"));
         return;
       }
       entry.max_output_tokens = n;
@@ -141,63 +160,63 @@ export default function ModelsPage() {
   return (
     <div className="mx-auto max-w-4xl px-4 py-8 sm:px-8 sm:py-12">
       <header className="mb-8">
-        <h1 className="display-h1">models</h1>
+        <h1 className="display-h1">{t("title")}</h1>
         <p className="mt-2" style={{ color: "var(--color-body)", fontSize: 18 }}>
-          The models agents may use, as provider:model. Agents without a model
-          of their own use the default: the one marked below, or the first.
-          The list lives in <code className="font-mono">[[llm.models]]</code>{" "}
-          of the gateway&apos;s config.toml; changes here are written there.
-          A local or other compatible server, set up in{" "}
-          <code className="font-mono">[llm.endpoints]</code> there, is a provider
-          too, and needs no key unless it asks for one.
-          A model&apos;s price, in dollars per million tokens, gives what its
-          calls cost on the usage page.
+          {t.rich("intro", {
+            code: (chunks) => <code className="font-mono">{chunks}</code>,
+          })}
         </p>
         {view && editable && view.default_model && (
           <p className="mt-3 text-sm" style={{ color: "var(--color-body)" }}>
-            The default is set to {view.default_model}.{" "}
-            <button
-              type="button"
-              className="underline"
-              disabled={busy}
-              onClick={() => save(null, view.models)}
-            >
-              Use the first entry instead
-            </button>
+            {t.rich("defaultSet", {
+              model: view.default_model,
+              button: (chunks) => (
+                <button
+                  type="button"
+                  className="underline"
+                  disabled={busy}
+                  onClick={() => save(null, view.models)}
+                >
+                  {chunks}
+                </button>
+              ),
+            })}
           </p>
         )}
         {view && editable && !view.default_model && view.models.length > 1 && (
           <p className="mt-3 text-sm" style={{ color: "var(--color-body)" }}>
-            No default is set, so moving another entry to the top changes the
-            model of every agent that does not choose its own.
+            {t("noDefault")}
           </p>
         )}
         {view && !editable && (
           <p className="mt-3 text-sm" style={{ color: "var(--color-ruby)" }}>
-            With trust_header on, the list can only be changed in config.toml.
+            {t("readOnly")}
           </p>
         )}
         {view && view.models.length > 0 && (
           <label className="mt-3 flex flex-wrap items-center gap-2 text-sm" style={{ color: "var(--color-body)" }}>
-            Chat titles are written by
-            <select
-              className="input"
-              value={view.title_model ?? ""}
-              disabled={busy || !editable}
-              onChange={(e) => void save(view.default_model, view.models, e.target.value || null)}
-              aria-label="title model"
-            >
-              <option value="">each agent&apos;s own model</option>
-              {view.models.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.label ? `${m.label} (${m.id})` : m.id}
-                </option>
-              ))}
-            </select>
+            {t.rich("titleModel.label", {
+              choice: () => (
+                <select
+                  className="input"
+                  value={view.title_model ?? ""}
+                  disabled={busy || !editable}
+                  onChange={(e) => void save(view.default_model, view.models, e.target.value || null)}
+                  aria-label={t("titleModel.aria")}
+                >
+                  <option value="">{t("titleModel.ownModel")}</option>
+                  {view.models.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.label ? t("labelled", { label: m.label, id: m.id }) : m.id}
+                    </option>
+                  ))}
+                </select>
+              ),
+            })}
             <span>
-              (<code className="font-mono">[llm] title_model</code>; a small, cheap model
-              does well. Agents use it from their next start. A team&apos;s policy can
-              name another, or turn titles off.)
+              {t.rich("titleModel.note", {
+                code: (chunks) => <code className="font-mono">{chunks}</code>,
+              })}
             </span>
           </label>
         )}
@@ -214,10 +233,10 @@ export default function ModelsPage() {
 
       {editable && (
         <div className="card-elevated mb-8 p-6">
-          <h2 className="display-h3 mb-4">add a model</h2>
+          <h2 className="display-h3 mb-4">{t("add.title")}</h2>
           <form onSubmit={onAdd} className="grid grid-cols-1 gap-4 md:grid-cols-4">
             <div>
-              <label className="label" htmlFor="provider">provider</label>
+              <label className="label" htmlFor="provider">{t("add.provider")}</label>
               <select
                 id="provider"
                 value={provider}
@@ -232,7 +251,7 @@ export default function ModelsPage() {
                   ))
                 ) : (
                   <>
-                    <optgroup label="built-in">
+                    <optgroup label={t("add.builtIn")}>
                       {PROVIDERS.map((p) => (
                         <option key={p} value={p}>
                           {p}
@@ -242,7 +261,7 @@ export default function ModelsPage() {
                     <optgroup label="[llm.endpoints]">
                       {endpoints.map((e) => (
                         <option key={e.name} value={e.name}>
-                          {e.name} ({e.api} API)
+                          {t("add.endpoint", { name: e.name, api: e.api })}
                         </option>
                       ))}
                     </optgroup>
@@ -251,7 +270,7 @@ export default function ModelsPage() {
               </select>
             </div>
             <div className="md:col-span-3">
-              <label className="label" htmlFor="model-name">model name</label>
+              <label className="label" htmlFor="model-name">{t("add.name")}</label>
               <input
                 id="model-name"
                 required
@@ -260,7 +279,7 @@ export default function ModelsPage() {
                   provider === "openrouter"
                     ? "deepseek/deepseek-v4.1-flash-1017"
                     : endpointOf(view, provider)
-                      ? "the name the server gives it, e.g. qwen3:8b"
+                      ? t("add.endpointPlaceholder")
                       : "claude-sonnet-4-6"
                 }
                 value={name}
@@ -269,7 +288,7 @@ export default function ModelsPage() {
               />
             </div>
             <div className="md:col-span-2">
-              <label className="label" htmlFor="model-label">label (optional, shown in place of the id)</label>
+              <label className="label" htmlFor="model-label">{t("add.label")}</label>
               <input
                 id="model-label"
                 value={label}
@@ -278,43 +297,43 @@ export default function ModelsPage() {
               />
             </div>
             <div>
-              <label className="label" htmlFor="max-output">max output tokens</label>
+              <label className="label" htmlFor="max-output">{t("add.maxOutput")}</label>
               <input
                 id="max-output"
                 type="number"
                 min={1}
                 step={1}
-                placeholder="model's own"
+                placeholder={t("add.maxOutputPlaceholder")}
                 value={maxOutput}
                 onChange={(e) => setMaxOutput(e.target.value)}
                 className="input tabular"
               />
             </div>
-            <div title="Whether pictures sent in a chat are shown to this model. Tried, a model that refuses them is sent a note in their place.">
-              <label className="label" htmlFor="model-vision">images</label>
+            <div title={t("add.imagesTitle")}>
+              <label className="label" htmlFor="model-vision">{t("add.images")}</label>
               <select
                 id="model-vision"
                 className="input"
                 value={vision}
                 onChange={(e) => setVision(e.target.value as "" | "yes" | "no")}
               >
-                <option value="">tried</option>
-                <option value="yes">shown</option>
-                <option value="no">never shown</option>
+                <option value="">{t("add.imagesTried")}</option>
+                <option value="yes">{t("add.imagesShown")}</option>
+                <option value="no">{t("add.imagesNever")}</option>
               </select>
             </div>
             {sendsVideo && (
-              <div title="Whether videos sent in a chat go to this model with the message, in the turn they are sent in. Unset, as OpenRouter lists the model (a Gemini of Gemini's own API takes them).">
-                <label className="label" htmlFor="model-video">videos</label>
+              <div title={t("add.videosTitle")}>
+                <label className="label" htmlFor="model-video">{t("add.videos")}</label>
                 <select
                   id="model-video"
                   className="input"
                   value={video}
                   onChange={(e) => setVideo(e.target.value as "" | "yes" | "no")}
                 >
-                  <option value="">as listed</option>
-                  <option value="yes">sent</option>
-                  <option value="no">never sent</option>
+                  <option value="">{t("add.videosListed")}</option>
+                  <option value="yes">{t("add.videosSent")}</option>
+                  <option value="no">{t("add.videosNever")}</option>
                 </select>
               </div>
             )}
@@ -325,17 +344,17 @@ export default function ModelsPage() {
                   checked={makeDefault}
                   onChange={(e) => setMakeDefault(e.target.checked)}
                 />
-                make it the default model
+                {t("add.makeDefault")}
               </label>
               <button type="submit" className="btn-primary" disabled={busy || !name.trim()}>
-                {busy ? "saving…" : "add model"}
+                {busy ? t("add.saving") : t("add.submit")}
               </button>
             </div>
           </form>
         </div>
       )}
 
-      <h2 className="display-h2 mb-4">listed ({view?.models.length ?? "…"})</h2>
+      <h2 className="display-h2 mb-4">{t("listed", { count: String(view?.models.length ?? "…") })}</h2>
 
       {view === null && !error && (
         <SkeletonList />
@@ -343,7 +362,7 @@ export default function ModelsPage() {
 
       {view?.models.length === 0 && (
         <div className="card px-5 py-10 text-center" style={{ color: "var(--color-body)" }}>
-          no models yet — agents cannot chat until one is added.
+          {t("empty")}
         </div>
       )}
 
@@ -354,28 +373,38 @@ export default function ModelsPage() {
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                 <span className="display-h3 wrap-anywhere">{modelName(m.id, m.label)}</span>
                 {view.effective_default === m.id && (
-                  <span className="pill pill-running">default</span>
+                  <span className="pill pill-running">{t("item.default")}</span>
                 )}
                 {m.max_output_tokens && (
                   <span className="pill pill-stopped tabular">
-                    max {m.max_output_tokens.toLocaleString()} output tokens
+                    {t("item.maxOutput", { count: m.max_output_tokens })}
                   </span>
                 )}
-                {m.vision === true && <span className="pill pill-stopped">sees images</span>}
-                {m.vision === false && <span className="pill pill-stopped">no images</span>}
-                {m.video === true && <span className="pill pill-stopped">watches video</span>}
-                {m.video === false && <span className="pill pill-stopped">no video</span>}
+                {m.vision === true && <span className="pill pill-stopped">{t("item.seesImages")}</span>}
+                {m.vision === false && <span className="pill pill-stopped">{t("item.noImages")}</span>}
+                {m.video === true && <span className="pill pill-stopped">{t("item.watchesVideo")}</span>}
+                {m.video === false && <span className="pill pill-stopped">{t("item.noVideo")}</span>}
                 {m.thinking && (
                   <span className="pill pill-stopped">
-                    thinks: {thinkingChoices(m.thinking).join(" / ")}
+                    {t("item.thinks", {
+                      choices: thinkingChoices(m.thinking)
+                        .map((c) => choiceName(c, t))
+                        .join(" / "),
+                    })}
                   </span>
                 )}
                 {m.price && (
                   <span
                     className="pill pill-stopped tabular"
-                    title={`dollars per million tokens; cache reads ${perMillion(m.price.cache_read ?? m.price.input)}, cache writes ${perMillion(m.price.cache_write ?? m.price.input)}`}
+                    title={t("item.priceTitle", {
+                      read: perMillion(m.price.cache_read ?? m.price.input, format),
+                      write: perMillion(m.price.cache_write ?? m.price.input, format),
+                    })}
                   >
-                    {perMillion(m.price.input)} in / {perMillion(m.price.output)} out
+                    {t("item.price", {
+                      input: perMillion(m.price.input, format),
+                      output: perMillion(m.price.output, format),
+                    })}
                   </span>
                 )}
               </div>
@@ -414,17 +443,17 @@ export default function ModelsPage() {
                     disabled={busy}
                     onClick={() => save(m.id, view.models)}
                   >
-                    make default
+                    {t("item.makeDefault")}
                   </button>
                 )}
-                <MoreMenu label={`more for ${m.id}`}>
+                <MoreMenu label={t("item.moreFor", { id: m.id })}>
                   <button
                     type="button"
                     className="menu-item"
                     disabled={busy || i === 0}
                     onClick={() => move(i, -1)}
                   >
-                    move up
+                    {t("item.moveUp")}
                   </button>
                   <button
                     type="button"
@@ -432,7 +461,7 @@ export default function ModelsPage() {
                     disabled={busy || i === view.models.length - 1}
                     onClick={() => move(i, 1)}
                   >
-                    move down
+                    {t("item.moveDown")}
                   </button>
                   <button
                     type="button"
@@ -441,7 +470,7 @@ export default function ModelsPage() {
                     disabled={busy}
                     onClick={() => remove(m.id)}
                   >
-                    remove
+                    {t("item.remove")}
                   </button>
                 </MoreMenu>
               </div>
@@ -458,6 +487,7 @@ export default function ModelsPage() {
  * choice, on Escape, or on a click elsewhere.
  */
 function MoreMenu({ label, children }: { label: string; children: React.ReactNode }) {
+  const t = useTranslations("models");
   const menu = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
     const close = (e: Event) => {
@@ -480,7 +510,7 @@ function MoreMenu({ label, children }: { label: string; children: React.ReactNod
   }, []);
   return (
     <details ref={menu} className="relative">
-      <summary className="tool-button list-none [&::-webkit-details-marker]:hidden" aria-label={label} title="more">
+      <summary className="tool-button list-none [&::-webkit-details-marker]:hidden" aria-label={label} title={t("item.more")}>
         <MoreHorizontal size={18} aria-hidden="true" />
       </summary>
       <div
@@ -515,6 +545,7 @@ function ThinkingEditor({
   editable: boolean;
   onSave: (thinking: ThinkingSpec | undefined) => Promise<boolean>;
 }) {
+  const t = useTranslations("models");
   const spec = entry.thinking;
   const [open, setOpen] = useState(false);
   const [style, setStyle] = useState<"none" | ThinkingSpec["style"]>(spec?.style ?? "none");
@@ -555,7 +586,7 @@ function ThinkingEditor({
   if (!open) {
     return (
       <button type="button" className="mt-2 mr-3 text-xs underline" style={muted} onClick={() => setOpen(true)}>
-        {spec ? "thinking settings" : "set up thinking"}
+        {spec ? t("thinking.settings") : t("thinking.setUp")}
       </button>
     );
   }
@@ -563,23 +594,23 @@ function ThinkingEditor({
   return (
     <div className="mt-3 grid gap-2 text-sm" style={muted}>
       <label className="flex flex-wrap items-center gap-2">
-        thinking
+        {t("thinking.label")}
         <select
           className="input"
           value={style}
           disabled={!editable}
           onChange={(e) => setStyle(e.target.value as typeof style)}
-          aria-label={`thinking of ${entry.id}`}
+          aria-label={t("thinking.aria", { id: entry.id })}
         >
-          <option value="none">none: not asked to think</option>
-          <option value="toggle">on or off</option>
-          <option value="effort">by level</option>
-          {speaks !== "openai" && <option value="budget">by token budget</option>}
+          <option value="none">{t("thinking.none")}</option>
+          <option value="toggle">{t("thinking.toggle")}</option>
+          <option value="effort">{t("thinking.effort")}</option>
+          {speaks !== "openai" && <option value="budget">{t("thinking.budget")}</option>}
         </select>
       </label>
       {(style === "effort" || style === "budget") && (
         <label className="flex flex-wrap items-center gap-2">
-          {style === "effort" ? "levels it takes" : "budgets offered (tokens)"}
+          {style === "effort" ? t("thinking.levels") : t("thinking.budgets")}
           <input
             className="input"
             value={list}
@@ -591,19 +622,19 @@ function ThinkingEditor({
       )}
       {current && (
         <label className="flex flex-wrap items-center gap-2">
-          default for a chat
+          {t("thinking.defaultChoice")}
           <select
             className="input"
             value={defaultChoice}
             disabled={!editable}
             onChange={(e) => setDefaultChoice(e.target.value)}
           >
-            <option value="">{mandatory ? "the first" : "off"}</option>
+            <option value="">{mandatory ? t("thinking.first") : t("thinking.off")}</option>
             {thinkingChoices(current)
               .filter((c) => c !== "off")
               .map((c) => (
                 <option key={c} value={c}>
-                  {c}
+                  {choiceName(c, t)}
                 </option>
               ))}
           </select>
@@ -612,7 +643,7 @@ function ThinkingEditor({
       {current && (
         <label className="flex items-center gap-2">
           <input type="checkbox" checked={mandatory} disabled={!editable} onChange={(e) => setMandatory(e.target.checked)} />
-          it always thinks (no off)
+          {t("thinking.mandatory")}
         </label>
       )}
       <div className="flex flex-wrap items-center gap-2">
@@ -622,23 +653,22 @@ function ThinkingEditor({
           disabled={!editable}
           onClick={() => void onSave(current).then((ok) => ok && setOpen(false))}
         >
-          save
+          {t("thinking.save")}
         </button>
         <button type="button" className="btn-ghost" disabled={checking} onClick={() => void runCheck()}>
-          {checking ? "checking…" : "check"}
+          {checking ? t("thinking.checking") : t("thinking.check")}
         </button>
         <button type="button" className="text-xs underline" onClick={() => setOpen(false)}>
-          close
+          {t("thinking.close")}
         </button>
       </div>
       {error && <p role="alert" style={{ color: "var(--color-ruby)" }}>{error}</p>}
       {check && (
         <p role="status" className="text-xs">
           {check.outcome === "reasoning" &&
-            `It answered and showed its reasoning: "${check.reasoning}" Answer: ${check.reply}`}
-          {check.outcome === "no_reasoning" &&
-            `It answered without showing reasoning: it may not think as set, or keep its reasoning to itself. Answer: ${check.reply}`}
-          {check.outcome === "error" && `The provider refused: ${check.error}`}
+            t("thinking.reasoning", { reasoning: check.reasoning ?? "", reply: check.reply ?? "" })}
+          {check.outcome === "no_reasoning" && t("thinking.noReasoning", { reply: check.reply ?? "" })}
+          {check.outcome === "error" && t("thinking.refused", { error: check.error ?? "" })}
         </p>
       )}
     </div>
@@ -662,6 +692,7 @@ function PriceEditor({
   busy: boolean;
   onSave: (price: Price | undefined) => Promise<boolean>;
 }) {
+  const t = useTranslations("models");
   const price = entry.price;
   const shown = (n: number | undefined) => (n === undefined ? "" : String(n));
   const [open, setOpen] = useState(false);
@@ -694,10 +725,10 @@ function PriceEditor({
   function draft(): Price | undefined | string {
     const fields = [input, output, cacheRead, cacheWrite].map((f) => f.trim());
     if (fields.every((f) => f === "")) return undefined;
-    if (fields[0] === "" || fields[1] === "") return "give both the input and the output price, or clear all four";
+    if (fields[0] === "" || fields[1] === "") return t("price.bothNeeded");
     const numbers = fields.map((f) => (f === "" ? undefined : parsePrice(f)));
     if (numbers.some((n) => n === null)) {
-      return "a price is a number of dollars, 0 or more, such as 0.15 (no thousands separators)";
+      return t("price.notNumber");
     }
     const [i, o, r, w] = numbers as Array<number | undefined>;
     const out: Price = { input: i as number, output: o as number };
@@ -728,7 +759,7 @@ function PriceEditor({
     if (await onSave(next)) {
       close();
     } else {
-      setError("Not saved (see the message at the top of the page). Reset shows the price saved now.");
+      setError(t("price.notSaved"));
       focusFirst.current = true;
     }
   }
@@ -743,13 +774,13 @@ function PriceEditor({
         type="button"
         className="mt-2 text-xs underline"
         style={muted}
-        aria-label={`${price ? "price" : "set a price"} of ${entry.id}`}
+        aria-label={price ? t("price.priceOf", { id: entry.id }) : t("price.setPriceOf", { id: entry.id })}
         onClick={() => {
           reset();
           setOpen(true);
         }}
       >
-        {price ? "price" : "set a price"}
+        {price ? t("price.price") : t("price.setPrice")}
       </button>
     );
   }
@@ -766,7 +797,7 @@ function PriceEditor({
         disabled={!editable || busy}
         autoFocus={first && editable}
         onChange={(e) => set(e.target.value)}
-        aria-label={`${label} price of ${entry.id}`}
+        aria-label={t("price.fieldAria", { field: label, id: entry.id })}
       />
     </label>
   );
@@ -774,35 +805,35 @@ function PriceEditor({
     <form
       className="mt-3 grid gap-2 text-sm"
       style={muted}
-      aria-label={`price of ${entry.id}`}
+      aria-label={t("price.priceOf", { id: entry.id })}
       onSubmit={(e) => {
         e.preventDefault();
         if (editable && !busy) void submit(draft());
       }}
     >
-      <p className="text-xs">US dollars per million tokens, as the provider lists them.</p>
-      {field("input", input, setInput, "3", true)}
-      {field("output", output, setOutput, "15")}
-      {field("cache read", cacheRead, setCacheRead, "as input")}
-      {field("cache write", cacheWrite, setCacheWrite, "as input")}
+      <p className="text-xs">{t("price.unit")}</p>
+      {field(t("price.input"), input, setInput, "3", true)}
+      {field(t("price.output"), output, setOutput, "15")}
+      {field(t("price.cacheRead"), cacheRead, setCacheRead, t("price.asInput"))}
+      {field(t("price.cacheWrite"), cacheWrite, setCacheWrite, t("price.asInput"))}
       <div className="flex flex-wrap items-center gap-2">
         {editable && (
           <button type="submit" className="btn-ghost" disabled={busy}>
-            save
+            {t("price.save")}
           </button>
         )}
         {editable && price && (
           <button type="button" className="btn-ghost" disabled={busy} onClick={() => void submit(undefined)}>
-            clear
+            {t("price.clear")}
           </button>
         )}
         {editable && (
           <button type="button" className="text-xs underline" onClick={reset}>
-            reset
+            {t("price.reset")}
           </button>
         )}
         <button type="button" className="text-xs underline" autoFocus={!editable} onClick={close}>
-          close
+          {t("price.close")}
         </button>
       </div>
       {error && <p role="alert" style={{ color: "var(--color-ruby)" }}>{error}</p>}

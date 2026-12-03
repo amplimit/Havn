@@ -2,11 +2,13 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import { useTranslations } from "use-intl";
 import { api, type AgentView } from "@/lib/api";
 import { SetupChecklist } from "@/components/SetupChecklist";
 import { SkeletonList } from "@/components/SkeletonList";
 
 export default function HomePage() {
+  const t = useTranslations("home");
   const [agents, setAgents] = useState<AgentView[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [checklistShown, setChecklistShown] = useState<boolean | null>(null);
@@ -32,17 +34,16 @@ export default function HomePage() {
     <div className="mx-auto max-w-5xl px-4 py-8 sm:px-8 sm:py-12">
       <header className="mb-8 flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="display-h1">your agents</h1>
+          <h1 className="display-h1">{t("title")}</h1>
           <p
             className="mt-2 max-w-2xl"
             style={{ color: "var(--color-body)", fontSize: 18, lineHeight: 1.4 }}
           >
-            Pick an agent to chat with it. Each keeps its own memory, files and
-            skills; its settings say what it may do.
+            {t("intro")}
           </p>
         </div>
         <Link href="/agents/new" className="btn-primary">
-          new agent
+          {t("newAgent")}
         </Link>
       </header>
 
@@ -64,7 +65,7 @@ export default function HomePage() {
 
       {agents?.length === 0 && checklistShown === false && (
         <div className="card px-5 py-10 text-center" style={{ color: "var(--color-body)" }}>
-          no agents yet
+          {t("noAgents")}
         </div>
       )}
 
@@ -85,10 +86,10 @@ export default function HomePage() {
               </div>
               <div className="flex shrink-0 gap-2">
                 <Link href={`/agent/settings?id=${a.id}`} className="btn-ghost">
-                  settings
+                  {t("settings")}
                 </Link>
                 <Link href={`/agent?id=${a.id}`} className="btn-primary">
-                  chat
+                  {t("chat")}
                 </Link>
               </div>
             </div>
@@ -118,18 +119,19 @@ function StatusPill({
   connected: boolean;
   failure: string | null;
 }) {
+  const t = useTranslations("home");
   if (status === "running" && connected) {
-    return <span className="pill pill-running">live</span>;
+    return <span className="pill pill-running">{t("status.live")}</span>;
   }
   if (status === "running") {
-    return <span className="pill pill-stopped">starting…</span>;
+    return <span className="pill pill-stopped">{t("status.starting")}</span>;
   }
   if (status === "error") {
     return (
       <span className="pill pill-error" title={failure ?? undefined}>
-        error
+        {t("status.error")}
       </span>
     );
   }
-  return <span className="pill pill-stopped">{status}</span>;
+  return <span className="pill pill-stopped">{t(`status.${status}`)}</span>;
 }

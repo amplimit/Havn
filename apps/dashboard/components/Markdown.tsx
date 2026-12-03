@@ -23,6 +23,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
+import { useTranslations } from "use-intl";
 import "katex/dist/katex.min.css";
 
 /** Where a `[[slug]]` of a topic page links (issue #337). */
@@ -94,12 +95,20 @@ export const Markdown = memo(function Markdown({
   // Footnotes' ids are each message's own: every reply numbers its notes
   // from 1, and a reference goes to the note of its own message.
   const prefix = `md${useId().replace(/[^a-zA-Z0-9]/g, "")}-`;
+  const t = useTranslations("widgets.markdown");
   return (
     <div className="markdown">
       <ReactMarkdown
         remarkPlugins={onPage ? [remarkGfm, remarkMath, pageLinks] : [remarkGfm, remarkMath]}
         rehypePlugins={[rehypeKatex, [ownLabel, prefix]]}
-        remarkRehypeOptions={{ clobberPrefix: prefix }}
+        remarkRehypeOptions={{
+          clobberPrefix: prefix,
+          footnoteLabel: t("footnotes"),
+          footnoteBackLabel: (reference, again) =>
+            again > 1
+              ? t("backToReferenceAgain", { reference: String(reference + 1), again: String(again) })
+              : t("backToReference", { reference: String(reference + 1) }),
+        }}
         components={{
           // A wide table scrolls on its own, not the message.
           table: ({ className, children }) => (
@@ -119,7 +128,7 @@ export const Markdown = memo(function Markdown({
                     if (!absent) onPage(slug);
                   }}
                   aria-disabled={absent || undefined}
-                  title={absent ? "no page of that name yet" : undefined}
+                  title={absent ? t("noPage") : undefined}
                   style={absent ? { color: "var(--color-body)", textDecorationStyle: "dashed" } : undefined}
                 >
                   {children}

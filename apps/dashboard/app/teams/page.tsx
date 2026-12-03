@@ -12,10 +12,12 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import { useTranslations } from "use-intl";
 import { api, type TeamView } from "@/lib/api";
 import { SkeletonList } from "@/components/SkeletonList";
 
 export default function TeamsPage() {
+  const t = useTranslations("teams");
   const [teams, setTeams] = useState<TeamView[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
@@ -34,8 +36,8 @@ export default function TeamsPage() {
     let cancelled = false;
     api.teams
       .list()
-      .then((t) => {
-        if (!cancelled) setTeams(t);
+      .then((list) => {
+        if (!cancelled) setTeams(list);
       })
       .catch((e) => {
         if (!cancelled) setError(e instanceof Error ? e.message : String(e));
@@ -63,15 +65,12 @@ export default function TeamsPage() {
   return (
     <div className="mx-auto max-w-4xl px-4 py-8 sm:px-8 sm:py-12">
       <header className="mb-8">
-        <h1 className="display-h1">teams</h1>
+        <h1 className="display-h1">{t("title")}</h1>
         <p
           className="mt-2 max-w-2xl"
           style={{ color: "var(--color-body)", fontSize: 18, lineHeight: 1.4 }}
         >
-          Group users for shared agents, shared credentials, and a single
-          audit log. In multi-user deployments the operator creates teams
-          with <code>havn team add</code>; this form only works in
-          single-user mode.
+          {t.rich("intro", { code: (chunks) => <code>{chunks}</code> })}
         </p>
       </header>
 
@@ -96,19 +95,19 @@ export default function TeamsPage() {
             className="block text-xs uppercase tracking-wider"
             style={{ color: "var(--color-body)" }}
           >
-            new team name
+            {t("newName")}
           </label>
           <input
             type="text"
             value={newName}
             onChange={(e) => setNewName(e.target.value)}
-            placeholder="e.g. engineering"
+            placeholder={t("newNamePlaceholder")}
             className="mt-1 w-full bg-transparent text-base"
             style={{ borderBottom: "1px solid var(--color-border-default)" }}
           />
         </div>
         <button type="submit" className="btn-primary" disabled={creating}>
-          {creating ? "creating…" : "create team"}
+          {creating ? t("creating") : t("create")}
         </button>
       </form>
 
@@ -118,33 +117,32 @@ export default function TeamsPage() {
 
       {teams !== null && teams.length === 0 && (
         <div className="card-elevated px-6 py-12 text-center sm:px-8">
-          <p className="display-h3 mb-2">no teams yet</p>
+          <p className="display-h3 mb-2">{t("emptyTitle")}</p>
           <p style={{ color: "var(--color-body)" }}>
-            Ask your operator to add you to a team, or keep your agents
-            personal — havn works fine in single-user mode forever.
+            {t("emptyBody")}
           </p>
         </div>
       )}
 
       {teams !== null && teams.length > 0 && (
         <ul className="grid gap-3">
-          {teams.map((t) => (
-            <li key={t.id}>
+          {teams.map((team) => (
+            <li key={team.id}>
               <Link
-                href={`/team?id=${t.id}`}
+                href={`/team?id=${team.id}`}
                 className="card flex items-center justify-between px-4 py-3 transition-colors hover:bg-[rgba(83,58,253,0.04)]"
               >
                 <div>
-                  <p className="display-h3">{t.name}</p>
+                  <p className="display-h3">{team.name}</p>
                   <p
                     className="mt-1 font-mono text-xs"
                     style={{ color: "var(--color-body)" }}
                   >
-                    {t.id}
+                    {team.id}
                   </p>
                 </div>
                 <div className="text-right text-xs">
-                  {t.is_admin && (
+                  {team.is_admin && (
                     <span
                       className="pill"
                       style={{
@@ -152,14 +150,14 @@ export default function TeamsPage() {
                         color: "var(--color-purple)",
                       }}
                     >
-                      admin
+                      {t("admin")}
                     </span>
                   )}
                   <p
                     className="mt-1 font-mono"
                     style={{ color: "var(--color-body)" }}
                   >
-                    created {new Date(t.created_at).toISOString().slice(0, 10)}
+                    {t("created", { date: new Date(team.created_at).toISOString().slice(0, 10) })}
                   </p>
                 </div>
               </Link>

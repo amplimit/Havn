@@ -215,6 +215,35 @@ mod tests {
     use crate::connect_in_memory;
 
     #[tokio::test]
+    async fn a_user_s_language_is_kept_until_cleared() {
+        let pool = connect_in_memory().await.expect("connect");
+        let user = create(
+            &pool,
+            NewUser {
+                display_name: "Ada",
+            },
+        )
+        .await
+        .expect("create");
+        assert_eq!(language(&pool, user.id).await.expect("read"), None);
+        set_language(&pool, user.id, Some("zh")).await.expect("set");
+        assert_eq!(
+            language(&pool, user.id).await.expect("read").as_deref(),
+            Some("zh")
+        );
+        assert!(matches!(
+            set_language(&pool, user.id, Some("fr")).await,
+            Err(DbError::InvalidValue { .. })
+        ));
+        set_language(&pool, user.id, None).await.expect("clear");
+        assert_eq!(language(&pool, user.id).await.expect("read"), None);
+        assert!(matches!(
+            set_language(&pool, UserId::new(), Some("en")).await,
+            Err(DbError::NotFound)
+        ));
+    }
+
+    #[tokio::test]
     async fn create_and_find_round_trip() {
         let pool = connect_in_memory().await.expect("connect");
         let created = create(
@@ -424,6 +453,42 @@ pub async fn set_timezone(pool: &SqlitePool, user: UserId, zone: Option<&str>) -
     let done = sqlx::query("UPDATE users SET timezone = ?2 WHERE id = ?1")
         .bind(user.to_string())
         .bind(zone)
+        .execute(pool)
+        .await?;
+    if done.rows_affected() == 0 {
+        return Err(DbError::NotFound);
+    }
+    Ok(())
+}
+
+/// The languages the dashboard is in.
+pub const LANGUAGES: [&str; 2] = ["en", "zh"];
+
+/// The language `user` reads the dashboard in, `None` when they have not
+/// chosen one.
+pub async fn language(pool: &SqlitePool, user: UserId) -> Result<Option<String>> {
+    let language: Option<Option<String>> =
+        sqlx::query_scalar("SELECT language FROM users WHERE id = ?1")
+            .bind(user.to_string())
+            .fetch_optional(pool)
+            .await?;
+    Ok(language.flatten())
+}
+
+/// Set the language `user` reads the dashboard in, one of [`LANGUAGES`];
+/// `None` clears it.
+pub async fn set_language(pool: &SqlitePool, user: UserId, language: Option<&str>) -> Result<()> {
+    if let Some(language) = language
+        && !LANGUAGES.contains(&language)
+    {
+        return Err(DbError::InvalidValue {
+            column: "users.language",
+            message: format!("{language:?} is not one of en, zh"),
+        });
+    }
+    let done = sqlx::query("UPDATE users SET language = ?2 WHERE id = ?1")
+        .bind(user.to_string())
+        .bind(language)
         .execute(pool)
         .await?;
     if done.rows_affected() == 0 {

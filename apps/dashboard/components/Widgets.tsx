@@ -8,6 +8,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { X, type LucideIcon } from "lucide-react";
+import { useTranslations } from "use-intl";
 
 /** One question, answered at a glance, opening the sheet behind it. */
 export function Tile({
@@ -73,6 +74,7 @@ export function Sheet({
   note?: React.ReactNode;
   children: React.ReactNode;
 }) {
+  const t = useTranslations("widgets.sheet");
   const dialog = useRef<HTMLDialogElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const [seen, setSeen] = useState(open);
@@ -114,7 +116,7 @@ export function Sheet({
         <h2 id={`sheet-${id}-title`} ref={heading} tabIndex={-1} className="display-h3">
           {title}
         </h2>
-        <button type="button" className="sheet-close" aria-label="Close" onClick={onClose}>
+        <button type="button" className="sheet-close" aria-label={t("close")} onClick={onClose}>
           <X aria-hidden="true" size={16} strokeWidth={1.8} />
         </button>
       </div>
@@ -122,7 +124,7 @@ export function Sheet({
       <div className="sheet-foot">
         <span className="sheet-foot-note">{note}</span>
         <button type="button" className="btn-primary" onClick={onClose}>
-          done
+          {t("done")}
         </button>
       </div>
     </dialog>

@@ -8,6 +8,7 @@
  */
 
 import { useEffect, useRef, useState } from "react";
+import { useTranslations } from "use-intl";
 
 export type Question = {
   title: string;
@@ -64,6 +65,7 @@ export function ConfirmHost() {
 }
 
 function ConfirmDialog({ question, onAnswer }: { question: Question; onAnswer: (ok: boolean) => void }) {
+  const t = useTranslations("widgets.confirm");
   const dialog = useRef<HTMLDialogElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
   const action = useRef<HTMLButtonElement>(null);
@@ -112,8 +114,14 @@ function ConfirmDialog({ question, onAnswer }: { question: Question; onAnswer: (
           {typeToConfirm !== undefined && (
             <label className="mt-4 grid gap-1.5 text-sm">
               <span>
-                Type <span className="font-mono font-semibold" style={{ color: "var(--color-heading)" }}>{typeToConfirm}</span>{" "}
-                to confirm.
+                {t.rich("typeToConfirm", {
+                  name: typeToConfirm,
+                  code: (chunks) => (
+                    <span className="font-mono font-semibold" style={{ color: "var(--color-heading)" }}>
+                      {chunks}
+                    </span>
+                  ),
+                })}
               </span>
               <input
                 ref={input}
@@ -129,7 +137,7 @@ function ConfirmDialog({ question, onAnswer }: { question: Question; onAnswer: (
         <div className="sheet-foot">
           <span className="sheet-foot-note" />
           <button ref={cancel} type="button" className="btn-ghost" onClick={() => onAnswer(false)}>
-            cancel
+            {t("cancel")}
           </button>
           <button ref={action} type="submit" className={danger ? "btn-danger-solid" : "btn-primary"} disabled={!ready}>
             {question.action}

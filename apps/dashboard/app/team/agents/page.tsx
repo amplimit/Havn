@@ -9,6 +9,7 @@
  */
 
 import { useEffect, useState } from "react";
+import { useTranslations } from "use-intl";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { api, type TeamAgentView } from "@/lib/api";
@@ -27,6 +28,7 @@ export default function TeamAgentsPage() {
 }
 
 function TeamAgents({ id }: { id: string }) {
+  const t = useTranslations("team.agents");
   const [agents, setAgents] = useState<TeamAgentView[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -63,7 +65,7 @@ function TeamAgents({ id }: { id: string }) {
   if (agents === null) {
     return (
       <p className="card px-4 py-6 text-sm" style={{ color: "var(--color-body)" }}>
-        loading…
+        {t("loading")}
       </p>
     );
   }
@@ -71,13 +73,15 @@ function TeamAgents({ id }: { id: string }) {
   if (agents.length === 0) {
     return (
       <div className="card-elevated px-6 py-12 text-center sm:px-8">
-        <p className="display-h3 mb-2">no team agents</p>
+        <p className="display-h3 mb-2">{t("emptyTitle")}</p>
         <p style={{ color: "var(--color-body)" }}>
-          Members create team agents from{" "}
-          <Link href={`/agents/new?team=${id}`} className="underline">
-            new agent
-          </Link>{" "}
-          by choosing this team.
+          {t.rich("emptyBody", {
+            link: (chunks) => (
+              <Link href={`/agents/new?team=${id}`} className="underline">
+                {chunks}
+              </Link>
+            ),
+          })}
         </p>
       </div>
     );
@@ -101,9 +105,9 @@ function TeamAgents({ id }: { id: string }) {
               </p>
             </div>
             <div className="text-right text-xs">
-              <span style={{ color: STATUS_COLOUR[a.status] }}>{a.status}</span>
+              <span style={{ color: STATUS_COLOUR[a.status] }}>{t(`status.${a.status}`)}</span>
               <p style={{ color: "var(--color-body)" }}>
-                owner: {a.owner_display_name}
+                {t("owner", { name: a.owner_display_name })}
               </p>
             </div>
           </Link>

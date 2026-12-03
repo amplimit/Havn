@@ -1,0 +1,43 @@
+// The dashboard's English words for app/agent/skills/page.tsx: the keys every language has.
+const agentSkills = {
+  back: "← back to chat",
+  title: "skills + curator log",
+  intro:
+    "Skills the agent has available, and the curator's history of what it consolidated or archived.",
+  loading: "loading…",
+  pinStopped: "Start the agent before changing pins — skills_index is single-writer.",
+  neverStarted: {
+    title: "agent never started",
+    body: "Skills are indexed when the agent first runs. Start the agent and come back.",
+  },
+  active: {
+    heading: "active skills <muted>({count})</muted>",
+    empty: "no skills installed.",
+    used: "used {count}×",
+    lastUsed: "last: {date}",
+    pin: "pin",
+    unpin: "unpin",
+    pinTitle: "Mark as load-bearing — the curator will skip it.",
+    unpinTitle: "Allow the curator to consider this skill again.",
+  },
+  archived: {
+    heading: "archived (audit) <muted>({count})</muted>",
+    body: "Skills the curator has retired. Files moved to<code>.archive/</code>; rows kept so this trail stays visible.",
+  },
+  curator: {
+    heading: "curator log <muted>({count})</muted>",
+    empty:
+      "The curator hasn't run yet for this agent. It runs every 7 days when the agent has been idle for at least 2 hours.",
+    size: "{size} bytes",
+  },
+  sources: {
+    bundled: "bundled",
+    bundledTitle: "ships with havn — immune to the curator",
+    workspace: "workspace",
+    workspaceTitle: "installed in this workspace",
+  },
+  pinned: "pinned",
+  pinnedTitle: "pinned — the curator can't archive or merge this skill",
+} as const;
+
+export default agentSkills;

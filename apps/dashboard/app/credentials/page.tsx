@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { Globe, Lock } from "lucide-react";
+import { useTranslations } from "use-intl";
 import {
   api,
   isSearchCredential,
@@ -16,6 +17,7 @@ import { SkeletonList } from "@/components/SkeletonList";
 import { confirmed } from "@/components/Confirm";
 
 export default function CredentialsPage() {
+  const t = useTranslations("credentials");
   const [creds, setCreds] = useState<CredentialView[] | null>(null);
   // Null until loaded, and when the gateway predates GET /search.
   const [search, setSearch] = useState<SearchStatus | null>(null);
@@ -76,7 +78,7 @@ export default function CredentialsPage() {
     if (!searchKey && maxTokensPerDay.trim()) {
       const n = Number(maxTokensPerDay);
       if (!Number.isInteger(n) || n <= 0) {
-        setError("max tokens / day must be a whole number above 0, or blank for unlimited");
+        setError(t("add.capInvalid"));
         return;
       }
       limits.max_tokens_per_day = n;
@@ -98,9 +100,9 @@ export default function CredentialsPage() {
   async function onDelete(id: string) {
     if (
       !(await confirmed({
-        title: "Delete this credential?",
-        body: "Calls that use it fall back to the next one by priority.",
-        action: "delete",
+        title: t("confirmDelete.title"),
+        body: t("confirmDelete.body"),
+        action: t("confirmDelete.action"),
         danger: true,
       }))
     )
@@ -116,20 +118,18 @@ export default function CredentialsPage() {
   return (
     <div className="mx-auto max-w-4xl px-4 py-8 sm:px-8 sm:py-12">
       <header className="mb-8">
-        <h1 className="display-h1">credentials</h1>
+        <h1 className="display-h1">{t("title")}</h1>
         <p className="mt-2" style={{ color: "var(--color-body)", fontSize: 18 }}>
-          LLM provider keys, with optional daily token caps, and web search
-          keys. The gateway makes every model call and search with these;
-          agents never see the keys.
+          {t("intro")}
         </p>
         <p className="mt-2 max-w-3xl text-sm" style={{ color: "var(--color-body)" }}>
-          Keys here are yours: only your agents use them. To share a key, a
-          team admin adds it on the team&apos;s credentials page under{" "}
-          <Link href="/teams" className="underline" style={{ color: "var(--color-stripe-purple)" }}>
-            teams
-          </Link>
-          ; then every member&apos;s personal agents, and the team&apos;s agents,
-          can use it.
+          {t.rich("yours", {
+            link: (chunks) => (
+              <Link href="/teams" className="underline" style={{ color: "var(--color-stripe-purple)" }}>
+                {chunks}
+              </Link>
+            ),
+          })}
         </p>
         <div
           className="mt-3 inline-flex items-center gap-2 rounded px-3 py-1.5 text-sm"
@@ -138,10 +138,10 @@ export default function CredentialsPage() {
             color: "var(--color-stripe-purple)",
             border: "1px solid rgba(83, 58, 253, 0.18)",
           }}
-          title="Stored as age-encrypted ciphertext. The gateway needs HAVN_AGE_KEY in its environment to decrypt at use time; a stolen DB file alone is useless without the key."
+          title={t("encryptedTitle")}
         >
           <Lock size={14} className="shrink-0" aria-hidden="true" />
-          keys are encrypted at rest with age (HAVN_AGE_KEY)
+          {t("encrypted")}
         </div>
       </header>
 
@@ -157,10 +157,10 @@ export default function CredentialsPage() {
       )}
 
       <div className="card-elevated mb-8 p-6">
-        <h2 className="display-h3 mb-4">add a key</h2>
+        <h2 className="display-h3 mb-4">{t("add.title")}</h2>
         <form onSubmit={onAdd} className="grid grid-cols-1 gap-4 md:grid-cols-4">
           <div className="md:col-span-1">
-            <label className="label" htmlFor="provider">provider</label>
+            <label className="label" htmlFor="provider">{t("add.provider")}</label>
             <select
               id="provider"
               value={provider}
@@ -175,7 +175,7 @@ export default function CredentialsPage() {
                 ))}
               </optgroup>
               {endpoints.length > 0 && (
-                <optgroup label="[llm.endpoints], if it asks for a key">
+                <optgroup label={t("add.groupEndpoints")}>
                   {/* Stored as llm:<name>, the only name the gateway looks it up by. */}
                   {endpoints.map((e) => (
                     <option key={e.name} value={`llm:${e.name}`}>
@@ -184,7 +184,7 @@ export default function CredentialsPage() {
                   ))}
                 </optgroup>
               )}
-              <optgroup label="web search">
+              <optgroup label={t("add.groupSearch")}>
                 {SEARCH_PROVIDERS.map((p) => (
                   <option key={p} value={`search:${p}`}>
                     {p}
@@ -194,21 +194,21 @@ export default function CredentialsPage() {
             </select>
           </div>
           <div className="md:col-span-2">
-            <label className="label" htmlFor="apikey">api key</label>
+            <label className="label" htmlFor="apikey">{t("add.apiKey")}</label>
             <input
               id="apikey"
               type="password"
               required
               autoComplete="off"
               spellCheck={false}
-              placeholder={searchKey ? "search API key" : "sk-…"}
+              placeholder={searchKey ? t("add.searchPlaceholder") : "sk-…"}
               value={apiKey}
               onChange={(e) => setApiKey(e.target.value)}
               className="input font-mono"
             />
           </div>
           <div>
-            <label className="label" htmlFor="priority">priority</label>
+            <label className="label" htmlFor="priority">{t("add.priority")}</label>
             <input
               id="priority"
               type="number"
@@ -221,7 +221,7 @@ export default function CredentialsPage() {
           </div>
           {!searchKey && (
           <div className="md:col-span-2">
-            <label className="label" htmlFor="cap">max tokens / day (blank = unlimited)</label>
+            <label className="label" htmlFor="cap">{t("add.cap")}</label>
             <input
               id="cap"
               type="number"
@@ -233,7 +233,7 @@ export default function CredentialsPage() {
               className="input tabular"
             />
             <p className="mt-1.5 text-xs" style={{ color: "var(--color-body)" }}>
-              when this is used up, the gateway falls through to the next credential by priority.
+              {t("add.capHint")}
             </p>
           </div>
           )}
@@ -243,13 +243,13 @@ export default function CredentialsPage() {
               className="btn-primary"
               disabled={busy || !apiKey.trim()}
             >
-              {busy ? "saving…" : "add credential"}
+              {busy ? t("add.saving") : t("add.submit")}
             </button>
           </div>
         </form>
       </div>
 
-      <h2 className="display-h2 mb-4">configured ({creds?.length ?? "…"})</h2>
+      <h2 className="display-h2 mb-4">{t("configured", { count: String(creds?.length ?? "…") })}</h2>
 
       {creds === null && !error && (
         <SkeletonList />
@@ -260,7 +260,7 @@ export default function CredentialsPage() {
           className="card px-5 py-10 text-center"
           style={{ color: "var(--color-body)" }}
         >
-          no credentials yet — add one above so agents can call models.
+          {t("empty")}
         </div>
       )}
 
@@ -276,17 +276,17 @@ export default function CredentialsPage() {
               <div className="min-w-[12rem] flex-1">
                 <div className="flex items-center gap-3">
                   <span className="display-h3">{c.provider}</span>
-                  <span className="pill pill-stopped tabular">priority {c.priority}</span>
+                  <span className="pill pill-stopped tabular">{t("item.priority", { priority: c.priority })}</span>
                   {isSearchCredential(c.provider) ? (
-                    <span className="pill pill-stopped">web search</span>
+                    <span className="pill pill-stopped">{t("item.webSearch")}</span>
                   ) : cap ? (
                     <span className="pill pill-running tabular">
-                      cap {cap.toLocaleString()} tokens/day
+                      {t("item.cap", { cap })}
                     </span>
                   ) : (
-                    <span className="pill pill-stopped">unlimited</span>
+                    <span className="pill pill-stopped">{t("item.unlimited")}</span>
                   )}
-                  {!c.enabled && <span className="pill pill-error">disabled</span>}
+                  {!c.enabled && <span className="pill pill-error">{t("item.disabled")}</span>}
                 </div>
                 <p
                   className="mt-1 font-mono text-xs"
@@ -296,7 +296,7 @@ export default function CredentialsPage() {
                 </p>
                 {usdCap && (
                   <p className="mt-1 text-xs" style={{ color: "var(--color-ruby)" }}>
-                    this key has a USD/day cap, which the gateway does not enforce; delete and re-add it with a token cap
+                    {t("item.usdCap")}
                   </p>
                 )}
               </div>
@@ -305,7 +305,7 @@ export default function CredentialsPage() {
                 className="btn-danger"
                 onClick={() => onDelete(c.id)}
               >
-                delete
+                {t("item.delete")}
               </button>
             </li>
           );
@@ -317,28 +317,16 @@ export default function CredentialsPage() {
 
 // Whether agents can search the web, and how to make them.
 function SearchNote({ status }: { status: SearchStatus }) {
-  let text: React.ReactNode;
+  const t = useTranslations("credentials");
+  let text: string;
   if (status.backend === "openrouter") {
-    text = (
-      <>
-        Web search: your agents search through your OpenRouter key (Exa, about
-        $0.007 per search). A Brave, Tavily or Exa key, added below as a web
-        search key, takes precedence.
-      </>
-    );
+    text = t("search.openrouter");
   } else if (status.backend) {
-    text = <>Web search: your agents search with {status.backend}.</>;
+    text = t("search.backend", { backend: status.backend });
   } else if (status.provider === "off") {
-    text = <>Web search is turned off in the gateway&apos;s config ([search] provider).</>;
+    text = t("search.off");
   } else {
-    text = (
-      <>
-        Web search is not set up: your agents have no web_search tool. Add a
-        Brave, Tavily or Exa key below (each has a free tier), or an OpenRouter
-        key{status.provider === "auto" ? ", or have the operator set [search] searxng_url" : ""}.
-        Agents started before you add one get the tool on their next start.
-      </>
-    );
+    text = t(status.provider === "auto" ? "search.notSetUpAuto" : "search.notSetUp");
   }
   const ready = status.backend !== null;
   return (

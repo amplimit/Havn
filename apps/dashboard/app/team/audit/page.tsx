@@ -10,6 +10,7 @@
  */
 
 import { useEffect, useRef, useState } from "react";
+import { useFormatter, useTranslations } from "use-intl";
 import { useSearchParams } from "next/navigation";
 import { ApiError, type AuditEntryView } from "@/lib/api";
 import { SkeletonList } from "@/components/SkeletonList";
@@ -32,11 +33,15 @@ export default function TeamAuditPage() {
 }
 
 function TeamAudit({ id }: { id: string }) {
+  const t = useTranslations("team.audit");
+  const format = useFormatter();
   const [entries, setEntries] = useState<AuditEntryView[]>([]);
   const [nextBefore, setNextBefore] = useState<string | null>(null);
   // True while the first page for the current filter loads.
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  // The gateway refused: said in the dashboard's language as it is now.
+  const [denied, setDenied] = useState(false);
   const [actionFilter, setActionFilter] = useState<string>("(all)");
   // Note: the gateway's filter builder takes optional `action_prefix`,
   // `user_id`, `agent_id`, `before`, `limit`. Rather than rebuilding
@@ -76,14 +81,14 @@ function TeamAudit({ id }: { id: string }) {
         setEntries(res.entries);
         setNextBefore(res.next_before);
         setError(null);
+        setDenied(false);
         setLoading(false);
       },
       (e) => {
         if (cancelled) return;
         if (e instanceof ApiError && e.status === 403) {
-          setError(
-            "You don't have admin permission on this team — audit log is admin-only.",
-          );
+          setError(null);
+          setDenied(true);
         } else {
           setError(e instanceof Error ? e.message : String(e));
         }
@@ -97,7 +102,7 @@ function TeamAudit({ id }: { id: string }) {
 
   return (
     <div className="grid gap-4">
-      {error && (
+      {(error || denied) && (
         <div
           className="card px-4 py-3 text-sm"
           style={{
@@ -105,13 +110,13 @@ function TeamAudit({ id }: { id: string }) {
             borderColor: "rgba(234, 34, 97, 0.3)",
           }}
         >
-          {error}
+          {error ?? t("notAdmin")}
         </div>
       )}
 
       <div className="flex items-center gap-2">
         <span className="text-xs uppercase tracking-wider" style={{ color: "var(--color-body)" }}>
-          filter:
+          {t("filter")}
         </span>
         <select
           value={actionFilter}
@@ -125,7 +130,7 @@ function TeamAudit({ id }: { id: string }) {
         >
           {ACTION_PREFIXES.map((p) => (
             <option key={p} value={p}>
-              {p}
+              {p === "(all)" ? t("all") : p}
             </option>
           ))}
         </select>
@@ -135,7 +140,7 @@ function TeamAudit({ id }: { id: string }) {
         <SkeletonList />
       ) : entries.length === 0 ? (
         <p className="card px-4 py-6 text-sm" style={{ color: "var(--color-body)" }}>
-          no entries.
+          {t("noEntries")}
         </p>
       ) : (
         <ul className="grid gap-2">
@@ -153,15 +158,25 @@ function TeamAudit({ id }: { id: string }) {
                     className="ml-3 text-xs"
                     style={{ color: "var(--color-body)" }}
                   >
-                    by {e.user_id.slice(0, 8)}…
-                    {e.agent_id && ` · agent ${e.agent_id.slice(0, 8)}…`}
+                    {e.agent_id
+                      ? t("byAgent", { user: e.user_id.slice(0, 8), agent: e.agent_id.slice(0, 8) })
+                      : t("by", { user: e.user_id.slice(0, 8) })}
                   </span>
                 </div>
                 <span
                   className="text-xs font-mono"
                   style={{ color: "var(--color-body)" }}
                 >
-                  {new Date(e.created_at).toUTCString().slice(5, 25)}
+                  {format.dateTime(new Date(e.created_at), {
+                    timeZone: "UTC",
+                    year: "numeric",
+                    month: "short",
+                    day: "2-digit",
+                    hour: "2-digit",
+                    minute: "2-digit",
+                    second: "2-digit",
+                    hourCycle: "h23",
+                  })}
                 </span>
               </div>
               {Object.keys(e.details).length > 0 && (
@@ -170,7 +185,7 @@ function TeamAudit({ id }: { id: string }) {
                     className="cursor-pointer text-xs"
                     style={{ color: "var(--color-body)" }}
                   >
-                    details
+                    {t("details")}
                   </summary>
                   <pre
                     className="mt-1 overflow-x-auto text-xs leading-relaxed"
@@ -196,7 +211,7 @@ function TeamAudit({ id }: { id: string }) {
           disabled={loading}
           className="btn-ghost mx-auto"
         >
-          {loading ? "loading…" : "load older"}
+          {loading ? t("loading") : t("loadOlder")}
         </button>
       )}
     </div>

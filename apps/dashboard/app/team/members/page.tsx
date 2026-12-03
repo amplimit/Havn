@@ -11,6 +11,7 @@
  */
 
 import { useEffect, useState } from "react";
+import { useTranslations } from "use-intl";
 import { useSearchParams } from "next/navigation";
 import {
   ApiError,
@@ -26,6 +27,7 @@ export default function MembersPage() {
 }
 
 function Members({ id }: { id: string }) {
+  const t = useTranslations("team.members");
   const [members, setMembers] = useState<MemberView[] | null>(null);
   const [roles, setRoles] = useState<RoleView[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -79,9 +81,7 @@ function Members({ id }: { id: string }) {
       await load();
     } catch (err) {
       if (err instanceof ApiError && err.status === 400) {
-        setError(
-          "User not found in users table — provision via `havn user add <id> --display-name \"...\"` first.",
-        );
+        setError(t("notFound", { command: 'havn user add <id> --display-name "..."' }));
       } else {
         setError(err instanceof Error ? err.message : String(err));
       }
@@ -102,8 +102,8 @@ function Members({ id }: { id: string }) {
   async function onRemove(userId: string, displayName: string) {
     if (
       !(await confirmed({
-        title: `Remove ${displayName} from this team?`,
-        action: "remove",
+        title: t("removeTitle", { name: displayName }),
+        action: t("remove"),
         danger: true,
       }))
     )
@@ -131,21 +131,19 @@ function Members({ id }: { id: string }) {
       )}
 
       <section className="card px-4 py-4">
-        <h2 className="display-h3 mb-3">add member</h2>
+        <h2 className="display-h3 mb-3">{t("addTitle")}</h2>
         <p className="mb-3 text-sm" style={{ color: "var(--color-body)" }}>
-          The user must already exist in the users table. Provision new
-          users from the host with{" "}
-          <code className="font-mono">
-            havn user add &lt;uuid&gt; --display-name &quot;...&quot;
-          </code>
-          .
+          {t.rich("addBody", {
+            command: 'havn user add <uuid> --display-name "..."',
+            code: (chunks) => <code className="font-mono">{chunks}</code>,
+          })}
         </p>
         <form onSubmit={onAdd} className="grid gap-3 sm:grid-cols-[1fr_auto_auto]">
           <input
             type="text"
             value={newUserId}
             onChange={(e) => setNewUserId(e.target.value)}
-            placeholder="user X-User-ID (UUID v7)"
+            placeholder={t("userPlaceholder")}
             className="bg-transparent text-base"
             style={{ borderBottom: "1px solid var(--color-border-default)" }}
           />
@@ -162,17 +160,17 @@ function Members({ id }: { id: string }) {
             ))}
           </select>
           <button type="submit" className="btn-primary" disabled={adding}>
-            {adding ? "adding…" : "add"}
+            {adding ? t("adding") : t("add")}
           </button>
         </form>
       </section>
 
       <section>
-        <h2 className="display-h3 mb-3">members</h2>
+        <h2 className="display-h3 mb-3">{t("listTitle")}</h2>
         {members === null ? (
-          <p style={{ color: "var(--color-body)" }}>loading…</p>
+          <p style={{ color: "var(--color-body)" }}>{t("loading")}</p>
         ) : members.length === 0 ? (
-          <p style={{ color: "var(--color-body)" }}>(none yet)</p>
+          <p style={{ color: "var(--color-body)" }}>{t("none")}</p>
         ) : (
           <ul className="grid gap-2">
             {members.map((m) => (
@@ -210,7 +208,7 @@ function Members({ id }: { id: string }) {
                     className="text-xs underline"
                     style={{ color: "var(--color-ruby)" }}
                   >
-                    remove
+                    {t("remove")}
                   </button>
                 </div>
               </li>
