@@ -23,6 +23,9 @@ pub struct AgentSecret {
     /// The hosts its value is sent to while the agent's secrets are
     /// protected.
     pub hosts: Vec<String>,
+    /// Where in a request to those hosts its value goes, as the owner named
+    /// it; empty, where a credential goes.
+    pub places: Vec<String>,
     pub updated_at: DateTime<Utc>,
 }
 
@@ -33,6 +36,7 @@ impl std::fmt::Debug for AgentSecret {
             .field("set", &self.value_ciphertext.is_some())
             .field("request", &self.request)
             .field("hosts", &self.hosts)
+            .field("places", &self.places)
             .finish_non_exhaustive()
     }
 }
@@ -95,11 +99,12 @@ struct Row {
     asked_by_owner: i64,
     asked_again: i64,
     hosts: String,
+    places: String,
     updated_at: String,
 }
 
 const COLUMNS: &str = "name, value, reason, env, requested_at, asked_by, asked_in, \
-                       asked_by_owner, asked_again, hosts, updated_at";
+                       asked_by_owner, asked_again, hosts, places, updated_at";
 
 fn time(value: &str, column: &'static str) -> Result<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(value)
@@ -127,11 +132,16 @@ fn from_row(row: Row) -> Result<AgentSecret> {
         column: "agent_secrets.hosts",
         message: e.to_string(),
     })?;
+    let places = serde_json::from_str(&row.places).map_err(|e| DbError::InvalidValue {
+        column: "agent_secrets.places",
+        message: e.to_string(),
+    })?;
     Ok(AgentSecret {
         name: row.name,
         value_ciphertext: row.value,
         request,
         hosts,
+        places,
         updated_at: time(&row.updated_at, "agent_secrets.updated_at")?,
     })
 }
@@ -243,6 +253,30 @@ pub async fn set_hosts(
     .bind(agent_id.to_string())
     .bind(name)
     .bind(hosts)
+    .execute(pool)
+    .await?;
+    Ok(done.rows_affected() == 1)
+}
+
+/// Set where in a request the secret `name` of the agent goes. Returns
+/// whether the agent has it, set or asked for.
+pub async fn set_places(
+    pool: &SqlitePool,
+    agent_id: AgentId,
+    name: &str,
+    places: &[String],
+) -> Result<bool> {
+    let places = serde_json::to_string(places).map_err(|e| DbError::InvalidValue {
+        column: "agent_secrets.places",
+        message: e.to_string(),
+    })?;
+    let done = sqlx::query(
+        "UPDATE agent_secrets SET places = ?3, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') \
+         WHERE agent_id = ?1 AND name = ?2",
+    )
+    .bind(agent_id.to_string())
+    .bind(name)
+    .bind(places)
     .execute(pool)
     .await?;
     Ok(done.rows_affected() == 1)
@@ -542,6 +576,10 @@ mod tests {
             github.hosts.is_empty(),
             "bound to no host until the owner says"
         );
+        assert!(
+            github.places.is_empty(),
+            "where a credential goes, as before"
+        );
         let asked = rows.iter().find(|r| r.name == "asked").expect("asked");
         assert!(asked.value_ciphertext.is_none());
         let request = asked.request.as_ref().expect("still asked for");
@@ -560,6 +598,45 @@ mod tests {
         let rows = list(&pool, id).await.expect("secrets");
         let github = rows.iter().find(|r| r.name == "github").expect("github");
         assert_eq!(github.hosts, ["api.github.com"]);
+    }
+
+    #[tokio::test]
+    async fn places_are_kept_with_the_secret_and_a_new_value_leaves_them() {
+        let pool = connect_in_memory().await.expect("db");
+        let id = agent(&pool).await;
+        assert!(
+            !set_places(&pool, id, "telegram", &["path /bot{}/".into()])
+                .await
+                .expect("places"),
+            "no such secret"
+        );
+        set(&pool, id, "telegram", b"age-1").await.expect("set");
+        assert!(
+            set_places(
+                &pool,
+                id,
+                "telegram",
+                &["path /bot{}/".into(), "query token".into()]
+            )
+            .await
+            .expect("places")
+        );
+        set(&pool, id, "telegram", b"age-2").await.expect("replace");
+        let row = find(&pool, id, "telegram")
+            .await
+            .expect("find")
+            .expect("telegram");
+        assert_eq!(row.places, ["path /bot{}/", "query token"]);
+        assert!(
+            set_places(&pool, id, "telegram", &[])
+                .await
+                .expect("places")
+        );
+        let row = find(&pool, id, "telegram")
+            .await
+            .expect("find")
+            .expect("telegram");
+        assert!(row.places.is_empty());
     }
 
     #[tokio::test]

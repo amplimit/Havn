@@ -10,12 +10,15 @@
 //! it: `Authorization`, as all of it or after its scheme (Basic decoded,
 //! as user or password), the whole value of a header that carries keys
 //! ([`KEY_HEADERS`]), or of a query parameter named as one
-//! ([`KEY_PARAMETERS`]). A request with a placeholder anywhere else in its
-//! head (the path, another header, other text) is refused, and a body is
-//! never touched: a value put there could be posted where the agent reads
-//! it back (a message's text, a file's name or type, an object's metadata,
-//! a URL another service fetches). A request must have one `Host`, naming the tunnel's
-//! host, as a shared front could route it elsewhere.
+//! ([`KEY_PARAMETERS`]); or, when the secret's owner named where it goes
+//! (issue #403, [`Place`]), there only, a path fixed from its start among
+//! them. A request with a placeholder anywhere else in its head (the path
+//! but where its owner named, another header, other text) is refused, and
+//! a body is never touched: a value put there could be posted where the
+//! agent reads it back (a message's text, a file's name or type, an
+//! object's metadata, a URL another service fetches). A request must have
+//! one `Host`, naming the tunnel's host, as a shared front could route it
+//! elsewhere.
 //!
 //! The agent never holds a value, so what the host sends back is looked
 //! through as well: in its headers, body and trailers a value goes back to
@@ -66,20 +69,230 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const MIN_HIDDEN_CHARS: usize = havn_core::secret_ref::MIN_REDACTED_CHARS;
 
 /// A secret of the agent's that goes to the host: what the agent holds,
-/// and the value put in its place.
+/// the value put in its place, and where in a request it goes.
 #[derive(Clone)]
 pub struct Bound {
     pub name: String,
     pub placeholder: String,
     pub value: String,
+    pub places: Places,
+}
+
+/// Where in a request a secret goes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Places {
+    /// Where a credential goes: its owner named no place.
+    Credential,
+    /// Only where its owner named.
+    Named(Vec<Place>),
+    /// Nowhere: the places kept for it do not read. Its value is still
+    /// looked for in what the host sends back, and its placeholder refused.
+    Unreadable,
 }
 
 impl std::fmt::Debug for Bound {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Bound")
             .field("name", &self.name)
+            .field("places", &self.places)
             .finish_non_exhaustive()
     }
+}
+
+impl Bound {
+    /// Whether the value goes `at` that part of a request.
+    fn goes(&self, at: &At<'_>) -> bool {
+        match &self.places {
+            Places::Credential => match at {
+                At::Scheme => true,
+                At::Header(name) => *name == "authorization" || KEY_HEADERS.contains(name),
+                At::Query(name) => KEY_PARAMETERS.contains(&name.to_ascii_lowercase().as_str()),
+            },
+            Places::Named(places) => places.iter().any(|place| match (place, at) {
+                (Place::Authorization, At::Scheme) => true,
+                (Place::Header(named), At::Header(name)) => named == name,
+                (Place::Query(named), At::Query(name)) => named == name,
+                _ => false,
+            }),
+            Places::Unreadable => false,
+        }
+    }
+
+    /// The path places named for it.
+    fn paths(&self) -> impl Iterator<Item = (&str, bool)> {
+        let named = match &self.places {
+            Places::Named(places) => places.as_slice(),
+            Places::Credential | Places::Unreadable => &[],
+        };
+        named.iter().filter_map(|place| match place {
+            Place::Path { prefix, slash } => Some((prefix.as_str(), *slash)),
+            _ => None,
+        })
+    }
+
+    /// Where the value goes, as the agent is told.
+    fn where_it_goes(&self) -> String {
+        match &self.places {
+            Places::Credential => "Authorization, a header that carries keys (such as \
+                                   X-Api-Key) or a query parameter named as one (such as \
+                                   api_key), as all of its value"
+                .to_string(),
+            Places::Named(places) => places
+                .iter()
+                .map(Place::text)
+                .collect::<Vec<_>>()
+                .join(", "),
+            Places::Unreadable => "no place now: the places kept for it do not read, and its \
+                                   owner has to save them again"
+                .to_string(),
+        }
+    }
+}
+
+/// Where in a request the value of a protected secret goes, as its owner
+/// named it (issue #403): one of these, as text, for each place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// `authorization`: `Authorization` after its scheme, Basic decoded
+    /// (as user or password).
+    Authorization,
+    /// `header <name>`: all of the header's value. `header authorization`
+    /// is all of `Authorization`, for an API that takes a bare key there.
+    Header(String),
+    /// `query <name>`: all of the query parameter's value, named exactly.
+    Query(String),
+    /// `path <prefix>{}` or `path <prefix>{}/`: the path, from its start,
+    /// is `prefix`, then the value, ending its segment (followed by `/`
+    /// when `slash`), as Telegram's `/bot{}/`. Fixed from the start, so the
+    /// agent cannot make a file or object named after the value.
+    Path { prefix: String, slash: bool },
+}
+
+/// Headers a value never goes in: those that frame the message or route
+/// it, and those the proxy sets or takes away itself.
+const NOT_PLACES: [&str; 21] = [
+    "host",
+    "content-length",
+    "transfer-encoding",
+    "connection",
+    "upgrade",
+    "te",
+    "trailer",
+    "keep-alive",
+    "expect",
+    "proxy-authorization",
+    "proxy-connection",
+    "accept-encoding",
+    "content-encoding",
+    "range",
+    "if-range",
+    "forwarded",
+    "x-forwarded-host",
+    "x-forwarded-for",
+    "x-original-url",
+    "x-rewrite-url",
+    "x-http-method-override",
+];
+
+/// Characters of a place's name or path past the kind: those a header
+/// name, a query parameter name and a path take as they are.
+fn unreserved(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_' | '~')
+}
+
+impl Place {
+    /// The place `text` names, as [`Place::text`] writes it.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let text = text.trim();
+        let (kind, rest) = text
+            .split_once(char::is_whitespace)
+            .map_or((text, ""), |(kind, rest)| (kind, rest.trim()));
+        let wrong = || {
+            format!(
+                "{text:?} is not a place: authorization, header <name>, query <name> or path \
+                 <pattern>, such as header X-Api-Key, query key or path /bot{{}}/"
+            )
+        };
+        match kind.to_ascii_lowercase().as_str() {
+            "authorization" if rest.is_empty() => Ok(Self::Authorization),
+            "header" => {
+                let name = rest.to_ascii_lowercase();
+                let token = |c: char| unreserved(c) || "!#$%&'*+^`|".contains(c);
+                if name.is_empty() || name.len() > 64 || !name.chars().all(token) {
+                    return Err(wrong());
+                }
+                if NOT_PLACES.contains(&name.as_str()) {
+                    return Err(format!(
+                        "a secret's value does not go in {rest}: it frames or routes the request"
+                    ));
+                }
+                Ok(Self::Header(name))
+            }
+            "query" => {
+                if rest.is_empty() || rest.len() > 64 || !rest.chars().all(unreserved) {
+                    return Err(wrong());
+                }
+                Ok(Self::Query(rest.to_string()))
+            }
+            "path" => {
+                let (prefix, slash) = match rest.strip_suffix("{}/") {
+                    Some(prefix) => (prefix, true),
+                    None => (rest.strip_suffix("{}").ok_or_else(wrong)?, false),
+                };
+                // Past the leading `/`, every segment but the one the value
+                // ends; empty, `.` and `..` segments are read otherwise by
+                // hosts.
+                let whole_segments = || {
+                    let mut segments: Vec<&str> = prefix.get(1..)?.split('/').collect();
+                    segments.pop();
+                    Some(
+                        segments
+                            .iter()
+                            .all(|s| !s.is_empty() && *s != "." && *s != ".."),
+                    )
+                };
+                let fits = prefix.starts_with('/')
+                    && prefix.len() <= 128
+                    && prefix.chars().all(|c| unreserved(c) || c == '/')
+                    && whole_segments() == Some(true);
+                if !fits {
+                    return Err(format!(
+                        "{text:?} is not a path a value goes in: it begins with /, names the \
+                         path from its start, and ends with {{}} or {{}}/, where the value \
+                         goes, as /bot{{}}/"
+                    ));
+                }
+                Ok(Self::Path {
+                    prefix: prefix.to_string(),
+                    slash,
+                })
+            }
+            _ => Err(wrong()),
+        }
+    }
+
+    /// The place as text, as it is kept.
+    #[must_use]
+    pub fn text(&self) -> String {
+        match self {
+            Self::Authorization => "authorization".into(),
+            Self::Header(name) => format!("header {name}"),
+            Self::Query(name) => format!("query {name}"),
+            Self::Path { prefix, slash } => {
+                format!("path {prefix}{{}}{}", if *slash { "/" } else { "" })
+            }
+        }
+    }
+}
+
+/// A part of a request's head a placeholder can be all of.
+enum At<'a> {
+    /// `Authorization` after its scheme.
+    Scheme,
+    /// A header, by its name in lowercase.
+    Header(&'a str),
+    /// A query parameter, by its name.
+    Query(&'a str),
 }
 
 type Body = Either<Hidden<Incoming>, Full<Bytes>>;
@@ -435,11 +648,18 @@ impl Tunnel {
         // Read for each request: a secret removed, changed or unbound since
         // the tunnel opened is no longer put in.
         let bound = self.secrets.bound(self.agent_id, &self.host).await;
-        if let Some(query) = request.uri().query()
-            && let Some(query) = put_in_query(query, &bound)
-        {
+        let path = put_in_path(request.uri().path(), &bound);
+        let query = request
+            .uri()
+            .query()
+            .and_then(|query| put_in_query(query, &bound));
+        if path.is_some() || query.is_some() {
             let mut parts = request.uri().clone().into_parts();
-            let target = format!("{}?{query}", request.uri().path());
+            let path = path.unwrap_or_else(|| request.uri().path().to_string());
+            let target = match query.or_else(|| request.uri().query().map(str::to_string)) {
+                Some(query) => format!("{path}?{query}"),
+                None => path,
+            };
             parts.path_and_query = Some(
                 target
                     .parse()
@@ -450,10 +670,13 @@ impl Tunnel {
         }
         put_in_headers(request.headers_mut(), &bound).map_err(refused)?;
         if let Some(name) = misplaced(request.uri(), request.headers(), &bound) {
+            let places = bound
+                .iter()
+                .find(|b| b.name == name)
+                .map(Bound::where_it_goes)
+                .unwrap_or_default();
             return Err(refused(format!(
-                "the placeholder of the secret {name} goes only in Authorization, a header that \
-                 carries keys (such as X-Api-Key) or a query parameter named as one (such as \
-                 api_key), as all of its value; nowhere else"
+                "the placeholder of the secret {name} goes only in {places}; nowhere else"
             )));
         }
         let hider = Hider::new(&bound).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
@@ -554,9 +777,10 @@ fn names_host(authority: &str, host: &str) -> bool {
     name.trim_end_matches('.') == host
 }
 
-/// The value of the secret whose placeholder is all of `text`.
-fn whole<'a>(text: &str, bound: &'a [Bound]) -> Option<&'a Bound> {
-    bound.iter().find(|b| b.placeholder == text)
+/// The secret whose placeholder is all of `text`, when its value goes
+/// `at` that part of the request.
+fn whole<'a>(text: &str, bound: &'a [Bound], at: &At<'_>) -> Option<&'a Bound> {
+    bound.iter().find(|b| b.placeholder == text && b.goes(at))
 }
 
 /// Query parameters a value is put in, as APIs name a key, matched
@@ -590,8 +814,8 @@ pub const KEY_HEADERS: [&str; 14] = [
     "x-auth-key",
 ];
 
-/// `query` with the value put in each parameter named as a key whose value
-/// is all a placeholder; `None` when there is none.
+/// `query` with the value put in each parameter whose value is all a
+/// placeholder, where the secret goes; `None` when there is none.
 fn put_in_query(query: &str, bound: &[Bound]) -> Option<String> {
     let mut changed = false;
     let pairs: Vec<String> = query
@@ -600,16 +824,39 @@ fn put_in_query(query: &str, bound: &[Bound]) -> Option<String> {
             let Some((name, value)) = pair.split_once('=') else {
                 return pair.to_string();
             };
-            match whole(value, bound) {
-                Some(b) if KEY_PARAMETERS.contains(&name.to_ascii_lowercase().as_str()) => {
+            match whole(value, bound, &At::Query(name)) {
+                Some(b) => {
                     changed = true;
                     format!("{name}={}", escape_for_url(&b.value))
                 }
-                _ => pair.to_string(),
+                None => pair.to_string(),
             }
         })
         .collect();
     changed.then(|| pairs.join("&"))
+}
+
+/// `path` with the value put in where a secret's [`Place::Path`] says,
+/// the placeholder being all of that segment past the prefix; `None` when
+/// it is nowhere so.
+fn put_in_path(path: &str, bound: &[Bound]) -> Option<String> {
+    for b in bound {
+        for (prefix, slash) in b.paths() {
+            let Some(rest) = path
+                .strip_prefix(prefix)
+                .and_then(|rest| rest.strip_prefix(b.placeholder.as_str()))
+            else {
+                continue;
+            };
+            if rest.starts_with('/') || (!slash && rest.is_empty()) {
+                return Some(format!(
+                    "{prefix}{}{rest}",
+                    escape_for_path(&b.value, false)
+                ));
+            }
+        }
+    }
+    None
 }
 
 /// The name of a secret whose placeholder is still in the request's head
@@ -641,6 +888,23 @@ fn escape_for_url(value: &str) -> String {
     escaped(value, false)
 }
 
+/// `value` as one path segment: percent-encoded but for `:` and `@`, which
+/// a segment carries as they are (a Telegram bot's token has a `:`), the
+/// hex digits in lowercase when `lower`. A value of dots alone is all
+/// encoded, so it is never a `.` or `..` segment.
+fn escape_for_path(value: &str, lower: bool) -> String {
+    if value.chars().all(|c| c == '.') {
+        return value.replace('.', if lower { "%2e" } else { "%2E" });
+    }
+    value
+        .split_inclusive([':', '@'])
+        .map(|part| match part.strip_suffix([':', '@']) {
+            Some(before) => format!("{}{}", escaped(before, lower), &part[before.len()..]),
+            None => escaped(part, lower),
+        })
+        .collect()
+}
+
 /// `value` percent-encoded, its hex digits in lowercase when `lower`.
 fn escaped(value: &str, lower: bool) -> String {
     let mut out = String::with_capacity(value.len());
@@ -656,14 +920,15 @@ fn escaped(value: &str, lower: bool) -> String {
     out
 }
 
-/// What a header carries in place of placeholders, put only where a
-/// credential goes: `Authorization` as all of it, or its credentials after
-/// its scheme (Basic decoded, as user or password), and the whole value of
-/// one of [`KEY_HEADERS`].
+/// What a header carries in place of placeholders, put only where the
+/// secret goes ([`Bound::goes`]): by default `Authorization` as all of it,
+/// or its credentials after its scheme (Basic decoded, as user or
+/// password), and the whole value of one of [`KEY_HEADERS`].
 fn credential(name: &header::HeaderName, text: &str, bound: &[Bound]) -> Option<String> {
+    let as_whole = At::Header(name.as_str());
     if *name == header::AUTHORIZATION {
         // Some APIs take a bare key, with no scheme.
-        if let Some(b) = whole(text.trim(), bound) {
+        if let Some(b) = whole(text.trim(), bound, &as_whole) {
             return Some(b.value.clone());
         }
         let (scheme, credentials) = text.split_once(' ')?;
@@ -674,8 +939,8 @@ fn credential(name: &header::HeaderName, text: &str, bound: &[Bound]) -> Option<
                 .ok()?;
             let pair = String::from_utf8(raw).ok()?;
             let (user, password) = pair.split_once(':')?;
-            let user_value = whole(user, bound).map(|b| b.value.as_str());
-            let password_value = whole(password, bound).map(|b| b.value.as_str());
+            let user_value = whole(user, bound, &At::Scheme).map(|b| b.value.as_str());
+            let password_value = whole(password, bound, &At::Scheme).map(|b| b.value.as_str());
             if user_value.is_none() && password_value.is_none() {
                 return None;
             }
@@ -689,12 +954,9 @@ fn credential(name: &header::HeaderName, text: &str, bound: &[Bound]) -> Option<
                 base64::engine::general_purpose::STANDARD.encode(pair)
             ));
         }
-        return whole(credentials, bound).map(|b| format!("{scheme} {}", b.value));
+        return whole(credentials, bound, &At::Scheme).map(|b| format!("{scheme} {}", b.value));
     }
-    if !KEY_HEADERS.contains(&name.as_str()) {
-        return None;
-    }
-    whole(text.trim(), bound).map(|b| b.value.clone())
+    whole(text.trim(), bound, &as_whole).map(|b| b.value.clone())
 }
 
 /// Put the values of `bound` in where the headers carry a placeholder as a
@@ -713,9 +975,10 @@ fn put_in_headers(headers: &mut HeaderMap, bound: &[Bound]) -> Result<(), String
 }
 
 /// The forms a value is found in: as it is and escaped as in a JSON or
-/// other quoted string (as output is redacted), URL-escaped (either case),
-/// and base64-encoded (standard or URL-safe, padded or not, alone or within
-/// a longer base64 text, as the proxy sends it in Basic credentials).
+/// other quoted string (as output is redacted), URL-escaped (either case,
+/// and as the proxy puts it in a path), and base64-encoded (standard or
+/// URL-safe, padded or not, alone or within a longer base64 text, as the
+/// proxy sends it in Basic credentials).
 fn forms_of(b: &Bound) -> Vec<String> {
     use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
     let value = b.value.as_str();
@@ -733,6 +996,8 @@ fn forms_of(b: &Bound) -> Vec<String> {
     forms.extend([
         escaped(value, true),
         escaped(value, false),
+        escape_for_path(value, true),
+        escape_for_path(value, false),
         STANDARD.encode(value),
         URL_SAFE.encode(value),
     ]);
@@ -1019,6 +1284,7 @@ mod tests {
             name: "github".into(),
             placeholder: PLACEHOLDER.into(),
             value: "ghp_Real/Value+1".into(),
+            places: Places::Credential,
         }]
     }
 
@@ -1105,6 +1371,256 @@ mod tests {
             misplaced(&root, &headers, &github()).as_deref(),
             Some("github")
         );
+    }
+
+    fn placed(places: &[&str]) -> Vec<Bound> {
+        let mut bound = github();
+        bound[0].places = Places::Named(places.iter().map(|p| Place::parse(p).unwrap()).collect());
+        bound
+    }
+
+    #[test]
+    fn places_read_as_they_are_written() {
+        for (text, kept) in [
+            ("authorization", "authorization"),
+            ("Authorization", "authorization"),
+            ("header X-Bot-Token", "header x-bot-token"),
+            ("header  authorization", "header authorization"),
+            ("query access_key", "query access_key"),
+            ("path /bot{}/", "path /bot{}/"),
+            ("path /{}", "path /{}"),
+            ("path /v1/keys/k-{}/", "path /v1/keys/k-{}/"),
+        ] {
+            assert_eq!(Place::parse(text).unwrap().text(), kept, "{text}");
+        }
+        for wrong in [
+            "",
+            "authorization basic",
+            "header",
+            "header x y",
+            "header Transfer-Encoding",
+            "header accept-encoding",
+            "query",
+            "query a&b",
+            "path",
+            "path {}",
+            "path /bot",
+            "path /bot{}/x",
+            "path /a/../b/{}",
+            "path /a/./{}",
+            "path //{}",
+            "path /a b/{}",
+            "path /a%2f/{}",
+            "path /{}{}",
+            "body x",
+        ] {
+            assert!(Place::parse(wrong).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn a_secret_whose_owner_named_places_goes_there_only() {
+        let bound = placed(&["header x-bot-token", "query access_key"]);
+        let mut headers = HeaderMap::new();
+        for (name, value) in [
+            ("x-bot-token", PLACEHOLDER.to_string()),
+            ("x-api-key", PLACEHOLDER.to_string()),
+            ("authorization", format!("Bearer {PLACEHOLDER}")),
+        ] {
+            headers.append(name, HeaderValue::from_str(&value).unwrap());
+        }
+        put_in_headers(&mut headers, &bound).unwrap();
+        assert_eq!(headers["x-bot-token"], "ghp_Real/Value+1");
+        // Where a credential goes by default, it no longer does.
+        assert_eq!(headers["x-api-key"], PLACEHOLDER);
+        assert_eq!(
+            headers["authorization"],
+            format!("Bearer {PLACEHOLDER}").as_str()
+        );
+        assert_eq!(
+            misplaced(&"/".parse().unwrap(), &headers, &bound).as_deref(),
+            Some("github")
+        );
+        assert_eq!(
+            put_in_query(&format!("access_key={PLACEHOLDER}"), &bound).as_deref(),
+            Some("access_key=ghp_Real%2FValue%2B1")
+        );
+        // Named exactly.
+        assert_eq!(
+            put_in_query(&format!("Access_Key={PLACEHOLDER}"), &bound),
+            None
+        );
+        assert_eq!(
+            put_in_query(&format!("api_key={PLACEHOLDER}"), &bound),
+            None
+        );
+        assert!(bound[0].where_it_goes().contains("header x-bot-token"));
+    }
+
+    #[test]
+    fn authorization_bare_or_after_a_scheme_is_as_the_owner_names_it() {
+        let scheme = placed(&["authorization"]);
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", HeaderValue::from_str(PLACEHOLDER).unwrap());
+        put_in_headers(&mut headers, &scheme).unwrap();
+        assert_eq!(headers["authorization"], PLACEHOLDER, "no bare key");
+        headers.insert(
+            "authorization",
+            HeaderValue::from_str(&format!("Bearer {PLACEHOLDER}")).unwrap(),
+        );
+        put_in_headers(&mut headers, &scheme).unwrap();
+        assert_eq!(headers["authorization"], "Bearer ghp_Real/Value+1");
+
+        let bare = placed(&["header authorization"]);
+        headers.insert("authorization", HeaderValue::from_str(PLACEHOLDER).unwrap());
+        put_in_headers(&mut headers, &bare).unwrap();
+        assert_eq!(headers["authorization"], "ghp_Real/Value+1");
+        headers.insert(
+            "authorization",
+            HeaderValue::from_str(&format!("Bearer {PLACEHOLDER}")).unwrap(),
+        );
+        put_in_headers(&mut headers, &bare).unwrap();
+        assert_eq!(
+            headers["authorization"],
+            format!("Bearer {PLACEHOLDER}").as_str(),
+            "after a scheme only when named"
+        );
+    }
+
+    #[test]
+    fn a_path_place_takes_the_value_at_its_place_only() {
+        let bound = placed(&["path /bot{}/"]);
+        assert_eq!(
+            put_in_path(&format!("/bot{PLACEHOLDER}/sendMessage"), &bound).as_deref(),
+            Some("/botghp_Real%2FValue%2B1/sendMessage")
+        );
+        for elsewhere in [
+            format!("/files/bot{PLACEHOLDER}/x"),
+            format!("/bot{PLACEHOLDER}x/sendMessage"),
+            format!("/bot{PLACEHOLDER}"),
+            format!("/bots{PLACEHOLDER}/"),
+            format!("/bot/{PLACEHOLDER}/"),
+        ] {
+            assert_eq!(put_in_path(&elsewhere, &bound), None, "{elsewhere}");
+            let uri: hyper::Uri = elsewhere.parse().unwrap();
+            assert_eq!(
+                misplaced(&uri, &HeaderMap::new(), &bound).as_deref(),
+                Some("github"),
+                "{elsewhere}"
+            );
+        }
+        // Ending the path, when the pattern does not ask for a `/`.
+        let end = placed(&["path /v1/keys/{}"]);
+        assert_eq!(
+            put_in_path(&format!("/v1/keys/{PLACEHOLDER}"), &end).as_deref(),
+            Some("/v1/keys/ghp_Real%2FValue%2B1")
+        );
+        // A token's `:` stays as a path carries it.
+        let mut telegram = placed(&["path /bot{}/"]);
+        telegram[0].value = "123456:AAH-x_y".into();
+        assert_eq!(
+            put_in_path(&format!("/bot{PLACEHOLDER}/getMe"), &telegram).as_deref(),
+            Some("/bot123456:AAH-x_y/getMe")
+        );
+        // Never by default.
+        assert_eq!(
+            put_in_path(&format!("/bot{PLACEHOLDER}/getMe"), &github()),
+            None
+        );
+        // Nor past its segment, nor twice.
+        for elsewhere in [
+            format!("/bot{PLACEHOLDER};v=1/getMe"),
+            format!("/bot{PLACEHOLDER}%2FgetMe"),
+            format!("/bot{PLACEHOLDER}{PLACEHOLDER}/"),
+        ] {
+            assert_eq!(put_in_path(&elsewhere, &bound), None, "{elsewhere}");
+        }
+        let twice = put_in_path(&format!("/bot{PLACEHOLDER}/{PLACEHOLDER}"), &bound).unwrap();
+        let uri: hyper::Uri = twice.parse().unwrap();
+        assert_eq!(
+            misplaced(&uri, &HeaderMap::new(), &bound).as_deref(),
+            Some("github")
+        );
+        // A value of dots alone is never a dot segment.
+        let mut dots = placed(&["path /bot{}/"]);
+        dots[0].value = "..".into();
+        assert_eq!(
+            put_in_path(&format!("/bot{PLACEHOLDER}/x"), &dots).as_deref(),
+            Some("/bot%2E%2E/x")
+        );
+    }
+
+    #[test]
+    fn a_value_put_in_a_path_is_hidden_as_the_host_shows_the_path_back() {
+        let mut bound = placed(&["path /bot{}/"]);
+        bound[0].value = "12:ab/cd@ef+gh=".into();
+        let sent = put_in_path(&format!("/bot{PLACEHOLDER}/x"), &bound).unwrap();
+        assert_eq!(sent, "/bot12:ab%2Fcd@ef%2Bgh%3D/x");
+        let mut hider = Hider::new(&bound).unwrap();
+        let mut out = hider.hide(format!("Cannot GET {sent}").as_bytes(), false);
+        out.extend(hider.hide(&[], true));
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            format!("Cannot GET /bot{PLACEHOLDER}/x")
+        );
+        let mut response = HeaderMap::new();
+        response.insert(
+            "location",
+            HeaderValue::from_str(&format!("{}/", sent.to_lowercase())).unwrap(),
+        );
+        hider.hide_headers(&mut response);
+        assert!(
+            !response["location"]
+                .to_str()
+                .unwrap()
+                .contains("%2fcd@ef%2bgh%3d"),
+            "{:?}",
+            response["location"]
+        );
+    }
+
+    #[test]
+    fn a_secret_whose_places_do_not_read_goes_nowhere_and_is_still_hidden() {
+        let mut bound = github();
+        bound[0].places = Places::Unreadable;
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "authorization",
+            HeaderValue::from_str(&format!("Bearer {PLACEHOLDER}")).unwrap(),
+        );
+        headers.insert("x-api-key", HeaderValue::from_str(PLACEHOLDER).unwrap());
+        put_in_headers(&mut headers, &bound).unwrap();
+        assert_eq!(headers["x-api-key"], PLACEHOLDER);
+        assert_eq!(
+            misplaced(&"/".parse().unwrap(), &headers, &bound).as_deref(),
+            Some("github")
+        );
+        assert_eq!(
+            put_in_query(&format!("api_key={PLACEHOLDER}"), &bound),
+            None
+        );
+        assert!(bound[0].where_it_goes().contains("save them again"));
+        let mut response = HeaderMap::new();
+        response.insert("x-echo", HeaderValue::from_static("ghp_Real/Value+1"));
+        Hider::new(&bound).unwrap().hide_headers(&mut response);
+        assert_eq!(response["x-echo"], PLACEHOLDER);
+    }
+
+    #[test]
+    fn basic_credentials_go_in_an_authorization_place() {
+        let bound = placed(&["authorization"]);
+        let pair = base64::engine::general_purpose::STANDARD.encode(format!("me:{PLACEHOLDER}"));
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "authorization",
+            HeaderValue::from_str(&format!("Basic {pair}")).unwrap(),
+        );
+        put_in_headers(&mut headers, &bound).unwrap();
+        let sent = headers["authorization"].to_str().unwrap();
+        let raw = base64::engine::general_purpose::STANDARD
+            .decode(sent.strip_prefix("Basic ").unwrap())
+            .unwrap();
+        assert_eq!(raw, b"me:ghp_Real/Value+1");
     }
 
     #[test]
@@ -1205,6 +1721,7 @@ mod tests {
             name: "pin".into(),
             placeholder: "havn-secret-pin-000000000000".into(),
             value: "1234".into(),
+            places: Places::Credential,
         }];
         assert!(Hider::new(&short).unwrap().is_empty());
     }
@@ -1216,11 +1733,13 @@ mod tests {
                 name: "short".into(),
                 placeholder: "havn-secret-short-000000000000".into(),
                 value: "sk-live-12345678".into(),
+                places: Places::Credential,
             },
             Bound {
                 name: "long".into(),
                 placeholder: "havn-secret-long-000000000000".into(),
                 value: "sk-live-12345678-extended".into(),
+                places: Places::Credential,
             },
         ];
         let hider = Hider::new(&bound).unwrap();
@@ -1266,6 +1785,7 @@ mod tests {
                 name: "long".into(),
                 placeholder: "havn-secret-long-000000000000".into(),
                 value: "ghp_Real/Value+1/more".into(),
+                places: Places::Credential,
             },
         ];
         let encoded = base64::engine::general_purpose::STANDARD.encode("me2:ghp_Real/Value+1");
@@ -1420,6 +1940,7 @@ mod tests {
             name: "pem".into(),
             placeholder: "havn-secret-pem-000000000000".into(),
             value: "line one\nline two".into(),
+            places: Places::Credential,
         }];
         let mut headers = HeaderMap::new();
         headers.insert(
@@ -1626,6 +2147,14 @@ mod tests {
     /// [`HOST`], its runtime started: the store, the agent, and the
     /// placeholder it holds.
     async fn protected_agent() -> (crate::secrets::SecretStore, havn_core::AgentId, String) {
+        placed_agent(&[]).await
+    }
+
+    /// As [`protected_agent`], the secret going in `places` as its owner
+    /// named them.
+    async fn placed_agent(
+        places: &[&str],
+    ) -> (crate::secrets::SecretStore, havn_core::AgentId, String) {
         use havn_db::repo::{agent_secrets, agents, users};
         let db = havn_db::connect_in_memory().await.unwrap();
         let owner = users::create(&db, users::NewUser { display_name: "o" })
@@ -1650,6 +2179,12 @@ mod tests {
         store.set(agent.id, "github", VALUE).await.unwrap();
         assert!(
             agent_secrets::set_hosts(&db, agent.id, "github", &[HOST.into()])
+                .await
+                .unwrap()
+        );
+        let places: Vec<String> = places.iter().map(|p| (*p).to_string()).collect();
+        assert!(
+            agent_secrets::set_places(&db, agent.id, "github", &places)
                 .await
                 .unwrap()
         );
@@ -1803,6 +2338,53 @@ mod tests {
             host.connections.load(std::sync::atomic::Ordering::SeqCst),
             1
         );
+    }
+
+    #[tokio::test]
+    async fn a_secret_goes_in_the_path_its_owner_named_and_nowhere_else() {
+        let host = host().await;
+        let dir = tempfile::tempdir().unwrap();
+        let opener = opener_to(&host, dir.path());
+        let (store, agent, placeholder) = placed_agent(&["path /bot{}/"]).await;
+        let mut sender = tunnel(&opener, &store, agent).await;
+
+        let (status, _, body) = send(
+            &mut sender,
+            get(
+                &format!("/bot{placeholder}/getMe?offset=1"),
+                &[("host", HOST.into())],
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        // Where a credential goes by default, it no longer does.
+        let (status, _, body) = send(
+            &mut sender,
+            get(
+                "/getMe",
+                &[
+                    ("host", HOST.into()),
+                    ("authorization", format!("Bearer {placeholder}")),
+                ],
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(body.contains("goes only in path /bot{}/"), "{body}");
+        // Nor further down the path, where a file could be named after it.
+        let (status, _, _) = send(
+            &mut sender,
+            get(
+                &format!("/files/bot{placeholder}/"),
+                &[("host", HOST.into())],
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        let got = host.got.lock().unwrap();
+        assert_eq!(got.len(), 1, "refused requests reach no host");
+        assert_eq!(got[0].target, format!("/bot{VALUE}/getMe?offset=1"));
     }
 
     #[tokio::test]

@@ -627,6 +627,11 @@ export type SecretView = {
   variables: string[];
   /** The hosts its value is sent to while the agent's secrets are protected. */
   hosts: string[];
+  /**
+   * Where in a request to them it goes (`authorization`, `header <name>`,
+   * `query <name>`, `path <pattern>`); empty, where a credential goes.
+   */
+  places: string[];
 };
 
 /** Whether the agent holds placeholders for its secrets (issue #233). */
@@ -1153,6 +1158,12 @@ export const api = {
       request<SecretsView>(`/agents/${agentId}/secrets/${encodeURIComponent(name)}/hosts`, {
         method: "PUT",
         body: JSON.stringify({ hosts }),
+      }),
+    /** Where in a request the secret's value goes while protected. */
+    setPlaces: (agentId: string, name: string, places: string[]) =>
+      request<SecretsView>(`/agents/${agentId}/secrets/${encodeURIComponent(name)}/places`, {
+        method: "PUT",
+        body: JSON.stringify({ places }),
       }),
     settings: () => request<SecretsSettingsView>("/settings/secrets"),
     setProtectAll: (protect: boolean) =>
