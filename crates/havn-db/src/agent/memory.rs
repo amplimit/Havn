@@ -381,6 +381,20 @@ async fn write(pool: &SqlitePool, new: NewEntry<'_>, ttl_choice: Ttl) -> Result<
     Ok(id)
 }
 
+/// SQL: whether the row's `key` is the history of the key bound as
+/// `param` (issue #412): an archived row under it with one suffix, `@` and
+/// a word, a time and the row's id (`@archived:<time>:<id>`, `@forgotten:`,
+/// `@reactivated:`, `@undone:`). A key with an `@` of its own (`a@b`), or
+/// that key's history, is not the history of `a`.
+fn history_of(param: &str) -> String {
+    format!(
+        "(archived_at IS NOT NULL AND substr(key, 1, length({param}) + 1) = {param} || '@' \
+         AND instr(substr(key, length({param}) + 2), '@') = 0 \
+         AND substr(key, length({param}) + 2) \
+             GLOB '[a-z]*:[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*:*')"
+    )
+}
+
 /// Save `new` under a key that never held an entry (issue #336): `None`,
 /// and nothing written, when it holds one or did (replaced, forgotten,
 /// undone), as read in the write's own transaction.
@@ -390,9 +404,10 @@ pub async fn add_new(pool: &SqlitePool, new: NewEntry<'_>) -> Result<Option<Stri
         None => new.kind.default_ttl_days(new.source),
     };
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    let known: Option<i64> = sqlx::query_scalar(
-        "SELECT 1 FROM memory WHERE key = ?1 OR substr(key, 1, length(?1) + 1) = ?1 || '@' LIMIT 1",
-    )
+    let known: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT 1 FROM memory WHERE key = ?1 OR {} LIMIT 1",
+        history_of("?1")
+    )))
     .bind(new.key)
     .fetch_optional(&mut *tx)
     .await?;
@@ -981,10 +996,10 @@ pub async fn undo(
         return Ok(false);
     }
     if let Some(before) = before {
-        let archived: Option<i64> = sqlx::query_scalar(
-            "SELECT 1 FROM memory WHERE id = ?1 AND archived_at IS NOT NULL \
-             AND substr(key, 1, length(?2) + 1) = ?2 || '@'",
-        )
+        let archived: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT 1 FROM memory WHERE id = ?1 AND {}",
+            history_of("?2")
+        )))
         .bind(before)
         .bind(key)
         .fetch_optional(&mut *tx)
@@ -1016,9 +1031,10 @@ pub async fn undo(
 /// Whether `key` holds an entry or ever did: active, replaced, forgotten
 /// or expired (their keys carry an `@...` suffix).
 pub async fn key_known(pool: &SqlitePool, key: &str) -> Result<bool> {
-    let found: Option<i64> = sqlx::query_scalar(
-        "SELECT 1 FROM memory WHERE key = ?1 OR substr(key, 1, length(?1) + 1) = ?1 || '@' LIMIT 1",
-    )
+    let found: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT 1 FROM memory WHERE key = ?1 OR {} LIMIT 1",
+        history_of("?1")
+    )))
     .bind(key)
     .fetch_optional(pool)
     .await?;
@@ -1026,19 +1042,18 @@ pub async fn key_known(pool: &SqlitePool, key: &str) -> Result<bool> {
 }
 
 /// Audit helper: list every archived row that ever held this key (the
-/// dashboard's "what did you used to think" view). Walks the
-/// `@archived:` / `@reactivated:` suffixes via prefix LIKE.
+/// dashboard's "what did you used to think" view): those under the key
+/// itself and its history ([`history_of`]).
 pub async fn list_archived_for_key(pool: &SqlitePool, key: &str) -> Result<Vec<Entry>> {
-    let prefix_pattern = format!("{key}@%");
-    let rows: Vec<EntryRow> = sqlx::query_as::<_, EntryRow>(
+    let rows: Vec<EntryRow> = sqlx::query_as::<_, EntryRow>(sqlx::AssertSqlSafe(format!(
         "SELECT id, key, value, kind, source, ttl_days, archived_at, created_at, updated_at, \
                 recall_count, last_recalled_at, supersedes_id, visibility, suggested_public \
          FROM memory \
-         WHERE archived_at IS NOT NULL AND (key = ?1 OR key LIKE ?2) \
+         WHERE archived_at IS NOT NULL AND (key = ?1 OR {}) \
          ORDER BY archived_at DESC",
-    )
+        history_of("?1")
+    )))
     .bind(key)
-    .bind(prefix_pattern)
     .fetch_all(pool)
     .await?;
     Ok(rows.into_iter().map(Entry::from).collect())
@@ -1700,6 +1715,38 @@ mod tests {
         assert_eq!(second.id, first.id, "same row");
         assert_eq!(second.created_at, first.created_at);
         assert!(second.updated_at >= first.updated_at);
+    }
+
+    #[tokio::test]
+    async fn a_key_with_an_at_sign_is_not_another_key_s_history() {
+        let pool = connect_in_memory().await.expect("connect");
+        remember(&pool, ev("contact@work", "v1"))
+            .await
+            .expect("remember");
+        remember(&pool, ev("contact@work", "v2"))
+            .await
+            .expect("remember");
+        assert!(!key_known(&pool, "contact").await.expect("known"));
+        assert!(
+            list_archived_for_key(&pool, "contact")
+                .await
+                .expect("history")
+                .is_empty()
+        );
+        let added = add_new(&pool, ev("contact", "v")).await.expect("add");
+        assert!(added.is_some());
+        assert!(key_known(&pool, "contact@work").await.expect("known"));
+        let history = list_archived_for_key(&pool, "contact@work")
+            .await
+            .expect("history");
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].value, "v1");
+        assert!(forget(&pool, "contact").await.expect("forget"));
+        let history = list_archived_for_key(&pool, "contact")
+            .await
+            .expect("history");
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].value, "v");
     }
 
     #[tokio::test]

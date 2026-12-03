@@ -311,10 +311,18 @@ function Memory({ id }: { id: string }) {
         </Tile>
         <Tile size="s" icon={Moon} label="dreaming" sheet={false} onOpen={() => router.push(`/agent/settings?id=${id}#memory`)}>
           <span className="datum datum-words">
-            {dreaming?.last_ran_at ? dreamingAgo(dreaming.last_ran_at) : dreaming ? "not yet" : "—"}
+            {dreaming?.running
+              ? "now"
+              : dreaming?.last_ran_at
+                ? dreamingAgo(dreaming.last_ran_at)
+                : dreaming
+                  ? "not yet"
+                  : "—"}
           </span>
           <span className="caption">
-            {dreaming?.last_ran_at
+            {dreaming?.running
+              ? "running"
+              : dreaming?.last_ran_at
               ? changeCount((dreaming.last_changes?.length ?? 0) + (dreaming.last_page_changes?.length ?? 0))
               : "\u00a0"}
           </span>

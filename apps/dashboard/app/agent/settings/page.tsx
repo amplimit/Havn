@@ -421,7 +421,9 @@ function Settings({ id }: { id: string }) {
           <span className="caption">
             {summary.dreaming === undefined
               ? ""
-              : summary.dreaming.last_ran_at
+              : summary.dreaming.running
+                ? "dreaming now"
+                : summary.dreaming.last_ran_at
                 ? `dreaming ${ago(summary.dreaming.last_ran_at)}${changesNote(summary.dreaming)}`
                 : "dreaming has not run yet"}
           </span>
