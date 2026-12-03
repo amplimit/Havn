@@ -40,7 +40,7 @@ use tokio::sync::Mutex;
 use tracing::warn;
 
 use crate::agent_registry::AgentRegistry;
-use crate::egress_tls::Place;
+use crate::egress_tls::{Place, Places};
 use crate::keyring::KeyRing;
 
 pub const TOOL_NAME: &str = "secret_request";
@@ -202,7 +202,7 @@ impl SecretStore {
                     name: format!("mcp:{server}"),
                     placeholder: token.placeholder.clone(),
                     value,
-                    places: Vec::new(),
+                    places: Places::Credential,
                 });
             }
         }
@@ -210,7 +210,8 @@ impl SecretStore {
     }
 
     /// The agent's secrets bound to `host`, with their values and where
-    /// they go. One whose places do not read goes nowhere.
+    /// they go. One whose places do not read goes nowhere, its value still
+    /// hidden and its placeholder refused.
     async fn secrets_bound(&self, agent_id: AgentId, host: &str) -> Vec<crate::egress_tls::Bound> {
         let rows = match agent_secrets::list(&self.db, agent_id).await {
             Ok(rows) => rows,
@@ -219,15 +220,15 @@ impl SecretStore {
                 return Vec::new();
             }
         };
-        let names: Vec<(String, Vec<Place>)> = rows
+        let names: Vec<(String, Places)> = rows
             .into_iter()
             .filter(|row| row.hosts.iter().any(|bound| bound == host))
-            .filter_map(|row| match read_places(&row.places) {
-                Ok(places) => Some((row.name, places)),
-                Err(e) => {
+            .map(|row| {
+                let places = read_places(&row.places).unwrap_or_else(|e| {
                     warn!(%agent_id, secret = %row.name, error = %e, "a secret's places do not read: it goes nowhere");
-                    None
-                }
+                    Places::Unreadable
+                });
+                (row.name, places)
             })
             .collect();
         if names.is_empty() {
@@ -689,8 +690,15 @@ pub fn check_places(raw: &[String]) -> Result<Vec<String>, String> {
 }
 
 /// The places kept for a secret.
-fn read_places(kept: &[String]) -> Result<Vec<Place>, String> {
-    kept.iter().map(|text| Place::parse(text)).collect()
+fn read_places(kept: &[String]) -> Result<Places, String> {
+    if kept.is_empty() {
+        return Ok(Places::Credential);
+    }
+    let places = kept
+        .iter()
+        .map(|text| Place::parse(text))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Places::Named(places))
 }
 
 /// Bytes an agent's secrets may take in all, as JSON escapes them in the
@@ -1023,13 +1031,13 @@ pub async fn run_request(
                 .flatten()
                 .map(|row| (row.hosts, row.places))
                 .unwrap_or_default();
-            let places = if places.is_empty() {
-                "where a credential goes: Authorization, a header that carries keys (such as \
-                 X-Api-Key) or a query parameter named as one (such as api_key), as all of its \
-                 value"
-                    .to_string()
-            } else {
-                format!("in {}", places.join(", "))
+            let places = match read_places(&places) {
+                Ok(Places::Named(_)) => format!("in {}", places.join(", ")),
+                Ok(_) => "where a credential goes: Authorization, a header that carries keys \
+                          (such as X-Api-Key) or a query parameter named as one (such as \
+                          api_key), as all of its value"
+                    .to_string(),
+                Err(_) => "in no place until the owner saves where it goes again".to_string(),
             };
             if hosts.is_empty() {
                 " Your secrets are protected, and this one is bound to no host: what you hold \
@@ -1193,7 +1201,28 @@ mod tests {
         assert_eq!(bound.len(), 1);
         assert_eq!(bound[0].value, "ghp_0123456789");
         assert_eq!(bound[0].placeholder, held.values["github"]);
+        assert_eq!(bound[0].places, Places::Credential);
         assert!(store.bound(guarded.id, "evil.example.com").await.is_empty());
+
+        // Places as the owner named them; kept ones that do not read, none.
+        assert!(
+            agent_secrets::set_places(&db, guarded.id, "github", &["query access_key".into()])
+                .await
+                .expect("places")
+        );
+        let bound = store.bound(guarded.id, "api.github.com").await;
+        assert_eq!(
+            bound[0].places,
+            Places::Named(vec![Place::Query("access_key".into())])
+        );
+        sqlx::query("UPDATE agent_secrets SET places = '[\"body x\"]' WHERE agent_id = ?1")
+            .bind(guarded.id.to_string())
+            .execute(&db)
+            .await
+            .expect("places that do not read");
+        let bound = store.bound(guarded.id, "api.github.com").await;
+        assert_eq!(bound.len(), 1, "still hidden in what the host sends back");
+        assert_eq!(bound[0].places, Places::Unreadable);
 
         // Unprotected, the runtime holds the value and the proxy opens nothing.
         let given = store

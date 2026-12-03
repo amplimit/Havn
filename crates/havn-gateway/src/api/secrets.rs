@@ -670,6 +670,16 @@ mod tests {
             .await;
             assert!(matches!(bad, Err(ApiError::BadRequest(_))), "{wrong}");
         }
+        let nine: Vec<String> = (0..9).map(|i| format!("query q{i}")).collect();
+        let nine: Vec<&str> = nine.iter().map(String::as_str).collect();
+        let many = put_places(
+            State(state.clone()),
+            owner.clone(),
+            Path((id.clone(), "telegram".into())),
+            places(&nine),
+        )
+        .await;
+        assert!(matches!(many, Err(ApiError::BadRequest(_))));
         let stranger = put_places(
             State(state.clone()),
             other,
