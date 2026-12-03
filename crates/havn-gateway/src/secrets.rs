@@ -19,7 +19,10 @@
 //! puts the value in place of the placeholder only in HTTPS requests to
 //! the hosts the secret is bound to ([`SecretStore::bound`]). It applies
 //! from the agent's next start, as its network and its tools' trust of the
-//! proxy's CA are set then.
+//! proxy's CA are set then. The OAuth access tokens of its remote MCP
+//! servers are held the same way (issue #412): a placeholder each, which
+//! the proxy puts the token in for, as it is then, in requests to the
+//! server's host.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -63,6 +66,16 @@ const RESERVED_ENV: [&str; 8] = [
 
 type Values = BTreeMap<String, String>;
 
+/// What an agent's runtime was given when it started.
+#[derive(Debug, Clone, Default)]
+struct Held {
+    /// Placeholders, not values.
+    protected: bool,
+    /// While protected, the remote MCP servers whose OAuth token it holds a
+    /// placeholder for: each one's URL and host.
+    oauth: BTreeMap<String, (String, String)>,
+}
+
 /// The agents' secrets: the database, and the values decrypted so far.
 #[derive(Clone)]
 pub struct SecretStore {
@@ -75,10 +88,9 @@ pub struct SecretStore {
     oauth: crate::mcp_oauth::OAuthGrants,
     /// Policies are clamped to their owners' (`trust_header`).
     multi_user: bool,
-    /// Per agent, whether its runtime was given placeholders when it
-    /// started: what it is sent, and what the proxy puts values in for,
-    /// until it starts again.
-    started: Arc<std::sync::Mutex<HashMap<AgentId, bool>>>,
+    /// Per agent, what its runtime was given when it started: what it is
+    /// sent, and what the proxy puts values in for, until it starts again.
+    started: Arc<std::sync::Mutex<HashMap<AgentId, Held>>>,
     /// The egress proxy's CA, which protected agents' tools trust; `None`
     /// when the proxy cannot open connections.
     egress_ca: Option<String>,
@@ -118,7 +130,7 @@ impl SecretStore {
         self.egress_ca.is_some()
     }
 
-    fn started(&self) -> std::sync::MutexGuard<'_, HashMap<AgentId, bool>> {
+    fn started(&self) -> std::sync::MutexGuard<'_, HashMap<AgentId, Held>> {
         self.started
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -127,15 +139,36 @@ impl SecretStore {
     /// Whether the agent's runtime was given placeholders when it last
     /// started; `None` when it has not started since the gateway did.
     pub fn protected_now(&self, agent_id: AgentId) -> Option<bool> {
-        self.started().get(&agent_id).copied()
+        self.started().get(&agent_id).map(|held| held.protected)
     }
 
     /// The agent's secrets the egress proxy puts in requests to `host`:
-    /// none unless its runtime holds placeholders.
+    /// none unless its runtime holds placeholders. With them, the OAuth
+    /// access tokens of its remote MCP servers at `host`, as they are now.
     pub async fn bound(&self, agent_id: AgentId, host: &str) -> Vec<crate::egress_tls::Bound> {
-        if self.protected_now(agent_id) != Some(true) {
+        let held = self.started().get(&agent_id).cloned();
+        let Some(held) = held.filter(|held| held.protected) else {
             return Vec::new();
+        };
+        let mut bound = self.secrets_bound(agent_id, host).await;
+        for (server, (url, at)) in &held.oauth {
+            if at != host {
+                continue;
+            }
+            if let Some(value) = self.oauth.access_token(agent_id, server, url).await {
+                let name = oauth_name(server);
+                bound.push(crate::egress_tls::Bound {
+                    placeholder: placeholder(agent_id, &name),
+                    name,
+                    value,
+                });
+            }
         }
+        bound
+    }
+
+    /// The agent's secrets bound to `host`, with their values.
+    async fn secrets_bound(&self, agent_id: AgentId, host: &str) -> Vec<crate::egress_tls::Bound> {
         let rows = match agent_secrets::list(&self.db, agent_id).await {
             Ok(rows) => rows,
             Err(e) => {
@@ -171,33 +204,57 @@ impl SecretStore {
             .collect()
     }
 
-    /// What the runtime gets of `values`: themselves, or placeholders and
-    /// the CA its tools then trust.
+    /// What the runtime gets of `values` and `mcp_tokens`: themselves, or
+    /// placeholders and the CA its tools then trust; and what it then holds.
     fn runtime_secrets(
         &self,
         agent: &Agent,
         values: Values,
         protect: bool,
         mcp_tokens: BTreeMap<String, havn_proto::McpToken>,
-    ) -> Secrets {
-        let (values, egress_ca) = if protect {
-            let held = values
+    ) -> (Secrets, Held) {
+        let mut held = Held {
+            protected: protect,
+            oauth: BTreeMap::new(),
+        };
+        let (values, mcp_tokens, egress_ca) = if protect {
+            let values = values
                 .into_keys()
                 .map(|name| {
-                    let held = placeholder(agent.id, &name);
-                    (name, held)
+                    let placed = placeholder(agent.id, &name);
+                    (name, placed)
                 })
                 .collect();
-            (held, self.egress_ca.clone())
+            let mut placed = BTreeMap::new();
+            for (server, token) in mcp_tokens {
+                // A token whose host cannot be read is not given at all.
+                let Some(host) = url::Url::parse(&token.url)
+                    .ok()
+                    .and_then(|url| url.host_str().map(str::to_ascii_lowercase))
+                else {
+                    continue;
+                };
+                held.oauth.insert(server.clone(), (token.url.clone(), host));
+                let access_token = placeholder(agent.id, &oauth_name(&server));
+                placed.insert(
+                    server,
+                    havn_proto::McpToken {
+                        url: token.url,
+                        access_token,
+                    },
+                );
+            }
+            (values, placed, self.egress_ca.clone())
         } else {
-            (values, None)
+            (values, mcp_tokens, None)
         };
-        Secrets {
+        let secrets = Secrets {
             values,
             shell_env: shell_env(&agent.config),
             mcp_tokens,
             egress_ca,
-        }
+        };
+        (secrets, held)
     }
 
     /// Resolve agents' policies as a multi-user gateway does.
@@ -408,10 +465,11 @@ impl SecretStore {
             }
         };
         let protect = protected(&agent.config);
-        self.started().insert(agent.id, protect);
         let own = own_mcp_servers(&agent.config, policy);
         let tokens = self.oauth.tokens(agent.id, policy, &own).await;
-        self.runtime_secrets(agent, values, protect, tokens)
+        let (secrets, held) = self.runtime_secrets(agent, values, protect, tokens);
+        self.started().insert(agent.id, held);
+        secrets
     }
 
     /// Send the running runtime of `agent_id` its secrets again, after a
@@ -447,7 +505,10 @@ impl SecretStore {
         let protect = self
             .protected_now(agent_id)
             .unwrap_or_else(|| protected(&agent.config));
-        let secrets = self.runtime_secrets(&agent, values, protect, tokens);
+        let (secrets, held) = self.runtime_secrets(&agent, values, protect, tokens);
+        if let Some(was) = self.started().get_mut(&agent_id) {
+            *was = held;
+        }
         if let Err(e) = registry
             .send(agent_id, GatewayToAgent::Secrets(secrets))
             .await
@@ -478,6 +539,12 @@ pub fn protected(config: &serde_json::Value) -> bool {
             .get("protect_secrets")
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false)
+}
+
+/// The name a remote MCP server's OAuth token is held under while the
+/// agent's secrets are protected: not a secret's name, which has no `:`.
+fn oauth_name(server: &str) -> String {
+    format!("mcp:{server}")
 }
 
 /// What the agent holds in place of its secret `name` while its secrets
@@ -1300,6 +1367,91 @@ mod tests {
             started.elapsed()
         );
         assert_eq!(secrets.mcp_tokens["slow"].access_token, "oauth-access-slow");
+    }
+
+    #[tokio::test]
+    async fn a_protected_runtime_holds_a_placeholder_for_an_oauth_token() {
+        let db = havn_db::connect_in_memory().await.expect("db");
+        let server = havn_core::McpServerConfig {
+            url: "https://mcp.notion.com/mcp".into(),
+            auth: havn_core::McpAuth::Oauth(havn_core::McpOAuthConfig::default()),
+            ..Default::default()
+        };
+        let config = json!({
+            "protect_secrets": true,
+            "policy": {"mcp_servers": {"notion": serde_json::to_value(&server).expect("json")}},
+        });
+        let a = agent(&db, config).await;
+        let store = SecretStore::new(db.clone(), Some(KeyRing::from_passphrase("test-key")))
+            .with_egress_ca(Some("CA PEM".into()));
+        let mut policy = havn_core::Policy::default();
+        policy.permissions.can_access_network = true;
+        policy.network_policy.egress_allowed = true;
+        policy.mcp_servers = HashMap::from([("notion".to_string(), server)]);
+        store
+            .oauth()
+            .keep_for_test(
+                a.id,
+                "notion",
+                "https://mcp.notion.com/mcp",
+                "oauth-access-1",
+                0,
+            )
+            .await;
+        assert!(store.bound(a.id, "mcp.notion.com").await.is_empty());
+        let held = store.for_runtime(&a, &policy).await;
+        let token = &held.mcp_tokens["notion"];
+        assert_eq!(token.url, "https://mcp.notion.com/mcp");
+        assert_eq!(token.access_token, placeholder(a.id, "mcp:notion"));
+        let bound = store.bound(a.id, "mcp.notion.com").await;
+        assert_eq!(bound.len(), 1);
+        assert_eq!(bound[0].value, "oauth-access-1");
+        assert_eq!(bound[0].placeholder, token.access_token);
+        assert!(store.bound(a.id, "notion.com").await.is_empty());
+        // Refreshed, the proxy puts in the token as it is now; the runtime
+        // keeps its placeholder.
+        store
+            .oauth()
+            .keep_for_test(
+                a.id,
+                "notion",
+                "https://mcp.notion.com/mcp",
+                "oauth-access-2",
+                0,
+            )
+            .await;
+        assert_eq!(
+            store.bound(a.id, "mcp.notion.com").await[0].value,
+            "oauth-access-2"
+        );
+        // Connected again for another URL, or gone: nothing is put in.
+        store
+            .oauth()
+            .keep_for_test(
+                a.id,
+                "notion",
+                "https://mcp.notion.com/v2",
+                "oauth-access-3",
+                0,
+            )
+            .await;
+        assert!(store.bound(a.id, "mcp.notion.com").await.is_empty());
+
+        // Unprotected, the runtime holds the token itself.
+        let open = agent(&db, json!({"policy": a.config["policy"].clone()})).await;
+        store
+            .oauth()
+            .keep_for_test(
+                open.id,
+                "notion",
+                "https://mcp.notion.com/mcp",
+                "oauth-open",
+                0,
+            )
+            .await;
+        let given = store.for_runtime(&open, &policy).await;
+        assert_eq!(given.mcp_tokens["notion"].access_token, "oauth-open");
+        assert!(store.bound(open.id, "mcp.notion.com").await.is_empty());
     }
 
     #[tokio::test]

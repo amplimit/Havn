@@ -4553,7 +4553,7 @@ function SecretsEditor({ agentId }: { agentId: string }) {
                       : " · no shell variable gets it"}
                   </span>
                 </div>
-                {protection.on && (
+                {(protection.on || protection.running === true) && (
                   <div className="mt-1 flex flex-wrap items-center gap-2">
                     <input
                       className="input font-mono text-xs"

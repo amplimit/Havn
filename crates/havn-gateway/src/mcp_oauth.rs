@@ -819,6 +819,19 @@ impl OAuthGrants {
             .collect()
     }
 
+    /// The access token of `server`'s grant as it is now, while the grant
+    /// is for `url`: what the egress proxy puts in for a protected agent
+    /// (issue #412), refreshed or not.
+    pub async fn access_token(&self, agent_id: AgentId, server: &str, url: &str) -> Option<String> {
+        let slot = self.slot(agent_id).await;
+        let mut held = slot.lock().await;
+        self.loaded(agent_id, &mut held)
+            .await
+            .get(server)
+            .filter(|grant| grant.url == url)
+            .and_then(Grant::access_token)
+    }
+
     /// Each connected server's OAuth, by name.
     pub async fn status(&self, agent_id: AgentId) -> BTreeMap<String, OAuthStatus> {
         match agent_secrets::oauth_list(&self.db, agent_id).await {
