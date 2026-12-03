@@ -29,7 +29,8 @@ pub struct ModelsView {
 #[derive(Debug, Serialize)]
 pub struct EndpointView {
     pub name: String,
-    /// The built-in provider whose API it speaks: `anthropic` or `openai`.
+    /// The built-in provider whose API it speaks (`anthropic`, `openai`),
+    /// or `claude-cli`.
     pub api: &'static str,
 }
 
@@ -428,6 +429,7 @@ mod tests {
             crate::config::Endpoint {
                 api: crate::config::EndpointApi::Openai,
                 base_url: "http://127.0.0.1:11434/v1".into(),
+                command: None,
             },
         );
         state.llm = Arc::new(llm);

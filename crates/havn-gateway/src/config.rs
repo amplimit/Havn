@@ -818,21 +818,45 @@ impl LlmConfig {
 
 pub const DEFAULT_MAX_TOKENS_CEILING: u32 = 128_000;
 
-/// An `[llm.endpoints]` entry: the API it speaks and where.
+/// An `[llm.endpoints]` entry: the API it speaks and where; for
+/// `claude-cli`, the command run in place of a URL.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Endpoint {
     pub api: EndpointApi,
+    /// Every API's but `claude-cli`'s.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub base_url: String,
+    /// `claude-cli` only: the `claude` command, by name on `PATH` or by
+    /// absolute path; `claude` when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+}
+
+impl Endpoint {
+    /// Where a call goes: the URL, or for `claude-cli` the command.
+    #[must_use]
+    pub fn target(&self) -> &str {
+        match self.api {
+            EndpointApi::ClaudeCli => self
+                .command
+                .as_deref()
+                .unwrap_or(crate::llm_proxy::claude_cli::DEFAULT_COMMAND),
+            _ => &self.base_url,
+        }
+    }
 }
 
 /// The APIs an endpoint may speak: those of the built-in providers of the
-/// same names.
+/// same names, and `claude-cli`, the `claude` command the gateway's user
+/// signed in to (issue #382).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum EndpointApi {
     Anthropic,
     Openai,
+    #[serde(rename = "claude-cli")]
+    ClaudeCli,
 }
 
 impl EndpointApi {
@@ -841,6 +865,7 @@ impl EndpointApi {
         match self {
             Self::Anthropic => "anthropic",
             Self::Openai => "openai",
+            Self::ClaudeCli => "claude-cli",
         }
     }
 }
@@ -883,6 +908,28 @@ impl Endpoints {
                      {MAX_ENDPOINT_NAME} lowercase letters, digits, - or _"
                 );
             }
+            if endpoint.api == EndpointApi::ClaudeCli {
+                if !endpoint.base_url.is_empty() {
+                    anyhow::bail!(
+                        "[llm.endpoints] {name} runs the claude command: it takes `command` (a \
+                         name on PATH or an absolute path), not base_url"
+                    );
+                }
+                if let Some(command) = &endpoint.command
+                    && !is_command(command)
+                {
+                    anyhow::bail!(
+                        "[llm.endpoints] {name} command = {command:?} must be a command's name \
+                         on PATH, such as claude, or an absolute path, without spaces"
+                    );
+                }
+                continue;
+            }
+            if endpoint.command.is_some() {
+                anyhow::bail!(
+                    "[llm.endpoints] {name} takes base_url: `command` is for api = \"claude-cli\""
+                );
+            }
             let Some(normalized) = normalized_base_url(&endpoint.base_url) else {
                 anyhow::bail!(
                     "[llm.endpoints] {name} base_url = {:?} must be an http(s) URL without \
@@ -894,6 +941,22 @@ impl Endpoints {
         }
         Ok(())
     }
+}
+
+/// Whether `command` names a command to run: a name of letters, digits,
+/// `.`, `_` or `-`, or an absolute path of those and `/`.
+fn is_command(command: &str) -> bool {
+    let name_char = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-');
+    !command.is_empty()
+        && command.len() <= 4096
+        && if let Some(path) = command.strip_prefix('/') {
+            !path.is_empty()
+                && path
+                    .split('/')
+                    .all(|part| !part.is_empty() && part != ".." && part.chars().all(name_char))
+        } else {
+            !command.starts_with('-') && command.chars().all(name_char)
+        }
 }
 
 /// Most characters of an endpoint's name after its first letter.
@@ -1868,6 +1931,53 @@ mod tests {
         ] {
             let p = write_tmp_config(bad);
             assert!(GatewayConfig::load_from(&p).is_err(), "{bad}");
+            let _ = std::fs::remove_file(&p);
+        }
+    }
+
+    #[test]
+    fn a_claude_cli_endpoint_runs_a_command_not_a_url() {
+        let p = write_tmp_config(
+            "[llm.endpoints.claude]\napi = \"claude-cli\"\n\n\
+             [llm.endpoints.max]\napi = \"claude-cli\"\ncommand = \"/home/me/.local/bin/claude\"\n\n\
+             [[llm.models]]\nid = \"claude:sonnet\"\n",
+        );
+        let cfg = GatewayConfig::load_from(&p).expect("load");
+        let claude = cfg.llm.endpoints.get("claude").expect("claude");
+        assert_eq!(claude.api, EndpointApi::ClaudeCli);
+        assert_eq!(claude.target(), "claude");
+        assert_eq!(
+            cfg.llm.endpoints.get("max").expect("max").target(),
+            "/home/me/.local/bin/claude"
+        );
+        assert_eq!(cfg.llm.endpoints.api_of("claude"), Some("claude-cli"));
+        let _ = std::fs::remove_file(&p);
+
+        for bad in [
+            "[llm.endpoints.claude]\napi = \"claude-cli\"\nbase_url = \"http://127.0.0.1:9000\"\n",
+            "[llm.endpoints.claude]\napi = \"claude-cli\"\ncommand = \"claude --bare\"\n",
+            "[llm.endpoints.claude]\napi = \"claude-cli\"\ncommand = \"-p\"\n",
+            "[llm.endpoints.claude]\napi = \"claude-cli\"\ncommand = \"bin/claude\"\n",
+            "[llm.endpoints.claude]\napi = \"claude-cli\"\ncommand = \"/opt/../claude\"\n",
+            "[llm.endpoints.claude]\napi = \"claude-cli\"\ncommand = \"\"\n",
+            "[llm.endpoints.ollama]\napi = \"openai\"\nbase_url = \"http://127.0.0.1:9000\"\ncommand = \"claude\"\n",
+        ] {
+            let p = write_tmp_config(bad);
+            let msg = format!("{:#}", GatewayConfig::load_from(&p).expect_err(bad));
+            assert!(msg.contains("[llm.endpoints]"), "{msg}");
+            let _ = std::fs::remove_file(&p);
+        }
+
+        // Its models are names `claude --model` takes, thought by effort.
+        for bad in [
+            "[[llm.models]]\nid = \"claude:--bare\"\n",
+            "[[llm.models]]\nid = \"claude:sonnet\"\nthinking = { style = \"toggle\" }\n",
+        ] {
+            let p = write_tmp_config(&format!(
+                "[llm.endpoints.claude]\napi = \"claude-cli\"\n\n{bad}"
+            ));
+            let msg = format!("{:#}", GatewayConfig::load_from(&p).expect_err(bad));
+            assert!(msg.contains("claude-cli model"), "{msg}");
             let _ = std::fs::remove_file(&p);
         }
     }

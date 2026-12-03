@@ -197,6 +197,15 @@ impl ThinkingSpec {
 
     /// `api` is the API the model's provider speaks.
     fn validate(&self, id: &str, api: Option<&str>) -> anyhow::Result<()> {
+        // `claude` takes an effort; its current models cannot stop thinking.
+        if api == Some(crate::llm_proxy::claude_cli::ClaudeCliProvider::NAME)
+            && self.style != ThinkingStyle::Effort
+        {
+            anyhow::bail!(
+                "[[llm.models]] {id:?}: a claude-cli model takes thinking by effort only, as \
+                 `claude --effort` does"
+            );
+        }
         match self.style {
             ThinkingStyle::Effort => {
                 if self.levels.is_empty() || self.levels.len() > MAX_CHOICES {
@@ -631,6 +640,16 @@ impl ModelCatalog {
                 anyhow::bail!(
                     "[[llm.models]] {:?}: video = true is for OpenRouter and Gemini models, the \
                      only ones sent videos",
+                    entry.id
+                );
+            }
+            if api == Some(crate::llm_proxy::claude_cli::ClaudeCliProvider::NAME)
+                && let Some((_, model)) = split
+                && !crate::llm_proxy::claude_cli::is_model_name(model)
+            {
+                anyhow::bail!(
+                    "[[llm.models]] {:?}: a claude-cli model is an alias or a model's name, of \
+                     letters, digits, `.`, `_`, `-`, `[` and `]`",
                     entry.id
                 );
             }
@@ -1625,6 +1644,7 @@ mod tests {
             Endpoint {
                 api: EndpointApi::Openai,
                 base_url: "http://127.0.0.1:11434/v1".into(),
+                command: None,
             },
         );
         endpoints.0.insert(
@@ -1632,6 +1652,7 @@ mod tests {
             Endpoint {
                 api: EndpointApi::Anthropic,
                 base_url: "http://10.0.0.5:8000".into(),
+                command: None,
             },
         );
         let c = catalog(&["ollama:qwen3", "anthropic:claude-opus-4-7"], None);
