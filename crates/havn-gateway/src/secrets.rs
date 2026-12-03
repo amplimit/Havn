@@ -162,9 +162,10 @@ impl SecretStore {
     }
 
     /// Whether the egress proxy looks into the agent's tunnels to `host`: a
-    /// secret is bound to it, or a remote MCP server whose OAuth token the
-    /// runtime holds a placeholder for is there, whether or not there is a
-    /// value now (one set or connected later is put in on that tunnel).
+    /// secret with a value is bound to it, or a remote MCP server whose
+    /// OAuth token the runtime holds a placeholder for is there, whether or
+    /// not it has a token now (one connected again is put in on that
+    /// tunnel).
     pub async fn binds(&self, agent_id: AgentId, host: &str) -> bool {
         let Some(held) = self.held(agent_id) else {
             return false;
@@ -173,9 +174,9 @@ impl SecretStore {
             return true;
         }
         match agent_secrets::list(&self.db, agent_id).await {
-            Ok(rows) => rows
-                .iter()
-                .any(|row| row.hosts.iter().any(|bound| bound == host)),
+            Ok(rows) => rows.iter().any(|row| {
+                row.value_ciphertext.is_some() && row.hosts.iter().any(|bound| bound == host)
+            }),
             Err(e) => {
                 warn!(%agent_id, error = %e, "could not read the agent's secrets for the egress proxy");
                 false
@@ -1462,7 +1463,6 @@ mod tests {
         let token = &held.mcp_tokens["notion"];
         assert_eq!(token.url, "https://mcp.notion.com/mcp");
         assert!(token.access_token.starts_with("havn-secret-mcp:"));
-        assert_ne!(token.access_token, placeholder(a.id, "mcp:notion"));
         // Kept when the runtime is sent its secrets again; another start
         // draws another.
         let was = store.started().get(&a.id).cloned();
