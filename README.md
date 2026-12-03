@@ -668,23 +668,24 @@ id = "ollama:qwen3:8b"
 context_window = 32768          # what the server was started with
 ```
 
-**Claude Code as a model.** An endpoint of `api = "claude-cli"` answers with the `claude` command (Claude Code), signed in with the plan of whoever ran `claude /login` on the gateway's host as the user the gateway runs as (`sudo -u <that user> claude`, then `/login`). It takes `command` instead of `base_url`: a name on `PATH` (`claude` when unset) or an absolute path. Havn only runs the command: whether a plan allows its use by an agent, for every conversation the agent has, is for the one who signed in to judge, under [Anthropic's terms for Claude Code](https://code.claude.com/docs/en/legal-and-compliance). The model is the part after the endpoint's name: an alias (`sonnet`, `opus`, `haiku`) or a model's full name; with `thinking = { style = "effort" }` in its entry, the level a chat picks is passed as `--effort`.
+**Claude Code as a model.** An endpoint of `api = "claude-cli"` answers with the `claude` command (Claude Code), signed in with the plan of whoever ran `claude /login` on the gateway's host as the user the gateway runs as (root for the reference unit: `sudo claude`, then `/login`). It takes `command` instead of `base_url`: a name on `PATH` (`claude` when unset) or an absolute path. The gateway's `PATH` under systemd does not hold `~/.local/bin`, where Claude Code's installer puts it, so give that path (`/root/.local/bin/claude`); one installed with npm also needs `node` on that `PATH`. Havn only runs the command: whether a plan allows its use by an agent, for every conversation the agent has, is for the one who signed in to judge, under [Anthropic's terms for Claude Code](https://code.claude.com/docs/en/legal-and-compliance). The model is the part after the endpoint's name: an alias (`sonnet`, `opus`, `haiku`) or a model's full name (letters, digits, `.`, `_`, `-`, `[`, `]`). Thinking is set by effort only (`thinking = { style = "effort", levels = ["low", "medium", "high"] }`, levels `claude --effort` takes); the level a chat picks is passed as `--effort`, and off sends none, which does not stop a current model from thinking.
 
-Each call runs `claude -p` once, in an empty directory of its own, removed after it:
-- as a model only: none of Claude Code's own tools, MCP servers, skills or memory, and none of the user's settings (`--setting-sources project,local`), with the agent's prompt in place of Claude Code's;
-- with no environment but what the command needs (`HOME`, `PATH`, the locale, proxies, `CLAUDE_CONFIG_DIR`): never `HAVN_AGE_KEY`, nor `ANTHROPIC_API_KEY` or another key, which would take the place of the sign-in;
-- text only: the agent's tools are described in the system prompt and the conversation so far is sent as one message; the calls the model writes come back as tool calls, run by the agent as any other model's are, and are not shown while they are written. Images, audio and other files are not sent (the model is told one is not shown), so a `claude-cli` model is not offered for transcription or video.
+Each call runs `claude -p` in a directory of its own under the gateway user's cache (`~/.cache/havn/claude-runs`, `0700`, removed after it; one left by a gateway stopped meanwhile is removed at the next call):
+- as a model only: none of Claude Code's own tools, MCP servers, skills, slash commands or memory, no `CLAUDE.md` of any directory, and none of the user's or a project's settings (`--setting-sources local`), with the agent's prompt in place of Claude Code's;
+- with no environment but what the command needs (`HOME`, `PATH`, the locale, proxies and CA files, `CLAUDE_CONFIG_DIR`), the agent's output limit as `CLAUDE_CODE_MAX_OUTPUT_TOKENS`, and its own updates off: never `HAVN_AGE_KEY`, nor `ANTHROPIC_API_KEY` or another key, which would take the place of the sign-in;
+- text only: the agent's tools are described in the system prompt and the conversation so far is sent as one message, each turn between tags that end in a random word, so a page or a tool's output the agent read cannot pass for a turn of its own; the calls the model writes come back as tool calls, run by the agent as any other model's are, and are not shown while they are written. Images, audio and other files are not sent (the model is told one is not shown, and images are not read for it), so a `claude-cli` model is not offered for transcription or video.
 
-At most 4 runs go at once on the gateway, as they share one plan's limits, and one may take 15 minutes. A run that hits a limit of the plan is a rate limit until the time it resets, and the chat is told the model is unavailable, with what the command said (the limit and when it resets); a sign-in that is missing or expired is said so, with the command that signs in again. Usage is recorded in tokens as for any model; set no `price` for it, as a plan is not billed by the token.
+At most 4 runs go at once on the gateway, as they share one plan's limits, and one may take 15 minutes; one that gave its answer and does not end is stopped. A run that hits a limit of the plan is a rate limit, said as the command said it, and no run of that command is started until the time it resets: the model's `fallback`, if its entry lists one, answers meanwhile. A sign-in that is missing or expired is said so, with the command that signs in again; a prompt longer than the model takes is said as one, so the chat is shortened. Usage is recorded in tokens as for any model; set no `price` for it, as a plan is not billed by the token, and give the `context_window` the model has under the plan (Claude Code reported 1,000,000 tokens for Sonnet 5.5 on a Max plan); a smaller one only shortens chats sooner.
 
 ```toml
 [llm.endpoints.claude]
 api = "claude-cli"
-# command = "/home/me/.local/bin/claude"
+command = "/root/.local/bin/claude"
 
 [[llm.models]]
 id = "claude:sonnet"
-context_window = 1000000
+context_window = 200000          # or what the plan gives
+thinking = { style = "effort", levels = ["low", "medium", "high"] }
 ```
 
 ### Web search

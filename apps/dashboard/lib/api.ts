@@ -529,10 +529,10 @@ export type ModelsView = {
   endpoints?: ModelEndpoint[];
 };
 
-/** A named endpoint that speaks the API of the built-in provider `api`. */
+/** A named endpoint that speaks the API of the built-in provider `api`, or runs Claude Code. */
 export type ModelEndpoint = {
   name: string;
-  api: "anthropic" | "openai";
+  api: "anthropic" | "openai" | "claude-cli";
 };
 
 export type EmbeddingStatus = {

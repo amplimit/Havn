@@ -3106,7 +3106,11 @@ async fn handle_llm_request(
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .contains(&key);
-            let show = entry.vision.unwrap_or(!refused_before);
+            // A claude-cli model is sent text only: its images would be
+            // read and counted for nothing.
+            let text_only = ctx.llm.endpoints.api_of(entry.provider())
+                == Some(crate::llm_proxy::claude_cli::ClaudeCliProvider::NAME);
+            let show = !text_only && entry.vision.unwrap_or(!refused_before);
             let try_blind = entry.vision.is_none();
             let Some(ring) = ctx.keyring.as_ref() else {
                 let _ = ctx

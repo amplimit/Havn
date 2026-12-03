@@ -877,7 +877,7 @@ async fn complete_through(
     {
         let hint = if status == 401 && route.provider.name() == claude_cli::ClaudeCliProvider::NAME
         {
-            String::new()
+            format!("; {}", claude_cli::SIGN_IN_AGAIN)
         } else if status == 401 {
             format!(
                 "; the endpoint wants a key it takes: add one with `havn credential add llm:{} \

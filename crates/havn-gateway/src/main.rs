@@ -551,7 +551,7 @@ async fn serve() -> anyhow::Result<()> {
         info!(
             endpoint = %name,
             api = endpoint.api.as_str(),
-            url = %endpoint.base_url,
+            url = %endpoint.target(),
             "[llm.endpoints] calls go there"
         );
         if config::is_plaintext_to_another_host(&endpoint.base_url) {

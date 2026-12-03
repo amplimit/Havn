@@ -197,6 +197,15 @@ impl ThinkingSpec {
 
     /// `api` is the API the model's provider speaks.
     fn validate(&self, id: &str, api: Option<&str>) -> anyhow::Result<()> {
+        // `claude` takes an effort; its current models cannot stop thinking.
+        if api == Some(crate::llm_proxy::claude_cli::ClaudeCliProvider::NAME)
+            && self.style != ThinkingStyle::Effort
+        {
+            anyhow::bail!(
+                "[[llm.models]] {id:?}: a claude-cli model takes thinking by effort only, as \
+                 `claude --effort` does"
+            );
+        }
         match self.style {
             ThinkingStyle::Effort => {
                 if self.levels.is_empty() || self.levels.len() > MAX_CHOICES {

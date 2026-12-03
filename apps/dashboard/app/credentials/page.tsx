@@ -62,7 +62,8 @@ export default function CredentialsPage() {
     );
     api.models.get().then(
       (m) => {
-        if (!cancelled) setEndpoints(m.endpoints ?? []);
+        // Claude Code signs in on its own: no key is added for it.
+        if (!cancelled) setEndpoints((m.endpoints ?? []).filter((e) => e.api !== "claude-cli"));
       },
       () => {},
     );
