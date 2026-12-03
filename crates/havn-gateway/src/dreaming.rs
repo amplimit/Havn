@@ -261,7 +261,285 @@ mod tests {
     #![allow(clippy::expect_used, clippy::unwrap_used)]
 
     use super::*;
+    use havn_proto::{AdminOutcome, GatewayToAgent};
+    use havn_spawner::AgentHandle;
     use serde_json::json;
+    use std::sync::{Arc, Mutex};
+
+    /// Each dreaming question a runtime was asked: by whom, whether to
+    /// start, when a pass is due, and what the owner set.
+    type Asked = Arc<Mutex<Vec<(AgentId, bool, Option<DreamingDue>, OwnerSet)>>>;
+
+    /// What a runtime answers: to a question that starts nothing, and to
+    /// one that starts a pass.
+    struct Answers {
+        status: Value,
+        start: Value,
+    }
+
+    fn due_and_starts() -> Answers {
+        Answers {
+            status: json!({"due": true, "running": false}),
+            start: json!({"started": true}),
+        }
+    }
+
+    /// An agent of `owner`'s with `config`, connected, whose runtime notes
+    /// each dreaming question in `asked` and answers it with `answers`.
+    async fn dreaming_agent(
+        state: &AppState,
+        owner: UserId,
+        name: &str,
+        config: Value,
+        answers: Answers,
+        asked: &Asked,
+    ) -> AgentId {
+        let agent = agents::create(
+            &state.db,
+            agents::NewAgent {
+                owner_id: owner,
+                team_id: None,
+                name,
+                config,
+            },
+        )
+        .await
+        .unwrap()
+        .id;
+        state.registry.register(AgentHandle::new(agent, 1)).await;
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        state.registry.attach(agent, tx).await.expect("attach");
+        let rpc = state.admin_rpc.clone();
+        let asked = Arc::clone(asked);
+        tokio::spawn(async move {
+            while let Some(frame) = rx.recv().await {
+                let GatewayToAgent::DataRequest(req) = frame else {
+                    continue;
+                };
+                let DataQuery::Dreaming {
+                    start,
+                    when_due,
+                    owner_set,
+                } = req.query
+                else {
+                    continue;
+                };
+                asked
+                    .lock()
+                    .unwrap()
+                    .push((agent, start, when_due, owner_set));
+                let details = if start {
+                    answers.start.clone()
+                } else {
+                    answers.status.clone()
+                };
+                rpc.resolve(agent, &req.request_id, AdminOutcome::Ok { details })
+                    .await;
+            }
+        });
+        agent
+    }
+
+    /// The questions `agent` was asked: whether each starts a pass, and
+    /// what the owner set sent with it.
+    fn asked_of(asked: &Asked, agent: AgentId) -> Vec<(bool, OwnerSet)> {
+        asked
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(id, ..)| *id == agent)
+            .map(|(_, start, _, owner_set)| (*start, owner_set.clone()))
+            .collect()
+    }
+
+    async fn started_audited(state: &AppState, agent: AgentId) -> Vec<audit::AuditEntry> {
+        audit::of_agent(&state.db, agent, "memory.dreaming.started")
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_pass_starts_where_one_is_due_and_none_is_running() {
+        let (state, owner) = crate::auth::tests::state_with(false).await;
+        let someone = havn_db::repo::users::create(
+            &state.db,
+            havn_db::repo::users::NewUser {
+                display_name: "someone",
+            },
+        )
+        .await
+        .unwrap()
+        .id;
+        let asked = Asked::default();
+        let due = dreaming_agent(&state, owner, "due", json!({}), due_and_starts(), &asked).await;
+        let rested = dreaming_agent(
+            &state,
+            owner,
+            "rested",
+            json!({}),
+            Answers {
+                status: json!({"due": false}),
+                start: json!({"started": true}),
+            },
+            &asked,
+        )
+        .await;
+        let running = dreaming_agent(
+            &state,
+            owner,
+            "running",
+            json!({}),
+            Answers {
+                status: json!({"due": true, "running": true}),
+                start: json!({"started": true}),
+            },
+            &asked,
+        )
+        .await;
+        // A runtime that does not say is taken as due; one that starts
+        // nothing is not audited.
+        let silent = dreaming_agent(
+            &state,
+            owner,
+            "silent",
+            json!({}),
+            Answers {
+                status: json!({}),
+                start: json!({"started": false}),
+            },
+            &asked,
+        )
+        .await;
+        let off = dreaming_agent(
+            &state,
+            owner,
+            "off",
+            json!({"dreaming": {"every_hours": 0}}),
+            due_and_starts(),
+            &asked,
+        )
+        .await;
+        let stopped = agents::create(
+            &state.db,
+            agents::NewAgent {
+                owner_id: owner,
+                team_id: None,
+                name: "stopped",
+                config: json!({}),
+            },
+        )
+        .await
+        .unwrap()
+        .id;
+        state.registry.register(AgentHandle::new(stopped, 2)).await;
+
+        for (by, action, details) in [
+            (owner, "memory.saved", json!({"key": "user.name"})),
+            (someone, "memory.saved", json!({"key": "user.city"})),
+            (owner, "memory.undone", json!({"before": "row-0"})),
+        ] {
+            crate::audit::record_agent_action(&state.db, by, due, action, details).await;
+        }
+
+        tick_once(&state, 0).await;
+
+        let when = Some(DreamingDue {
+            every_hours: 24,
+            idle_minutes: 60,
+        });
+        assert!(
+            asked
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|(_, _, when_due, _)| *when_due == when)
+        );
+        // What the owner set is sent with the start only.
+        let of_due = asked_of(&asked, due);
+        assert_eq!(of_due.len(), 2, "{of_due:?}");
+        assert_eq!(of_due[0], (false, OwnerSet::default()));
+        let (start, set) = &of_due[1];
+        assert!(*start);
+        assert_eq!(
+            set.saved.iter().map(|s| s.key.as_str()).collect::<Vec<_>>(),
+            ["user.name"]
+        );
+        assert_eq!(set.brought_back, ["row-0"]);
+
+        for agent in [rested, running] {
+            assert_eq!(
+                asked_of(&asked, agent),
+                [(false, OwnerSet::default())],
+                "{agent}"
+            );
+        }
+        assert_eq!(
+            asked_of(&asked, silent),
+            [(false, OwnerSet::default()), (true, OwnerSet::default())]
+        );
+        for agent in [off, stopped] {
+            assert!(asked_of(&asked, agent).is_empty(), "{agent}");
+        }
+
+        let audited = started_audited(&state, due).await;
+        assert_eq!(audited.len(), 1);
+        assert_eq!(audited[0].user_id, owner);
+        assert_eq!(audited[0].details, json!({"by": "schedule"}));
+        for agent in [rested, running, silent, off, stopped] {
+            assert!(started_audited(&state, agent).await.is_empty(), "{agent}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_tick_starts_at_most_its_cap_and_each_round_starts_with_others() {
+        let (state, owner) = crate::auth::tests::state_with(false).await;
+        let asked = Asked::default();
+        let mut all = Vec::new();
+        for n in 0..MAX_STARTS_PER_TICK + 2 {
+            all.push(
+                dreaming_agent(
+                    &state,
+                    owner,
+                    &format!("a{n}"),
+                    json!({}),
+                    due_and_starts(),
+                    &asked,
+                )
+                .await,
+            );
+        }
+        all.sort_unstable_by_key(ToString::to_string);
+        let started = |asked: &Asked| -> Vec<AgentId> {
+            asked
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(_, start, ..)| *start)
+                .map(|(id, ..)| *id)
+                .collect()
+        };
+
+        tick_once(&state, 0).await;
+        assert_eq!(started(&asked), all[..MAX_STARTS_PER_TICK]);
+        // Those past the cap wait for the next tick, not asked at all.
+        for agent in &all[MAX_STARTS_PER_TICK..] {
+            assert!(asked_of(&asked, *agent).is_empty(), "{agent}");
+        }
+
+        asked.lock().unwrap().clear();
+        tick_once(&state, 1).await;
+        let mut turn = all.clone();
+        turn.rotate_left(MAX_STARTS_PER_TICK % all.len());
+        assert_eq!(started(&asked), turn[..MAX_STARTS_PER_TICK]);
+        // Those left out last round go first.
+        assert_eq!(started(&asked)[..2], all[MAX_STARTS_PER_TICK..]);
+
+        let mut audited = 0;
+        for agent in &all {
+            audited += started_audited(&state, *agent).await.len();
+        }
+        assert_eq!(audited, 2 * MAX_STARTS_PER_TICK);
+    }
 
     #[test]
     fn an_agent_s_settings_override_the_gateway_s_one_by_one() {
