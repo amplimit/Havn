@@ -870,7 +870,7 @@ pub(crate) async fn resolve_agent(
 
 /// Read rows from an agent's own database for the dashboard. The agent's
 /// runtime runs the query and returns the rows over its socket; the
-/// gateway never opens agent.db, which the agent can write. A stopped
+/// gateway never opens agent.db, which the agent's runtime writes. A stopped
 /// agent is started only when `start_if_stopped` (the chat view, which
 /// starts it anyway); otherwise the read fails with 409, so looking at an
 /// agent does not restart one the operator stopped.

@@ -208,7 +208,7 @@ pub struct ConversationResponse {
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thinking: Option<String>,
-    /// `true` when the agent has never been started — agent.db
+    /// `true` when the agent has never been started — its database
     /// doesn't exist on disk yet.
     pub uninitialised: bool,
 }

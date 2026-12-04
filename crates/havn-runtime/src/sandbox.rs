@@ -1,9 +1,13 @@
 //! Landlock-LSM filesystem restriction for the runtime process.
 //!
-//! Used only without `havn-init` (the subprocess spawner, which is not an
-//! isolation boundary): a ruleset applied from here confines the calling
-//! thread only. Under the namespace spawner `havn-init` applies the rules
-//! (`havn_spawner::filesystem_rules`) before exec, covering every thread.
+//! [`restrict_filesystem`] is used only without `havn-init` (the
+//! subprocess spawner, which is not an isolation boundary): a ruleset
+//! applied from here confines the calling thread only. Under the namespace
+//! spawner `havn-init` applies the rules (`havn_spawner::filesystem_rules`)
+//! before exec, covering every thread; once the database is open, the
+//! runtime confines its threads further, to those rules without the
+//! database's directory ([`tool_ruleset`], [`restrict_thread`]), which the
+//! threads of the database's connections alone keep.
 //!
 //! Applied late in startup — by the time we call [`restrict_filesystem`]:
 //!
@@ -402,23 +406,6 @@ struct PathBeneathAttr {
     parent_fd: i32,
 }
 
-/// The paths the processes the runtime starts may write and those they
-/// may only read and execute, when the runtime applied its own rules
-/// ([`restrict_filesystem`], without `havn-init`): the runtime's, without
-/// its database.
-#[must_use]
-pub fn tool_paths(
-    workspace: &Path,
-    extra_rw: &[&Path],
-    extra_ro: &[&Path],
-) -> (Vec<std::path::PathBuf>, Vec<std::path::PathBuf>) {
-    let mut rw = vec![workspace.to_path_buf(), "/tmp".into(), "/dev/null".into()];
-    rw.extend(extra_rw.iter().map(|p| p.to_path_buf()));
-    let mut ro: Vec<std::path::PathBuf> = SYSTEM_READ_PATHS.iter().map(Into::into).collect();
-    ro.extend(extra_ro.iter().map(|p| p.to_path_buf()));
-    (rw, ro)
-}
-
 /// `paths` without `database` and what is under it.
 #[must_use]
 pub fn without(paths: Vec<std::path::PathBuf>, database: &Path) -> Vec<std::path::PathBuf> {
@@ -428,14 +415,20 @@ pub fn without(paths: Vec<std::path::PathBuf>, database: &Path) -> Vec<std::path
         .collect()
 }
 
-/// Create the ruleset the processes the runtime starts (its tools' and
-/// its MCP servers') restrict themselves with, each into a Landlock domain
-/// of its own nested under the runtime's ([`set_tool_domain`]).
+/// Create the ruleset the runtime's threads, once the database is open,
+/// and the processes it starts (its tools' and its MCP servers') restrict
+/// themselves with, each process into a Landlock domain of its own nested
+/// under the runtime's ([`restrict_thread`], [`set_tool_domain`]).
 ///
-/// It allows them `rw` and `ro`, the runtime's paths without its database,
-/// which so stays the runtime's alone. Creating block devices, which a
-/// process without capabilities cannot do anyway, is allowed nowhere.
-/// Paths that do not exist are skipped.
+/// With `paths`, `rw` and `ro`, the runtime's paths without its database,
+/// it allows those only, so the database stays with the threads of its
+/// connections. Creating block devices, which a process without
+/// capabilities cannot do anyway, is allowed nowhere. Paths that do not
+/// exist are skipped. Without (no `havn-init`, where the runtime is not
+/// isolated anyway) it changes no file access: it handles creating block
+/// devices only, and from Landlock ABI 2 on, where every layer refuses
+/// moving and linking files between directories unless a rule allows it,
+/// allows that everywhere and leaves the decision to the runtime's layer.
 ///
 /// Landlock lets a process ptrace another, which reading its
 /// `/proc/<pid>/environ`, `mem`, `fd/` or `cwd` takes, only when that one
@@ -447,8 +440,7 @@ pub fn without(paths: Vec<std::path::PathBuf>, database: &Path) -> Vec<std::path
 ///
 /// Fails with `ENOSYS` or `EOPNOTSUPP` on a kernel without Landlock.
 pub fn tool_ruleset(
-    rw: &[std::path::PathBuf],
-    ro: &[std::path::PathBuf],
+    paths: Option<(&[std::path::PathBuf], &[std::path::PathBuf])>,
 ) -> std::io::Result<OwnedFd> {
     // SAFETY: the version query takes no attribute.
     let abi = unsafe {
@@ -462,10 +454,12 @@ pub fn tool_ruleset(
     if abi < 0 {
         return Err(std::io::Error::last_os_error());
     }
+    let refer = if abi >= 2 { ACCESS_FS_REFER } else { 0 };
     // The rights of ABI 3 at most, as the runtime's own rules.
-    let handled = ACCESS_FS_ABI1
-        | if abi >= 2 { ACCESS_FS_REFER } else { 0 }
-        | if abi >= 3 { ACCESS_FS_TRUNCATE } else { 0 };
+    let handled = match paths {
+        Some(_) => ACCESS_FS_ABI1 | refer | if abi >= 3 { ACCESS_FS_TRUNCATE } else { 0 },
+        None => ACCESS_FS_MAKE_BLOCK | refer,
+    };
     let attr = ToolRulesetAttr {
         handled_access_fs: handled,
     };
@@ -485,6 +479,13 @@ pub fn tool_ruleset(
     // SAFETY: the kernel just returned this descriptor (close-on-exec), and
     // nothing else owns it.
     let ruleset = unsafe { OwnedFd::from_raw_fd(fd) };
+    let Some((rw, ro)) = paths else {
+        if refer != 0 {
+            // The runtime's own domain refuses READ_DIR on `/`.
+            add_rule(&ruleset, &open_path(Path::new("/"))?, refer)?;
+        }
+        return Ok(ruleset);
+    };
     let read = ACCESS_FS_EXECUTE | ACCESS_FS_READ_FILE | ACCESS_FS_READ_DIR;
     let rules = rw
         .iter()
@@ -501,26 +502,47 @@ pub fn tool_ruleset(
         } else {
             access & (file_rights | (handled & ACCESS_FS_TRUNCATE))
         };
-        let rule = PathBeneathAttr {
-            allowed_access: access,
-            parent_fd: parent.as_raw_fd(),
-        };
-        // SAFETY: a path-beneath rule of the kernel's layout, live for the
-        // call, on the ruleset created above; no flags.
-        if unsafe {
-            libc::syscall(
-                libc::SYS_landlock_add_rule,
-                ruleset.as_raw_fd(),
-                RULE_PATH_BENEATH,
-                &raw const rule,
-                0u32,
-            )
-        } != 0
+        add_rule(&ruleset, &parent, access)?;
+    }
+    Ok(ruleset)
+}
+
+/// Add a rule allowing `access` beneath `parent` to `ruleset`.
+fn add_rule(ruleset: &OwnedFd, parent: &OwnedFd, access: u64) -> std::io::Result<()> {
+    let rule = PathBeneathAttr {
+        allowed_access: access,
+        parent_fd: parent.as_raw_fd(),
+    };
+    // SAFETY: a path-beneath rule of the kernel's layout, live for the
+    // call, on a ruleset descriptor; no flags.
+    if unsafe {
+        libc::syscall(
+            libc::SYS_landlock_add_rule,
+            ruleset.as_raw_fd(),
+            RULE_PATH_BENEATH,
+            &raw const rule,
+            0u32,
+        )
+    } != 0
+    {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Confine the calling thread, and every thread it starts from now on, to
+/// `ruleset`. Sets `no_new_privs`, which Landlock requires.
+pub fn restrict_thread(ruleset: &OwnedFd) -> std::io::Result<()> {
+    // SAFETY: prctl and landlock_restrict_self with integer arguments, on
+    // a ruleset descriptor this function borrows open.
+    unsafe {
+        if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0
+            || libc::syscall(libc::SYS_landlock_restrict_self, ruleset.as_raw_fd(), 0u32) != 0
         {
             return Err(std::io::Error::last_os_error());
         }
     }
-    Ok(ruleset)
+    Ok(())
 }
 
 /// Have [`confine_tool`] and [`confine_server`] use `ruleset`, made by
@@ -609,7 +631,7 @@ mod tests {
             .map(Into::into)
             .chain(["/proc".into()])
             .collect();
-        match tool_ruleset(&rw, &ro) {
+        match tool_ruleset(Some((&rw, &ro))) {
             Err(e) if matches!(e.raw_os_error(), Some(libc::ENOSYS | libc::EOPNOTSUPP)) => None,
             other => Some(Box::leak(Box::new(other.expect("tool ruleset")))),
         }
@@ -728,6 +750,80 @@ mod tests {
         .expect("sh");
         assert!(out.status.success(), "{out:?}");
         assert_eq!(String::from_utf8_lossy(&out.stdout), "notes");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Once the database is open and the thread that opened it confined,
+    /// its connections still read and write it, while that thread and
+    /// those it starts (the runtime's own code) cannot reach it, through a
+    /// link in the workspace either.
+    #[test]
+    fn the_runtime_confined_keeps_its_database_and_nothing_else_reaches_it() {
+        let dir = std::env::temp_dir().join(format!("havn-confined-{}", uuid::Uuid::now_v7()));
+        let (workspace, database) = (dir.join("workspace"), dir.join("db"));
+        std::fs::create_dir_all(&workspace).expect("workspace");
+        std::fs::create_dir_all(&database).expect("db");
+        std::os::unix::fs::symlink(database.join("agent.db"), workspace.join("link"))
+            .expect("link");
+        let (ws, db) = (workspace.clone(), database.clone());
+        // A thread of its own: the confinement stays with it.
+        let outcome = std::thread::spawn(move || {
+            let pool = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("runtime")
+                .block_on(havn_db::agent::connect(db.join("agent.db")))
+                .expect("open");
+            let Some(ruleset) = ruleset_for(&ws, &db) else {
+                return None;
+            };
+            restrict_thread(ruleset).expect("confine");
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .expect("runtime");
+            Some(runtime.block_on(async move {
+                use havn_db::agent::memory::{self, Kind, NewEntry, Source, VisibilityRule};
+                memory::remember(
+                    &pool,
+                    NewEntry {
+                        key: "user.city",
+                        value: "Lisbon",
+                        kind: Kind::Identity,
+                        source: Source::UserTold,
+                        ttl_days: None,
+                        visibility: VisibilityRule::Keep,
+                    },
+                )
+                .await
+                .expect("written by a connection");
+                let kept = memory::get(&pool, "user.city").await.expect("read");
+                let direct = tokio::fs::read(db.join("agent.db")).await;
+                let linked = tokio::fs::read(ws.join("link")).await;
+                let written = tokio::fs::write(ws.join("link"), b"gone").await;
+                let listed = tokio::fs::read_dir(&db).await;
+                let beside = tokio::fs::write(ws.join("notes.md"), b"mine").await;
+                (
+                    kept.map(|e| e.value),
+                    direct.is_err(),
+                    linked.is_err(),
+                    written.is_err(),
+                    listed.is_err(),
+                    beside.is_ok(),
+                )
+            }))
+        })
+        .join()
+        .expect("thread");
+        if let Some((kept, direct, linked, written, listed, beside)) = outcome {
+            assert_eq!(kept.as_deref(), Some("Lisbon"));
+            assert!(direct, "the database read directly");
+            assert!(linked, "the database read through a link");
+            assert!(written, "the database written through a link");
+            assert!(listed, "the database's directory listed");
+            assert!(beside, "the workspace is still written");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -1,4 +1,5 @@
-//! Per-agent `SQLite` — one file per agent at `<workspace>/agent.db`.
+//! Per-agent `SQLite` — one file per agent, `agent.db`, in a directory of
+//! its own beside the agent's workspace, out of its tools' reach.
 //!
 //! Schema is independent from the gateway database: conversations, curated
 //! memory, and a skill index, each with FTS5 mirrors. Owned by the agent
@@ -17,9 +18,19 @@ pub mod memory;
 pub mod pages;
 pub mod skills_index;
 
+/// Connections to an agent's database, all opened by [`connect`].
+pub const CONNECTIONS: u32 = 4;
+
 /// Open or create the per-agent `SQLite` at `path`, run all pending migrations,
 /// and return a connected pool. Same pragmas as the gateway DB ([`crate::connect`]):
-/// WAL journal, foreign keys ON, NORMAL sync, 5s busy timeout.
+/// WAL journal, foreign keys ON, NORMAL sync, 5s busy timeout; temporary
+/// tables and indexes in memory, not in files beside the tools' in `/tmp`.
+///
+/// Every connection ([`CONNECTIONS`]) is opened here and none is retired
+/// for age or idleness. Each runs on a thread of its own, started by the
+/// one that awaits this, and `SQLite` does all its file I/O there: once it
+/// returns, the runtime may confine every other thread away from the
+/// database's directory, and the database is still read and written.
 pub async fn connect<P: AsRef<Path>>(path: P) -> Result<SqlitePool> {
     let opts = SqliteConnectOptions::new()
         .filename(path)
@@ -27,14 +38,31 @@ pub async fn connect<P: AsRef<Path>>(path: P) -> Result<SqlitePool> {
         .journal_mode(SqliteJournalMode::Wal)
         .foreign_keys(true)
         .busy_timeout(Duration::from_secs(5))
-        .synchronous(SqliteSynchronous::Normal);
+        .synchronous(SqliteSynchronous::Normal)
+        .pragma("temp_store", "memory");
 
     let pool = SqlitePoolOptions::new()
-        .max_connections(4)
+        .max_connections(CONNECTIONS)
+        .min_connections(0)
+        .idle_timeout(None)
+        .max_lifetime(None)
         .connect_with(opts)
         .await?;
 
     AGENT_MIGRATOR.run(&pool).await.map_err(DbError::Migrate)?;
+    let mut held = Vec::new();
+    for _ in 0..CONNECTIONS {
+        held.push(pool.acquire().await?);
+    }
+    drop(held);
+    // Each goes back to the pool in a task of its own: wait for them, so
+    // none is lost with the caller's runtime.
+    for _ in 0..1000 {
+        if pool.num_idle() >= CONNECTIONS as usize {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
     Ok(pool)
 }
 

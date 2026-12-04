@@ -299,14 +299,94 @@ impl Ctx {
     }
 }
 
-#[tokio::main]
+fn main() -> anyhow::Result<()> {
+    init_tracing();
+    let args = Args::parse();
+
+    // 1. Open per-agent SQLite (creates file + runs migrations on first
+    //    start), on this thread: the threads its connections run on, which
+    //    do all its file I/O, are started from here and keep the access to
+    //    its directory that this thread then gives up.
+    let agent_db_path = args
+        .database
+        .as_deref()
+        .unwrap_or(&args.workspace)
+        .join("agent.db");
+    let pool = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(havn_db::agent::connect(&agent_db_path))
+        .with_context(|| format!("opening agent.db at {}", agent_db_path.display()))?;
+    info!(db = %agent_db_path.display(), "agent db ready");
+    #[cfg(target_os = "linux")]
+    let confined = confine_threads(&args)?;
+    #[cfg(not(target_os = "linux"))]
+    let confined = ();
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(run(args, pool, confined))
+}
+
+/// Under the namespace spawner, confine this thread, and so every thread
+/// started from it from now on, to the paths `havn-init` allowed but the
+/// database's directory: the runtime's own code (its file tools, its
+/// reports, anything that follows a link the agent made) cannot reach the
+/// database, only the threads of its connections, already started, can.
+/// The ruleset, which the tools and MCP servers then restrict themselves
+/// with too; `None` without `havn-init` (not isolated anyway) or without
+/// a database directory of its own (a gateway from before).
+#[cfg(target_os = "linux")]
+fn confine_threads(args: &Args) -> anyhow::Result<Option<std::os::fd::OwnedFd>> {
+    let applied = std::env::var("HAVN_LANDLOCK_APPLIED").as_deref() == Ok("1");
+    let Some(database) = args.database.as_deref().filter(|_| applied) else {
+        return Ok(None);
+    };
+    let listed = |name: &str| {
+        std::env::var(name)
+            .map(|v| {
+                v.split('\n')
+                    .filter(|p| !p.is_empty())
+                    .map(PathBuf::from)
+                    .collect::<Vec<_>>()
+            })
+            .map_err(|_| anyhow!("{name} is not set (havn-init from another release?)"))
+    };
+    let rw = sandbox::without(listed("HAVN_LANDLOCK_RW")?, database);
+    let ro = sandbox::without(listed("HAVN_LANDLOCK_RO")?, database);
+    if let Some(wider) = rw.iter().chain(&ro).find(|p| database.starts_with(p)) {
+        warn!(
+            path = %wider.display(),
+            database = %database.display(),
+            "an allowed path holds the agent's database: its tools and MCP servers can reach it"
+        );
+    }
+    match sandbox::tool_ruleset(Some((&rw, &ro))) {
+        Ok(ruleset) => {
+            sandbox::restrict_thread(&ruleset)
+                .map_err(|e| anyhow!("confining the runtime's threads failed: {e}"))?;
+            Ok(Some(ruleset))
+        }
+        Err(e) if matches!(e.raw_os_error(), Some(libc::ENOSYS | libc::EOPNOTSUPP)) => {
+            warn!("no Landlock: the agent's tools and MCP servers can reach its database");
+            Ok(None)
+        }
+        Err(e) => Err(anyhow!("creating the tools' Landlock ruleset failed: {e}")),
+    }
+}
+
 #[allow(
     clippy::too_many_lines,
     reason = "main wires every subsystem; extracting helpers obscures the startup path"
 )]
-async fn main() -> anyhow::Result<()> {
-    init_tracing();
-
+async fn run(
+    args: Args,
+    pool: sqlx::SqlitePool,
+    #[cfg(target_os = "linux")] confined: Option<std::os::fd::OwnedFd>,
+    #[cfg(not(target_os = "linux"))] confined: (),
+) -> anyhow::Result<()> {
+    #[cfg(not(target_os = "linux"))]
+    let () = confined;
     // Spec §4.1: when launched inside a fresh PID namespace by
     // NamespaceSpawner, the runtime IS PID 1. Two PID-1 chores:
     //
@@ -326,7 +406,6 @@ async fn main() -> anyhow::Result<()> {
         init::spawn_orphan_reaper_task();
     }
 
-    let args = Args::parse();
     info!(
         agent_id = %args.agent_id,
         socket = %args.gateway_socket.display(),
@@ -341,16 +420,6 @@ async fn main() -> anyhow::Result<()> {
         "agent runtime starting"
     );
 
-    // 1. Open per-agent SQLite (creates file + runs migrations on first start).
-    let agent_db_path = args
-        .database
-        .as_deref()
-        .unwrap_or(&args.workspace)
-        .join("agent.db");
-    let pool = havn_db::agent::connect(&agent_db_path)
-        .await
-        .with_context(|| format!("opening agent.db at {}", agent_db_path.display()))?;
-    info!(db = %agent_db_path.display(), "agent db ready");
     if let Err(e) = fold_user_md(&args.workspace, &pool).await {
         warn!(error = %e, "could not fold USER.md into memory; it is not tried again");
     }
@@ -592,38 +661,18 @@ async fn main() -> anyhow::Result<()> {
             }
             Err(e) => return Err(anyhow!("seccomp restriction failed: {e}")),
         }
-        // What the processes this runtime starts may reach: its own paths
-        // (as havn-init applied them, or as restrict_filesystem did), not
-        // its database. Before the MCP servers start.
-        let listed = |name: &str| {
-            std::env::var(name).ok().map(|v| {
-                v.split('\n')
-                    .filter(|p| !p.is_empty())
-                    .map(PathBuf::from)
-                    .collect::<Vec<_>>()
-            })
+        // The processes this runtime starts restrict themselves with the
+        // ruleset its threads were confined with, each into a domain of
+        // its own; without one (no havn-init), with one that only keeps
+        // them from each other. Before the MCP servers start.
+        let ruleset = match confined {
+            Some(ruleset) => Ok(ruleset),
+            None => sandbox::tool_ruleset(None),
         };
-        let (rw, ro) = match (
-            applied,
-            listed("HAVN_LANDLOCK_RW"),
-            listed("HAVN_LANDLOCK_RO"),
-        ) {
-            (true, Some(rw), Some(ro)) => (rw, ro),
-            _ => sandbox::tool_paths(&args.workspace, &allow_rw, &allow_ro),
-        };
-        let (rw, ro) = match args.database.as_deref() {
-            Some(database) => (
-                sandbox::without(rw, database),
-                sandbox::without(ro, database),
-            ),
-            None => (rw, ro),
-        };
-        match sandbox::tool_ruleset(&rw, &ro) {
+        match ruleset {
             Ok(ruleset) => {
                 sandbox::set_tool_domain(ruleset);
-                info!(
-                    "tool processes and MCP servers run in Landlock domains nested under the runtime's, without its database"
-                );
+                info!("tool processes and MCP servers run in Landlock domains of their own");
             }
             Err(e) if matches!(e.raw_os_error(), Some(libc::ENOSYS | libc::EOPNOTSUPP)) => {
                 warn!("no Landlock: tool processes can read the environment of MCP servers")

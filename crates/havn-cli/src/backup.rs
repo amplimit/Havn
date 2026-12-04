@@ -347,14 +347,22 @@ pub async fn backup(install: &Install, output: &Path) -> anyhow::Result<Manifest
             let id = name.to_string_lossy().into_owned();
             // `<id>` is the gateway's; `db` and `workspace` in it the
             // agent's. The first that has a database file holds it.
-            let found = AGENT_DB_DIRS.into_iter().find_map(|sub| {
-                let held = open_dir(&dir.join(sub)).ok()?;
-                let base = PathBuf::from(format!("/proc/self/fd/{}", held.as_raw_fd()));
-                stamp(&base, "agent.db").ok().flatten()?;
-                Some((sub, held))
-            });
-            if let Some((sub, held)) = found {
-                let entry = Path::new(AGENTS).join(&name).join(sub).join("agent.db");
+            let find = || {
+                AGENT_DB_DIRS.into_iter().find_map(|sub| {
+                    let held = open_dir(&dir.join(sub)).ok()?;
+                    let base = PathBuf::from(format!("/proc/self/fd/{}", held.as_raw_fd()));
+                    stamp(&base, "agent.db").ok().flatten()?;
+                    Some((sub, held))
+                })
+            };
+            let mut found = None;
+            // An agent that starts meanwhile, the first time on a havn that
+            // moves its database, moves it from its workspace while it is
+            // copied: copied again from where it went.
+            for _ in 0..2 {
+                let Some((sub, held)) = find() else {
+                    break;
+                };
                 let raw = scratch.0.join(format!("{id}.raw.db"));
                 let copy = scratch.0.join(format!("{id}.db"));
                 let copied = match copy_agent_db(&held, &raw).await {
@@ -364,6 +372,15 @@ pub async fn backup(install: &Install, output: &Path) -> anyhow::Result<Manifest
                 for f in ["", "-wal", "-shm"] {
                     let _ = fs::remove_file(format!("{}{f}", raw.display()));
                 }
+                let moved = sub != AGENT_DB_DIRS[0]
+                    && fs::symlink_metadata(dir.join(AGENT_DB_DIRS[0]).join("agent.db")).is_ok();
+                found = Some((sub, copied, copy));
+                if !moved {
+                    break;
+                }
+            }
+            if let Some((sub, copied, copy)) = found {
+                let entry = Path::new(AGENTS).join(&name).join(sub).join("agent.db");
                 match copied {
                     Ok(true) => {
                         agent_schema = agent_schema.max(schema(&copy).await.unwrap_or(0));

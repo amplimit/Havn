@@ -133,8 +133,14 @@ const DATABASE_FILES: [&str; 4] = [
 /// no database yet, move the one an earlier release kept in `workspace`
 /// into it. Called while the agent is stopped, so nothing in it changes
 /// the files meanwhile. Only regular files move: a link the agent left in
-/// their place stays where it is. The main file moves last, so a move cut
-/// short is finished by the next one.
+/// their place stays where it is. A file with other names (a hard link the
+/// agent made to keep a way in) or on another filesystem is copied to a
+/// new file and removed. The main file moves last, so a move cut short is
+/// finished by the next one.
+///
+/// A directory then takes the database's name in the workspace, which a
+/// release from before opens as its database: it refuses to start the
+/// agent instead of starting it with an empty one.
 pub fn move_database(workspace: &Path, database_dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(database_dir)?;
     #[cfg(unix)]
@@ -142,16 +148,63 @@ pub fn move_database(workspace: &Path, database_dir: &Path) -> std::io::Result<(
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::set_permissions(database_dir, std::fs::Permissions::from_mode(0o700))?;
     }
-    if std::fs::symlink_metadata(database_dir.join("agent.db")).is_ok() {
-        return Ok(());
-    }
-    for name in DATABASE_FILES {
-        let from = workspace.join(name);
-        if std::fs::symlink_metadata(&from).is_ok_and(|m| m.file_type().is_file()) {
-            std::fs::rename(&from, database_dir.join(name))?;
+    if std::fs::symlink_metadata(database_dir.join("agent.db")).is_err() {
+        for name in DATABASE_FILES {
+            let from = workspace.join(name);
+            let Ok(meta) = std::fs::symlink_metadata(&from) else {
+                continue;
+            };
+            if !meta.file_type().is_file() {
+                continue;
+            }
+            let to = database_dir.join(name);
+            if links(&meta) > 1 || std::fs::rename(&from, &to).is_err() {
+                let part = database_dir.join(format!("{name}.part"));
+                std::fs::copy(&from, &part)?;
+                same_owner(&part, &meta)?;
+                std::fs::File::open(&part)?.sync_all()?;
+                std::fs::rename(&part, &to)?;
+                std::fs::remove_file(&from)?;
+            }
         }
+        std::fs::File::open(database_dir)?.sync_all()?;
+    }
+    if std::fs::symlink_metadata(workspace.join("agent.db")).is_err() {
+        std::fs::create_dir(workspace.join("agent.db"))?;
+        same_owner(
+            &workspace.join("agent.db"),
+            &std::fs::symlink_metadata(workspace)?,
+        )?;
     }
     Ok(())
+}
+
+/// Give `path` the owner of what `meta` describes.
+fn same_owner(path: &Path, meta: &std::fs::Metadata) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        std::os::unix::fs::lchown(path, Some(meta.uid()), Some(meta.gid()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, meta);
+        Ok(())
+    }
+}
+
+/// The number of names a file has.
+fn links(meta: &std::fs::Metadata) -> u64 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        meta.nlink()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        1
+    }
 }
 
 const AGENT_BASE_ENV: &[&str] = &[
@@ -859,15 +912,46 @@ mod tests {
             assert_eq!(mode & 0o777, 0o700);
         }
 
-        // What the agent writes in its workspace afterwards is its own
-        // file: the database is not replaced by it.
+        // A release from before finds a directory where its database was,
+        // and does not start the agent with an empty one.
+        assert!(workspace.join("agent.db").is_dir());
+
+        // What the agent puts there afterwards is its own file: the
+        // database is not replaced by it.
+        std::fs::remove_dir(workspace.join("agent.db")).unwrap();
         std::fs::write(workspace.join("agent.db"), "planted").unwrap();
         move_database(&workspace, &database).unwrap();
         assert_eq!(
             std::fs::read_to_string(database.join("agent.db")).unwrap(),
             "main"
         );
-        assert!(workspace.join("agent.db").exists());
+        assert_eq!(
+            std::fs::read_to_string(workspace.join("agent.db")).unwrap(),
+            "planted"
+        );
+    }
+
+    #[test]
+    fn a_database_with_another_name_is_copied_not_moved() {
+        use std::os::unix::fs::MetadataExt as _;
+        let root = tempfile::tempdir().unwrap();
+        let (workspace, database) = (root.path().join("workspace"), root.path().join("db"));
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::write(workspace.join("agent.db"), "main").unwrap();
+        // A name the agent kept, to reach the database once it moved.
+        std::fs::hard_link(workspace.join("agent.db"), workspace.join("keep")).unwrap();
+
+        move_database(&workspace, &database).unwrap();
+
+        let moved = database.join("agent.db");
+        assert_eq!(std::fs::read_to_string(&moved).unwrap(), "main");
+        assert_eq!(std::fs::metadata(&moved).unwrap().nlink(), 1);
+        assert_ne!(
+            std::fs::metadata(&moved).unwrap().ino(),
+            std::fs::metadata(workspace.join("keep")).unwrap().ino()
+        );
+        assert!(workspace.join("agent.db").is_dir());
+        assert!(!database.join("agent.db.part").exists());
     }
 
     #[test]
