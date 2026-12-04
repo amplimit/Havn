@@ -351,6 +351,12 @@ mod tests {
         // looked for, and 明天的 is not two pairs.
         assert!(names("明天的会议改到下午了吗").await.is_empty());
         assert!(names("帮我把这个文件发送到群里").await.is_empty());
+        // Each run of a message counts its own pairs: 出差 of the first
+        // still counts in the second, with 报销.
+        assert_eq!(
+            names("我下周出差，出差回来怎么报销").await,
+            ["expense-report"]
+        );
         // A word written on its own is looked for as one, though a pair
         // of the sentence before it is the same.
         assert!(

@@ -1270,9 +1270,11 @@ impl Keywords {
                 room -= 1;
             }
         }
-        let mut seen = std::collections::HashSet::new();
         let mut pairs = Vec::new();
         for run in words.into_iter().flat_map(|(_, runs)| runs) {
+            // Each run its own: a pair of the run before is still one of
+            // this run's two.
+            let mut seen = std::collections::HashSet::new();
             let run: Vec<Term> = run
                 .into_iter()
                 .filter(|t| usable(t) && seen.insert(t.clone()))
