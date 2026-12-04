@@ -304,6 +304,10 @@ mod tests {
             ("s1", "expense-report", "整理出差报销单据", false),
             ("s2", "trip-plan", "安排出差的行程和酒店", false),
             ("s3", "old-trip", "出差申请", true),
+            ("s4", "daily", "整理今天的日报", false),
+            ("s5", "users", "用户管理和权限", false),
+            ("s6", "translate", "翻訳して保存します", false),
+            ("s7", "go-script", "Go 项目的脚本模板", false),
         ] {
             sqlx::query(
                 "INSERT INTO skills_index (id, name, description, body, archived_at) \
@@ -326,7 +330,8 @@ mod tests {
         };
         assert_eq!(names("报销").await, ["expense-report"]);
         assert_eq!(names("出差 酒店").await, ["trip-plan", "expense-report"]);
-        assert_eq!(names("出差报销").await, ["expense-report", "trip-plan"]);
+        // 出差报销 by its pairs: 出差 and 报销; trip-plan has only 出差.
+        assert_eq!(names("出差报销").await, ["expense-report"]);
         assert!(names("机票").await.is_empty());
         // A message as it is written, with no spaces: by its pairs of
         // characters, the skill with more of them first.
@@ -335,6 +340,16 @@ mod tests {
             ["expense-report", "trip-plan"]
         );
         assert_eq!(names("订一下出差的酒店").await[0], "trip-plan");
+        // One pair alone says little: 今天 is all 今天天气怎么样 shares
+        // with 整理今天的日报.
+        assert!(names("今天天气怎么样").await.is_empty());
+        assert_eq!(names("今天的日报").await, ["daily"]);
+        // Hiragana endings are not looked for: お願いします shares します
+        // with 翻訳して保存します.
+        assert!(names("お願いします").await.is_empty());
+        // One Chinese character alone is no term: 用 is not looked for
+        // inside 用户.
+        assert_eq!(names("用Go写个脚本").await, ["go-script"]);
     }
 
     /// A short Latin word is looked for as a whole word: "ok" is not
