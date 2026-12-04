@@ -303,9 +303,8 @@ pub fn within_cap(value: &str) -> (String, bool) {
 }
 
 /// Save `new` as the active entry for its key, cutting a value over
-/// [`MAX_VALUE_BYTES`] with a marker, and embed it when an embedder is
-/// wired: the row's id, whether the value was cut, and its visibility and
-/// whether it is suggested public.
+/// [`MAX_VALUE_BYTES`] with a marker: the row's id, whether the value was
+/// cut, and its visibility and whether it is suggested public.
 /// With `until_forgotten` it never expires (`new.ttl_days` is ignored).
 /// What the `memory_remember` tool and the dashboard save go through.
 pub async fn save(
@@ -348,51 +347,18 @@ pub async fn save(
         .map_or((Visibility::Private, false), |e| {
             (e.visibility, e.suggested_public)
         });
-    // Noted as soon as it is written: a turn stopped while it embeds
-    // keeps the entry, and shows it.
     note_change(
         key,
         before,
         Some((
             row_id.clone(),
-            stored_value.clone(),
+            stored_value,
             new.kind,
             visibility,
             suggested,
         )),
     );
-
-    embed_entry(&ctx.agent_db, &ctx.embedder, &row_id, key, &stored_value).await;
     Ok((row_id, truncated, (visibility, suggested)))
-}
-
-/// Hybrid retrieval (spec §9.4 v0.7): embed `"<key>: <value>"` of entry
-/// `id`, pinned to the row id so a concurrent write to the same key cannot
-/// get this vector. A failure leaves the row BM25-only until the startup
-/// backfill heals it.
-pub async fn embed_entry(
-    pool: &sqlx::SqlitePool,
-    embedder: &crate::embedding::EmbedderHandle,
-    id: &str,
-    key: &str,
-    value: &str,
-) {
-    let Some(emb) = embedder else {
-        return;
-    };
-    if id.is_empty() {
-        return;
-    }
-    match emb.embed(&format!("{key}: {value}")).await {
-        Ok(vec) => {
-            if let Err(e) = memory::set_embedding_by_id(pool, id, &vec).await {
-                tracing::warn!(key, error = %e, "set_embedding_by_id failed; row stored without vector");
-            }
-        }
-        Err(e) => {
-            tracing::warn!(key, error = %e, "embedder failed; row stored without vector");
-        }
-    }
 }
 
 pub struct MemorySearchTool;
@@ -442,18 +408,12 @@ impl Tool for MemorySearchTool {
                     .collect()
             })
             .unwrap_or_default();
-        // Hybrid search (spec §9.4 v0.7): combines BM25 + cosine
-        // when an embedder is wired, falls back to FTS5-only when
-        // not. Hybrid takes the RAW query (it escapes for FTS
-        // internally; embedding uses natural language).
-        let mem_source = crate::embedding::hybrid::MemorySource::new(&ctx.agent_db);
-        let memory_hits = match crate::embedding::hybrid::search(
-            &mem_source,
-            &ctx.embedder,
-            raw_query,
+        // Keyword search: FTS5 over keys and values, best match first.
+        let memory_hits = match memory::search(
+            &ctx.agent_db,
+            &conversations::escape_fts_query(raw_query),
             &kinds,
             SEARCH_LIMIT,
-            crate::embedding::hybrid::HybridParams::default(),
         )
         .await
         {
@@ -1089,7 +1049,6 @@ mod tests {
             workspace_dir: workspace,
             agent_db: pool,
             policy: Arc::new(Policy::default()),
-            embedder: None,
         }
     }
 

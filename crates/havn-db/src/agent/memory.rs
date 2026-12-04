@@ -15,7 +15,6 @@ use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 use uuid::Uuid;
 
-use crate::agent::hybrid_common::{EmbeddedCandidate, FtsHit, bytes_to_f32};
 use crate::{DbError, Result};
 
 /// What flavour of fact a memory row holds. Spec §9.4 — see the docstring
@@ -231,10 +230,7 @@ fn inserted(rule: VisibilityRule, replaced: Option<(Visibility, bool)>) -> (Visi
 ///   lifetime: the agent repeating a fact does not undo what the user
 ///   set. The dashboard always passes one.
 ///
-/// Returns the active row's id after the write — capture this and
-/// pass it to [`set_embedding_by_id`] so a concurrent
-/// `remember(same_key, different_value)` can't have its archive +
-/// re-insert sequence steal your row out from under you.
+/// Returns the active row's id after the write.
 pub async fn remember(pool: &SqlitePool, new: NewEntry<'_>) -> Result<String> {
     let ttl = match new.ttl_days {
         Some(days) => Ttl::Set(Some(days)),
@@ -450,165 +446,7 @@ async fn insert_new(
     Ok(())
 }
 
-/// Persist an embedding vector for a specific row id. Pin-by-id
-/// avoids the race the audit found: with key-only matching, a
-/// concurrent `remember(same_key, new_value)` could archive row A,
-/// insert row B, then this call would land row A's vector against
-/// row B. Caller captures the id from `remember`'s return and feeds
-/// it here.
-///
-/// Returns `Ok(true)` if the row was active and got the vector;
-/// `Ok(false)` when the row no longer exists or was archived between
-/// remember and now (silently dropped — next `remember` of the same
-/// key produces a new id and a new embedding).
-///
-/// Vectors stored as native-byte-order f32 BLOB via
-/// `bytemuck::cast_slice`. Native byte order means files aren't
-/// portable across endian families (PowerPC/S390x vs the common
-/// x86/ARM little-endian) — fine for havn's single-host SQLite
-/// scope (spec §1.4); flagged here for future archive/import paths.
-pub async fn set_embedding_by_id(pool: &SqlitePool, id: &str, vector: &[f32]) -> Result<bool> {
-    let bytes: &[u8] = bytemuck::cast_slice(vector);
-    let dim = i64::try_from(vector.len()).unwrap_or(0);
-    let res = sqlx::query(
-        "UPDATE memory \
-         SET embedding = ?1, embedding_dim = ?2 \
-         WHERE id = ?3 AND archived_at IS NULL",
-    )
-    .bind(bytes)
-    .bind(dim)
-    .bind(id)
-    .execute(pool)
-    .await?;
-    Ok(res.rows_affected() > 0)
-}
-
-/// Backfill-only helper: by-key UPDATE used by the background scan
-/// where we don't carry id around (we're walking the table). Safe
-/// because the backfill never INSERTs — it only writes vectors to
-/// existing rows for which the key→id mapping is stable for the
-/// duration of the read+write within the same scan iteration.
-pub async fn set_embedding(pool: &SqlitePool, key: &str, vector: &[f32]) -> Result<bool> {
-    let bytes: &[u8] = bytemuck::cast_slice(vector);
-    let dim = i64::try_from(vector.len()).unwrap_or(0);
-    let res = sqlx::query(
-        "UPDATE memory \
-         SET embedding = ?1, embedding_dim = ?2 \
-         WHERE key = ?3 AND archived_at IS NULL",
-    )
-    .bind(bytes)
-    .bind(dim)
-    .bind(key)
-    .execute(pool)
-    .await?;
-    Ok(res.rows_affected() > 0)
-}
-
-/// Candidate rows for the runtime's hybrid scorer. SQL-side filters
-/// applied:
-/// - active only (`archived_at IS NULL`),
-/// - vector dimension matches `expected_dim` (rows from a different
-///   embedder are silently dropped — they're still findable via FTS5,
-///   so retrieval degrades rather than breaks),
-/// - kind is in `kinds` (or every kind when `kinds` is empty).
-///
-/// For agents with a few hundred memory rows × 1536-d vectors this
-/// is ~1 MB read + a sub-ms cosine sweep in pure Rust — well below
-/// any user-visible latency. The migration on `memory.embedding`
-/// notes the >10k-rows-per-agent threshold above which sqlite-vec
-/// becomes worth the build complexity.
-pub async fn embedded_candidates(
-    pool: &SqlitePool,
-    expected_dim: usize,
-    kinds: &[Kind],
-) -> Result<Vec<EmbeddedCandidate>> {
-    let expected_i64 = i64::try_from(expected_dim).unwrap_or(i64::MAX);
-    let rows: Vec<(String, Vec<u8>, i64)> = if kinds.is_empty() {
-        sqlx::query_as::<_, (String, Vec<u8>, i64)>(
-            "SELECT id, embedding, embedding_dim FROM memory \
-             WHERE archived_at IS NULL \
-               AND embedding IS NOT NULL \
-               AND embedding_dim = ?1",
-        )
-        .bind(expected_i64)
-        .fetch_all(pool)
-        .await?
-    } else {
-        let placeholders = (0..kinds.len())
-            .map(|i| format!("?{}", i + 2))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let sql = format!(
-            "SELECT id, embedding, embedding_dim FROM memory \
-             WHERE archived_at IS NULL \
-               AND embedding IS NOT NULL \
-               AND embedding_dim = ?1 \
-               AND kind IN ({placeholders})"
-        );
-        let mut q = sqlx::query_as::<_, (String, Vec<u8>, i64)>(sqlx::AssertSqlSafe(sql))
-            .bind(expected_i64);
-        for k in kinds {
-            q = q.bind(k.as_str());
-        }
-        q.fetch_all(pool).await?
-    };
-    Ok(rows
-        .into_iter()
-        .map(|(id, bytes, _dim)| EmbeddedCandidate {
-            id,
-            embedding: bytes_to_f32(&bytes),
-        })
-        .collect())
-}
-
-/// FTS5 hits for a query, restricted to active rows + (optionally)
-/// the requested kinds. Returns up to `limit` hits ordered best-first.
-/// The hybrid scorer in havn-runtime combines these with cosine
-/// scores from [`embedded_candidates`].
-pub async fn fts_hits(
-    pool: &SqlitePool,
-    query: &str,
-    kinds: &[Kind],
-    limit: u32,
-) -> Result<Vec<FtsHit>> {
-    let rows: Vec<(String, f64)> = if kinds.is_empty() {
-        sqlx::query_as::<_, (String, f64)>(
-            "SELECT m.id, rank \
-             FROM memory_fts f JOIN memory m ON m.rowid = f.rowid \
-             WHERE memory_fts MATCH ?1 AND m.archived_at IS NULL \
-             ORDER BY rank LIMIT ?2",
-        )
-        .bind(query)
-        .bind(limit)
-        .fetch_all(pool)
-        .await?
-    } else {
-        let placeholders = (0..kinds.len())
-            .map(|i| format!("?{}", i + 3))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let sql = format!(
-            "SELECT m.id, rank \
-             FROM memory_fts f JOIN memory m ON m.rowid = f.rowid \
-             WHERE memory_fts MATCH ?1 AND m.archived_at IS NULL AND m.kind IN ({placeholders}) \
-             ORDER BY rank LIMIT ?2"
-        );
-        let mut q = sqlx::query_as::<_, (String, f64)>(sqlx::AssertSqlSafe(sql))
-            .bind(query)
-            .bind(limit);
-        for k in kinds {
-            q = q.bind(k.as_str());
-        }
-        q.fetch_all(pool).await?
-    };
-    Ok(rows
-        .into_iter()
-        .map(|(id, rank)| FtsHit { id, rank })
-        .collect())
-}
-
-/// Fetch a single entry by id (used by hybrid search after the
-/// scorer picks the winning row ids). Bump path lives separately.
+/// Fetch a single active entry by id.
 pub async fn fetch_by_id(pool: &SqlitePool, id: &str) -> Result<Option<Entry>> {
     fetch_one(pool, "WHERE id = ?1 AND archived_at IS NULL", &[id]).await
 }
@@ -1153,7 +991,10 @@ pub async fn search(
         .take(RECALL_BUMP_TOP_K)
         .map(|r| r.id.clone())
         .collect();
-    bump_recall(pool, &ids_to_bump).await?;
+    // A count not kept does not take the hits away.
+    if let Err(e) = bump_recall(pool, &ids_to_bump).await {
+        tracing::warn!(error = %e, "memory search: recall count not kept");
+    }
 
     Ok(rows.into_iter().map(Entry::from).collect())
 }
@@ -1393,14 +1234,6 @@ impl From<EntryRow> for Entry {
     }
 }
 
-/// Public bump-recall hook. Same body as the existing private
-/// `bump_recall`, exposed so the runtime's hybrid scorer can refresh
-/// the recall anchor after picking its top-K winners (top-K only,
-/// per the §9.4 generic-query-pollution defence).
-pub async fn bump_recall_for(pool: &SqlitePool, ids: &[String]) -> Result<()> {
-    bump_recall(pool, ids).await
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used, clippy::unwrap_used, deprecated)]
@@ -1549,7 +1382,7 @@ mod tests {
             .await
             .expect("public");
         let recalled = get(&pool, "pref.short").await.expect("get").expect("entry");
-        bump_recall_for(&pool, std::slice::from_ref(&recalled.id))
+        bump_recall(&pool, std::slice::from_ref(&recalled.id))
             .await
             .expect("bump");
         let keys: Vec<String> = list_to_check(&pool, 10)

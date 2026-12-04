@@ -280,7 +280,6 @@ async fn create(
     if let Err(e) = reindex_one(&ctx.agent_db, &content).await {
         warn!(name, error = %e, "skill written but FTS index update failed");
     }
-    embed_and_persist(ctx, name, description).await;
     info!(name, "skill created");
     ToolResult::Ok(format!(
         "created skill {name:?}. It will be retrievable on the next user turn."
@@ -333,40 +332,8 @@ async fn update(
     if let Err(e) = reindex_one(&ctx.agent_db, &content).await {
         warn!(name, error = %e, "skill updated but FTS index update failed");
     }
-    embed_and_persist(ctx, name, new_description).await;
     info!(name, "skill updated");
     ToolResult::Ok(format!("updated skill {name:?}"))
-}
-
-/// Compute and persist an embedding for the skill's name+description.
-/// **Why name+description, not the body**: spec §13 Phase 3 design
-/// note — `description` is what the author wrote as a one-line
-/// summary, exactly the signal the retriever wants. Bodies are often
-/// 100 KB of templates and reference links that dilute semantic
-/// matching. Mirrors memory's `"<key>: <value>"` decision (signal-
-/// dense, no boilerplate).
-///
-/// Failure is non-fatal: the row is already persisted, so worst case
-/// retrieval falls back to FTS5 only. The startup backfill
-/// (`embedding::backfill::skills_run_to_completion`) heals any rows
-/// that miss the live embed path.
-async fn embed_and_persist(ctx: &ToolCtx, name: &str, description: &str) {
-    let Some(emb) = ctx.embedder.as_ref() else {
-        return;
-    };
-    let text = format!("{name}: {description}");
-    match emb.embed(&text).await {
-        Ok(vec) => {
-            if let Err(e) =
-                havn_db::agent::skills_index::set_embedding(&ctx.agent_db, name, &vec).await
-            {
-                warn!(name, error = %e, "skills set_embedding failed; row stored without vector");
-            }
-        }
-        Err(e) => {
-            warn!(name, error = %e, "skills embedder failed; row stored without vector");
-        }
-    }
 }
 
 async fn delete(ctx: &ToolCtx, name: &str) -> ToolResult {
@@ -447,7 +414,6 @@ mod tests {
             workspace_dir: workspace,
             agent_db: pool,
             policy: Arc::new(Policy::default()),
-            embedder: None,
         }
     }
 

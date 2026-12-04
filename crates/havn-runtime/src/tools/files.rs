@@ -1364,7 +1364,6 @@ mod tests {
             workspace_dir: workspace,
             agent_db: pool,
             policy: Arc::new(Policy::default()),
-            embedder: None,
         }
     }
 

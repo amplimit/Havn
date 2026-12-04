@@ -434,10 +434,6 @@ pub(crate) mod tests {
             allowed_origins: Arc::new(ArcSwap::from_pointee(Vec::new())),
             admin_rpc: crate::admin_rpc::AdminRpc::new(),
             start_locks: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
-            embedding_config: Arc::new(ArcSwap::from_pointee(
-                serde_json::json!({"provider": "disabled"}),
-            )),
-            agent_env_passthrough: Arc::new(Vec::new()),
             keyring: None,
             secrets,
             supervisor: crate::supervisor::Supervisor::new(

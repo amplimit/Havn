@@ -536,7 +536,6 @@ mod tests {
             workspace_dir: std::path::PathBuf::from("/tmp"),
             agent_db: pool,
             policy: Arc::clone(&policy),
-            embedder: None,
         };
         Bridge {
             parent_system_prompt: Arc::new(BootstrapFiles::default().system_prompt(None)),

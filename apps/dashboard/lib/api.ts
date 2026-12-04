@@ -535,15 +535,6 @@ export type ModelEndpoint = {
   api: "anthropic" | "openai" | "claude-cli";
 };
 
-export type EmbeddingStatus = {
-  /** "disabled" | "openai" | "local" | "hrr". */
-  provider: string;
-  /** True when memory_search runs hybrid (vector + BM25). */
-  hybrid_enabled: boolean;
-  /** Raw config sub-block — model, dimensions, etc. */
-  config: Record<string, unknown>;
-};
-
 /** How a remote MCP server is authorized. Token and client secret are best `secret:<name>`. */
 export type McpAuth =
   | { type: "none" }
@@ -1186,20 +1177,6 @@ export const api = {
       body: JSON.stringify({ timezone }),
     }),
   authInfo: () => request<AuthInfo>("/auth/info"),
-  /** System-level embedding/hybrid retrieval config (spec §9.4 v0.7). */
-  embedding: () => request<EmbeddingStatus>("/embedding"),
-  /** Switch the active provider at runtime. The config is swapped
-   * in-memory so new agent spawns pick it up at their next Welcome;
-   * already-running agents keep their snapshot until restart, and
-   * the change is lost when the gateway itself restarts (the
-   * `~/.config/havn/config.toml` file is the canonical persistence
-   * surface — operators who want the change to stick across reboots
-   * edit there too). */
-  patchEmbedding: (body: { provider: string; [k: string]: unknown }) =>
-    request<EmbeddingStatus>("/embedding", {
-      method: "PATCH",
-      body: JSON.stringify(body),
-    }),
   search: {
     get: () => request<SearchStatus>("/search"),
     agent: (agentId: string) => request<AgentWebView>(`/agents/${agentId}/web`),

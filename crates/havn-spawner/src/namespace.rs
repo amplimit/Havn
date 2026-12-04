@@ -358,9 +358,7 @@ impl AgentSpawner for NamespaceSpawner {
         cmd.stdin(std::process::Stdio::null());
         cmd.stderr(std::process::Stdio::piped());
         cmd.env_clear()
-            .envs(crate::agent_environment(&config.env_passthrough, |name| {
-                std::env::var_os(name)
-            }));
+            .envs(crate::agent_environment(|name| std::env::var_os(name)));
         // Operator opt-out for kernels without Landlock; the runtime
         // refuses to start without Landlock otherwise. Forwarded on its
         // own because HAVN_* variables are never passed through.
@@ -1152,7 +1150,6 @@ mod tests {
             tmpfs_mounts: Vec::new(),
             seccomp_allow_extra: Vec::new(),
             agent_dns: Vec::new(),
-            env_passthrough: Vec::new(),
             link_slot: None,
             host_id_slot: Some(0),
         };
@@ -1197,7 +1194,6 @@ mod tests {
             tmpfs_mounts: Vec::new(),
             seccomp_allow_extra: Vec::new(),
             agent_dns: Vec::new(),
-            env_passthrough: Vec::new(),
             link_slot: None,
             host_id_slot: Some(0),
         };

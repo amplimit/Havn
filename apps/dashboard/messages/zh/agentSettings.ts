@@ -39,8 +39,6 @@ const agentSettings = {
     deleteBody: "它的工作区、聊天、记忆和技能都会被删除。此操作无法撤销。",
     deleteAgent: "删除 Agent",
     more: "更多",
-    keywordsAndMeaning: "关键词与语义",
-    keywords: "关键词",
     deleteHeading: "删除这个 Agent",
     deleteAbout: "它的工作区、聊天、记忆、技能和定时任务会一并删除。此操作无法撤销。",
   },
@@ -55,7 +53,6 @@ const agentSettings = {
     tools: "工具与权限",
     secrets: "密钥",
     webhooks: "Webhook",
-    memorySearch: "记忆搜索",
     note: "各部分分别保存 · Agent 下次启动时生效",
   },
   tiles: {
@@ -522,33 +519,6 @@ const agentSettings = {
     shellTitle: "shell 环境",
     shellAbout:
       "Agent 的每个 shell 命令都会获得的变量，每行一个 <code>NAME=value</code>。值为 <code>{ref}</code> 时即该密钥；未设置的密钥会让该变量被省略。其他值按你写的原样保存在 Agent 的设置中，因此敏感内容请放进密钥。对下一个命令生效，正在运行的 Agent 也是如此。",
-  },
-  retrieval: {
-    dimensionsInvalid: "维度必须是正整数",
-    title: "检索层",
-    about:
-      "混合检索（向量 + BM25 关键词）同时驱动类型化记忆和技能发现——一份配置，两处生效。在这里切换提供商；修改会立即作用于<b>下一个启动的 Agent</b>。正在运行的 Agent 保留启动时的设置；重启它们才会采用新设置。此覆盖仅保存在<b>内存中</b>：网关重启后会恢复为 <code>~/.config/havn/config.toml</code> 中的值，那里才是权威来源——如果希望修改持久生效，请同时编辑该文件。",
-    providerLabel: "提供商",
-    providerHint:
-      "disabled = 仅 FTS5 关键词（默认）。openai = 远程语义嵌入（推荐）。local = fastembed-rs（构建时需要 --features local-embed）。hrr = 纯 Rust 的确定性词袋（零依赖，语义召回最弱）。",
-    modelLabel: "模型",
-    openaiModelHint:
-      "推荐 text-embedding-3-small（1536 维，每百万 token $0.02）。text-embedding-3-large（3072 维）质量更高，成本约为 6 倍。",
-    dimensionsLabel: "维度",
-    openaiDimensionsHint:
-      "输出向量的维度。text-embedding-3-* 支持服务端降维——设得比模型原生维度低可以节省存储。",
-    apiKeyEnvHint:
-      "网关主机上的环境变量名，其值为 API 密钥。默认 OPENAI_API_KEY。API 密钥的值本身永远不会发送到 Dashboard。",
-    baseUrlHint: "默认 https://api.openai.com/v1。可改为 Azure OpenAI / Together / vLLM / 任何兼容 OpenAI 的端点。",
-    localModelHint:
-      "Hugging Face id。已测试：BAAI/bge-small-en-v1.5（384 维）、BAAI/bge-base-en-v1.5（768 维）、BAAI/bge-large-en-v1.5（1024 维）、nomic-ai/nomic-embed-text-v1.5（768 维）、intfloat/multilingual-e5-small（384 维）。需要用 --features local-embed 构建的运行时。",
-    localDimensionsHint: "必须与模型的原生维度一致——例如 bge-small = 384，bge-base = 768。",
-    hrrDimensionsHint:
-      "1024 与 Hermes 的 HRR 默认值一致，兼顾召回与余弦稳定性。HRR 没有语义召回——仅在 openai/local 都不可用时使用（隔离网络、不允许模型文件）。",
-    swapped: "已切换——作用于下一个启动的 Agent",
-    active: "当前：{provider}",
-    hybridOn: "混合检索已开启（{provider}）",
-    keywordOnly: "仅关键词",
   },
   hint: {
     less: "收起",

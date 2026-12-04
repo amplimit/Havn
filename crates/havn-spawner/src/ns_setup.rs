@@ -782,7 +782,7 @@ pub unsafe fn pivot_root_into_minimal_rootfs(
         }
         // System CA bundle — always mounted, regardless of egress.
         // The runtime unconditionally builds a reqwest HTTP client at
-        // startup (used by tools, MCP, embedding providers), and reqwest
+        // startup (used by tools and MCP), and reqwest
         // refuses to construct without a CA bundle ("No CA certificates
         // were loaded from the system"). The egress gate is the netns
         // (no veth = no packets out), not the absence of CA certs.

@@ -283,16 +283,8 @@ const USE_BUMP_TOP_K: usize = 3;
 /// As a side effect, the top [`USE_BUMP_TOP_K`] rows have `use_count`
 /// incremented and `last_used_at` set to now. The curator (§9.5) reads
 /// these columns to decide what's safe to archive.
-///
-/// **Hybrid retrieval (spec §13 Phase 3):** when `embedder` is `Some`
-/// the routing goes through `embedding::hybrid::search` — vector +
-/// BM25 weighted, MMR-diversified — which lets queries with no shared
-/// keywords still surface the right skill (e.g. "evaluate my changes"
-/// hitting a `code-review` skill). When `embedder` is `None`,
-/// degrades to FTS5-only, byte-for-byte the v0.6 behaviour.
 pub async fn relevant_for(
     pool: &SqlitePool,
-    embedder: &crate::embedding::EmbedderHandle,
     user_text: &str,
     limit: u32,
 ) -> Result<Vec<RetrievedSkill>, SkillError> {
@@ -300,22 +292,23 @@ pub async fn relevant_for(
         return Ok(Vec::new());
     }
 
-    let source = SkillsSource { pool };
-    let params = crate::embedding::hybrid::HybridParams {
-        recall_bump_top_k: USE_BUMP_TOP_K,
-        ..crate::embedding::hybrid::HybridParams::default()
+    let query = havn_db::agent::conversations::escape_fts_query(user_text);
+    let found = match havn_db::agent::skills_index::search(pool, &query, limit).await {
+        Ok(r) => r,
+        Err(e) => {
+            warn!(error = %e, "skills search failed");
+            return Ok(Vec::new());
+        }
     };
-    let curatable =
-        match crate::embedding::hybrid::search(&source, embedder, user_text, &(), limit, params)
-            .await
-        {
-            Ok(r) => r,
-            Err(e) => {
-                warn!(error = %e, "skills hybrid search failed");
-                return Ok(Vec::new());
-            }
-        };
-    Ok(curatable
+    let top: Vec<String> = found
+        .iter()
+        .take(USE_BUMP_TOP_K)
+        .map(|s| s.id.clone())
+        .collect();
+    if let Err(e) = havn_db::agent::skills_index::bump_use_for(pool, &top).await {
+        warn!(error = %e, "skills: bump_use_for failed");
+    }
+    Ok(found
         .into_iter()
         .map(|s| RetrievedSkill {
             name: s.name,
@@ -323,48 +316,6 @@ pub async fn relevant_for(
             body: s.body,
         })
         .collect())
-}
-
-/// `HybridSource` impl for the per-agent `skills_index` table
-/// (spec §13 Phase 3). Filter is `()` (skills don't have a
-/// kind-style discriminator in v1); Row is `CuratableSkill` —
-/// the same shape `list_curatable` returns, so callers can bridge
-/// to a slimmer `RetrievedSkill` if they prefer.
-pub(crate) struct SkillsSource<'a> {
-    pool: &'a SqlitePool,
-}
-
-#[async_trait::async_trait]
-impl crate::embedding::hybrid::HybridSource for SkillsSource<'_> {
-    type Filter = ();
-    type Row = havn_db::agent::skills_index::CuratableSkill;
-
-    async fn fts_hits(
-        &self,
-        query: &str,
-        _filter: &(),
-        limit: u32,
-    ) -> Result<Vec<havn_db::agent::hybrid_common::FtsHit>, havn_db::DbError> {
-        havn_db::agent::skills_index::fts_hits(self.pool, query, limit).await
-    }
-
-    async fn embedded_candidates(
-        &self,
-        expected_dim: usize,
-        _filter: &(),
-    ) -> Result<Vec<havn_db::agent::hybrid_common::EmbeddedCandidate>, havn_db::DbError> {
-        havn_db::agent::skills_index::embedded_candidates(self.pool, expected_dim).await
-    }
-
-    async fn fetch_by_id(&self, id: &str) -> Result<Option<Self::Row>, havn_db::DbError> {
-        havn_db::agent::skills_index::fetch_by_id(self.pool, id).await
-    }
-
-    async fn bump_top_k(&self, ids: &[String]) {
-        if let Err(e) = havn_db::agent::skills_index::bump_use_for(self.pool, ids).await {
-            warn!(error = %e, "skills hybrid: bump_use_for failed");
-        }
-    }
 }
 
 /// Render top-K skills as a markdown section ready to append to a system
@@ -519,10 +470,7 @@ body
 
         // OR semantics: queries with chatty filler ("the") match both rows on
         // the common word, but rank must surface the keyword-match first.
-        // FTS5-only path (embedder = None) — preserves the v0.6 behaviour
-        // for operators who haven't opted into hybrid retrieval.
-        let no_embedder: crate::embedding::EmbedderHandle = None;
-        let hits = relevant_for(&pool, &no_embedder, "review the PR", 3)
+        let hits = relevant_for(&pool, "review the PR", 3)
             .await
             .expect("search");
         assert!(!hits.is_empty(), "expected at least one match");
@@ -532,7 +480,7 @@ body
         );
 
         // A query without stopwords narrows to the single best match.
-        let only_weather = relevant_for(&pool, &no_embedder, "weather city", 3)
+        let only_weather = relevant_for(&pool, "weather city", 3)
             .await
             .expect("search");
         assert_eq!(only_weather.len(), 1);
@@ -542,29 +490,16 @@ body
     #[tokio::test]
     async fn relevant_for_handles_empty_query() {
         let pool = connect_in_memory().await.expect("db");
-        let no_embedder: crate::embedding::EmbedderHandle = None;
-        let hits = relevant_for(&pool, &no_embedder, "", 3)
-            .await
-            .expect("search");
+        let hits = relevant_for(&pool, "", 3).await.expect("search");
         assert!(hits.is_empty());
     }
 
-    /// End-to-end with the deterministic HRR embedder + the skills
-    /// hybrid path. Mirrors the memory e2e in
-    /// `embedding::hybrid::tests::end_to_end_remember_backfill_search_recall`:
-    /// load skills, run skills backfill, hybrid-search a token-overlapping
-    /// query, assert the matching skill ranks first AND its `use_count` /
-    /// `last_used_at` bump.
+    /// Load skills, search a query sharing words with one of them, and
+    /// check that skill ranks first AND its `use_count` / `last_used_at`
+    /// bump.
     #[tokio::test]
-    async fn skills_hybrid_search_ranks_overlapping_skill_first_and_bumps_use_count() {
-        use crate::embedding::EmbeddingProvider;
-        use crate::embedding::backfill;
-        use crate::embedding::hrr::{HrrConfig, HrrEmbedder};
-        use std::sync::Arc;
-
+    async fn keyword_search_ranks_the_matching_skill_first_and_bumps_use_count() {
         let pool = connect_in_memory().await.expect("connect");
-        let embedder: Arc<dyn EmbeddingProvider> =
-            Arc::new(HrrEmbedder::new(HrrConfig::default()).expect("hrr"));
 
         let skills = vec![
             LoadedSkill {
@@ -597,25 +532,8 @@ body
         ];
         index_into(&skills, &pool).await.expect("index");
 
-        backfill::skills_run_to_completion(pool.clone(), embedder.clone()).await;
-
-        // Confirm vectors landed for every active skill.
-        let candidates =
-            havn_db::agent::skills_index::embedded_candidates(&pool, embedder.dimensions())
-                .await
-                .expect("embedded_candidates");
-        assert_eq!(
-            candidates.len(),
-            3,
-            "all skills should have vectors after backfill"
-        );
-        for c in &candidates {
-            assert_eq!(c.embedding.len(), embedder.dimensions());
-        }
-
-        // Query overlaps strongly with code-review (review + PR + check).
-        let handle: crate::embedding::EmbedderHandle = Some(embedder.clone());
-        let hits = relevant_for(&pool, &handle, "please review my PR checklist", 3)
+        // Query shares words with code-review (review + checklist).
+        let hits = relevant_for(&pool, "please review my PR checklist", 3)
             .await
             .expect("search");
         assert!(!hits.is_empty(), "expected at least one match");

@@ -410,16 +410,6 @@ pub enum GatewayToAgent {
         model: Option<String>,
         #[serde(default)]
         max_tokens: Option<u32>,
-        /// Embedding-provider configuration shipped from the gateway
-        /// (spec §9.4 v0.7 hybrid retrieval). The runtime instantiates
-        /// the right `EmbeddingProvider` impl from this and uses it
-        /// for `memory_remember` writes + `memory_search` queries.
-        /// Defaults to `serde_json::Value::Null` so older gateways
-        /// (pre-v0.7) still parse — runtime treats absent or
-        /// `provider: "disabled"` identically: no embeddings written,
-        /// FTS5-only search.
-        #[serde(default)]
-        embedding: serde_json::Value,
         /// Operator-declared extra bind-mounts (spec §4.1 v0.7) the
         /// runtime should add to its Landlock allowlist. Populated from
         /// the gateway's `[[extra_mounts]]` config; the spawner has
@@ -1344,7 +1334,6 @@ mod tests {
             agent_name: None,
             model: None,
             max_tokens: None,
-            embedding: serde_json::Value::Null,
             extra_mounts: Vec::new(),
             tmpfs_mounts: Vec::new(),
             seccomp_allow_extra: Vec::new(),
@@ -1387,7 +1376,6 @@ mod tests {
             agent_name: Some("test agent".into()),
             model: Some("claude-sonnet-4-6".into()),
             max_tokens: Some(8192),
-            embedding: serde_json::Value::Null,
             extra_mounts: Vec::new(),
             tmpfs_mounts: Vec::new(),
             seccomp_allow_extra: Vec::new(),
@@ -1466,6 +1454,18 @@ mod tests {
         assert!(debug.contains("github") && debug.contains("GH_TOKEN"));
         assert!(!debug.contains("ghp_value_1234"));
         assert!(debug.contains("notion") && !debug.contains("oauth_access_5678"));
+    }
+
+    #[test]
+    fn a_welcome_with_the_embedding_it_no_longer_carries_parses() {
+        // Search is by keyword only (issue #428); a Welcome that still
+        // carries an `embedding` config is read without it.
+        let line = r#"{"type":"welcome","session_token":"tok","max_tokens":8,"embedding":{"provider":"openai","openai":{"api_key_env":"OPENAI_API_KEY"}}}"#;
+        let parsed: GatewayToAgent = serde_json::from_str(line).expect("parse");
+        let GatewayToAgent::Welcome { max_tokens, .. } = parsed else {
+            panic!("wrong variant");
+        };
+        assert_eq!(max_tokens, Some(8));
     }
 
     #[test]

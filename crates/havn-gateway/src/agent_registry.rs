@@ -74,7 +74,7 @@ pub struct LivenessLimits {
     pub silence: Duration,
     /// From spawn to Hello: opening agent.db, migrations, skill indexing.
     pub connect: Duration,
-    /// From Hello to the first ping: embedder and MCP server start-up.
+    /// From Hello to the first ping: MCP server start-up.
     pub first_ping: Duration,
     /// Handling one frame; past this the connection counts as hung too.
     pub busy: Duration,

@@ -46,13 +46,11 @@ pub struct GatewayConfig {
     /// set by an upstream reverse proxy. Required for any non-loopback
     /// listen address; the startup guard refuses to bind otherwise.
     pub trust_header: TrustHeaderConfig,
-    /// Hybrid-retrieval embedding config (spec §9.4 v0.7). Shipped
-    /// to each runtime via the Welcome frame; runtime instantiates
-    /// the right `EmbeddingProvider`. Defaults to `provider = "disabled"`
-    /// — operators opt in by editing the `[embedding]` block in
-    /// config.toml. When disabled, `memory_search` falls back to
-    /// the v0.6 FTS5-only behaviour byte-identically.
-    pub embedding: serde_json::Value,
+    /// `[embedding]`, no longer used: search is by keyword only (issue
+    /// #428). Still read, so a config that sets it starts, with a warning
+    /// ([`Self::embedding_warning`]).
+    #[serde(default, skip_serializing)]
+    pub embedding: Option<serde::de::IgnoredAny>,
     /// Operator-declared extra bind-mounts injected into every agent's
     /// namespace (spec §4.1 v0.7). Used by capability packs that drop
     /// binaries under a host path the agent would otherwise not see —
@@ -1113,7 +1111,7 @@ impl Default for GatewayConfig {
             allowed_origins: default_allowed_origins(),
             reload: ReloadConfig::default(),
             trust_header: TrustHeaderConfig::default(),
-            embedding: default_embedding_config(),
+            embedding: None,
             extra_mounts: Vec::new(),
             tmpfs_mounts: Vec::new(),
             seccomp: SeccompConfig::default(),
@@ -1133,15 +1131,6 @@ impl Default for GatewayConfig {
             bindings: Vec::new(),
         }
     }
-}
-
-/// Default = `{ "provider": "disabled" }` — preserves byte-for-byte
-/// v0.6 behaviour for operators who haven't opted into hybrid
-/// retrieval. Stored as raw `Value` so the gateway crate doesn't
-/// have to depend on havn-runtime for the strongly-typed enum;
-/// the runtime parses it.
-fn default_embedding_config() -> serde_json::Value {
-    serde_json::json!({ "provider": "disabled" })
 }
 
 fn default_data_dir() -> PathBuf {
@@ -1246,6 +1235,9 @@ impl GatewayConfig {
         if let Some(warning) = parsed.video.as_ref().and_then(crate::video::Video::clamped) {
             tracing::warn!("{warning}");
         }
+        if let Some(warning) = parsed.embedding_warning() {
+            tracing::warn!("{warning}");
+        }
         parsed.validate_llm()?;
         parsed.validate_search()?;
         if !matches!(
@@ -1323,6 +1315,15 @@ impl GatewayConfig {
             anyhow::bail!("[fetch] model = {model:?} is not one of [[llm.models]]");
         }
         Ok(parsed)
+    }
+
+    /// What the gateway warns of when the config sets `[embedding]`: it
+    /// is ignored since search became keyword only (issue #428).
+    pub fn embedding_warning(&self) -> Option<&'static str> {
+        self.embedding.is_some().then_some(
+            "[embedding] is no longer used and is ignored: memory, skills and past chats are \
+             searched by keyword; remove it from the config",
+        )
     }
 
     /// Also stores each `[llm.base_url]` and endpoint URL in normalized
@@ -1825,6 +1826,24 @@ mod tests {
         let r = GatewayConfig::load_from(&p);
         assert!(r.is_ok(), "well-formed config should load: {:?}", r.err());
         let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn an_embedding_section_loads_with_a_warning() {
+        let cfg = GatewayConfig::from_toml(
+            "[embedding]\nprovider = \"openai\"\n\n[embedding.openai]\n\
+             model = \"text-embedding-3-small\"\napi_key_env = \"OPENAI_API_KEY\"\n",
+        )
+        .expect("an old config with [embedding] still loads");
+        let warning = cfg.embedding_warning().expect("a warning");
+        assert!(warning.contains("[embedding]"), "{warning}");
+        assert!(GatewayConfig::default().embedding_warning().is_none());
+        assert!(
+            GatewayConfig::from_toml("")
+                .expect("load")
+                .embedding_warning()
+                .is_none()
+        );
     }
 
     #[test]

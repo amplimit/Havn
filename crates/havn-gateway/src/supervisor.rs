@@ -65,8 +65,7 @@ const RESTORE_CONCURRENCY: usize = 4;
 /// indexing on a loaded host.
 const CONNECT_LIMIT: Duration = Duration::from_secs(5 * 60);
 
-/// From Hello to the first ping: the embedder (possibly downloading a
-/// model) and MCP servers start in between.
+/// From Hello to the first ping: MCP servers start in between.
 const FIRST_PING_LIMIT: Duration = Duration::from_secs(10 * 60);
 
 /// How long the socket reader may spend on one frame before the agent
