@@ -83,6 +83,8 @@ const models = {
     reasoning: "它作答并展示了推理过程：“{reasoning}” 回答：{reply}",
     noReasoning: "它作答了，但没有展示推理过程：它可能没有按设置进行思考，或者不公开推理过程。回答：{reply}",
     refused: "提供商拒绝了请求：{error}",
+    claudeCli: "Claude Code CLI 不提供模型的推理过程，聊天里不会显示。",
+    claudeCliAnswered: "它作答了。Claude Code CLI 不提供推理过程，所以这里看不到。回答：{reply}",
   },
   price: {
     price: "价格",

@@ -53,7 +53,7 @@ pub struct ModelsView {
 #[derive(Debug, Deserialize)]
 pub struct EndpointView {
     pub name: String,
-    /// `anthropic` or `openai`.
+    /// `anthropic`, `openai` or `claude-cli`.
     pub api: String,
 }
 
@@ -283,6 +283,11 @@ struct CheckView {
 pub async fn check(id: &str) -> anyhow::Result<()> {
     let gw = Gateway::from_env()?;
     let view: ModelsView = gw.get_json("/llm/models").await?;
+    // Claude Code gives no text of the model's reasoning.
+    let claude_cli = id
+        .split_once(':')
+        .and_then(|(provider, _)| view.endpoints.iter().find(|e| e.name == provider))
+        .is_some_and(|e| e.api == "claude-cli");
     let Some(entry) = view.models.into_iter().find(|m| m.id == id) else {
         anyhow::bail!("{id} is not listed");
     };
@@ -293,6 +298,10 @@ pub async fn check(id: &str) -> anyhow::Result<()> {
         "reasoning" => println!(
             "{id} answered and showed its reasoning:\n  {}\n  answer: {}",
             found.reasoning.unwrap_or_default().replace('\n', " "),
+            found.reply.unwrap_or_default()
+        ),
+        "no_reasoning" if claude_cli => println!(
+            "{id} answered. Claude Code CLI does not provide the reasoning, so none is shown. Answer: {}",
             found.reply.unwrap_or_default()
         ),
         "no_reasoning" => println!(
