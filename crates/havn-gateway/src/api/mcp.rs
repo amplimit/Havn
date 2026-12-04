@@ -105,6 +105,17 @@ async fn view(state: &AppState, agent: &havn_db::repo::agents::Agent) -> McpView
                      owner's secrets or OAuth tokens"
                         .to_string(),
                 ),
+                // Only the agent's own settings give a server the owner's
+                // chats (issue #429).
+                Some(runs) if runs.chats && !own.contains(name) => Some(
+                    "it runs with the settings of the owner's role, which cannot give it the \
+                     owner's chats, so it does not start"
+                        .to_string(),
+                ),
+                Some(_) if server.chats && !own.contains(name) => Some(
+                    "it runs with the settings of the owner's role, without the owner's chats"
+                        .to_string(),
+                ),
                 Some(_) => None,
                 None => Some("the owner's role does not list a server of this name".to_string()),
             }

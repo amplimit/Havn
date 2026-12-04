@@ -313,6 +313,16 @@ impl ToolRegistry {
         self.tools.iter().map(|t| t.name()).collect()
     }
 
+    /// Whether `tool_name` is a tool of an MCP server given the owner's
+    /// chats (issue #429).
+    fn of_chats_server(&self, tool_name: &str) -> bool {
+        self.policy.mcp_servers.iter().any(|(server, cfg)| {
+            cfg.chats
+                && tool_name
+                    .starts_with(&crate::mcp::tool::McpToolHandle::registry_name(server, ""))
+        })
+    }
+
     /// True iff the named tool is disabled in this execution context by
     /// `policy.context_toolsets[context].disabled`.
     /// Disabling `file_write` disables `file_edit` too: both change files,
@@ -329,6 +339,9 @@ impl ToolRegistry {
                 context::CRON | context::HEARTBEAT | context::AGENT_QUERY
             )
         {
+            return true;
+        }
+        if self.of_chats_server(tool_name) && !answers_owner_alone(context) {
             return true;
         }
         self.policy
@@ -625,6 +638,23 @@ fn resolved_path(path: &str) -> Option<String> {
     } else {
         joined
     })
+}
+
+/// Whether the turn answers a message of the owner's in a chat of theirs,
+/// not a group's: where `conversation_search` searches every chat of
+/// theirs, and the only place a server of their chats is offered (issue
+/// #429). Scheduled runs, heartbeats and other agents' queries answer no
+/// one's message: they set no conversation, so neither do the subagents
+/// they start, which run as answering one of the owner's.
+fn answers_owner_alone(context: &str) -> bool {
+    !matches!(
+        context,
+        context::CRON | context::HEARTBEAT | context::AGENT_QUERY
+    ) && gateway::CONVERSATION.try_with(|_| ()).is_ok()
+        && gateway::FROM_OWNER
+            .try_with(|owner| *owner)
+            .unwrap_or(false)
+        && !gateway::IN_GROUP.try_with(|group| *group).unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -1023,6 +1053,55 @@ mod tests {
                 );
             })
             .await;
+    }
+
+    /// A server of the owner's chats is offered only to the owner, in a
+    /// chat of theirs that is not a group's, answering their message
+    /// (issue #429); another server is offered everywhere.
+    #[tokio::test]
+    async fn a_server_of_the_owners_chats_is_offered_to_the_owner_alone() {
+        let mut policy = Policy::default();
+        policy.mcp_servers.insert(
+            "chats".into(),
+            havn_core::McpServerConfig {
+                binary: "rag".into(),
+                chats: true,
+                ..Default::default()
+            },
+        );
+        policy.mcp_servers.insert(
+            "files".into(),
+            havn_core::McpServerConfig {
+                binary: "rag".into(),
+                ..Default::default()
+            },
+        );
+        let reg = registry(policy);
+        let offered = |owner: bool, group: bool, context: &'static str| {
+            gateway::FROM_OWNER.sync_scope(owner, || {
+                gateway::IN_GROUP
+                    .sync_scope(group, || !reg.disabled_in(context, "mcp__chats__search"))
+            })
+        };
+        let answering = |owner: bool, group: bool, context: &'static str| {
+            gateway::CONVERSATION.sync_scope("web".into(), || offered(owner, group, context))
+        };
+        assert!(answering(true, false, context::WEBCHAT));
+        assert!(answering(true, false, context::SUBAGENT));
+        assert!(!answering(true, true, context::WEBCHAT), "a group reads it");
+        assert!(!answering(false, false, context::WEBCHAT), "a stranger");
+        for context in [context::CRON, context::HEARTBEAT, context::AGENT_QUERY] {
+            assert!(!answering(true, false, context), "{context}");
+        }
+        // A scheduled run or a heartbeat of the owner's answers no message:
+        // a subagent it starts is not given the chats either.
+        assert!(!offered(true, false, context::SUBAGENT));
+        assert!(
+            reg.disabled_in(context::WEBCHAT, "mcp__chats__search"),
+            "outside a person's message"
+        );
+        assert!(!reg.disabled_in(context::WEBCHAT, "mcp__files__search"));
+        assert!(!reg.disabled_in(context::CRON, "mcp__files__search"));
     }
 
     #[tokio::test]

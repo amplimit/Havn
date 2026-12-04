@@ -425,6 +425,10 @@ const agentSettings = {
     rwHint:
       "Newline-separated host paths the server may read+write. Unioned into the agent's Landlock allowlist. Typical: /workspace/data.",
     roHint: "Newline-separated host paths the server may read but not write.",
+    chats: "owner's chats",
+    chatsToggle: "Give it the owner's chats",
+    chatsHint:
+      "For a server that searches past chats, such as a pack's. It reads the owner's chats over a channel of its own, which no tool has, and its tools are offered only in the owner's own chats: not to others, nor in groups.",
     urlHintHosts: "The server's MCP endpoint. The operator allows these hosts only: {hosts}.",
     urlHint:
       "The server's MCP endpoint, such as https://mcp.example.com/mcp. Through the egress proxy, on port 443 (https) or 80 (http).",
@@ -462,6 +466,7 @@ const agentSettings = {
     noAuth: "no authorization",
     headers: "headers {names}",
     paths: "{rw, number} rw / {ro, number} ro paths",
+    chats: "gets the owner's chats",
     refused: "Does not run as set here: {reason}.",
     noNetwork: "This agent has no network access, so it cannot reach {host}.",
     blocked: "{host} is on this agent's blocked domains.",

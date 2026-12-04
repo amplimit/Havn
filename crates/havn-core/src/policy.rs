@@ -573,6 +573,11 @@ pub struct McpServerConfig {
     /// How a remote server is authorized.
     #[serde(skip_serializing_if = "McpAuth::is_none")]
     pub auth: McpAuth,
+    /// The owner's chats, for a local server of the agent's own settings
+    /// (issue #429): it gets them over a channel of its own, and its tools
+    /// are offered only in the owner's own chats.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub chats: bool,
 }
 
 /// How a remote MCP server is spoken to: Streamable HTTP, the older
@@ -694,9 +699,11 @@ impl McpServerConfig {
             || !self.env.is_empty()
             || !self.extra_paths_rw.is_empty()
             || !self.extra_paths_ro.is_empty()
+            || self.chats
         {
             return invalid(
-                "a server with a `url` is remote: it takes no binary, args, env or paths".into(),
+                "a server with a `url` is remote: it takes no binary, args, env, paths or chats"
+                    .into(),
             );
         }
         if let Err(why) = remote_url(&self.url) {
@@ -778,8 +785,9 @@ impl McpServerConfig {
     }
 
     /// Whether `self` runs as `other`: the same binary, arguments,
-    /// environment and paths, or the same URL, transport, headers and
-    /// authorization (whether each is enabled, and its timeout, aside).
+    /// environment, paths and access to the owner's chats, or the same URL,
+    /// transport, headers and authorization (whether each is enabled, and
+    /// its timeout, aside).
     #[must_use]
     pub fn runs_as(&self, other: &McpServerConfig) -> bool {
         self.binary == other.binary
@@ -791,6 +799,7 @@ impl McpServerConfig {
             && self.transport == other.transport
             && self.headers == other.headers
             && self.auth == other.auth
+            && self.chats == other.chats
     }
 
     /// Whether it is given any of the agent's secrets: a `secret:` reference
@@ -862,6 +871,7 @@ impl Default for McpServerConfig {
             transport: McpTransport::Auto,
             headers: HashMap::new(),
             auth: McpAuth::None,
+            chats: false,
         }
     }
 }
@@ -1789,6 +1799,14 @@ mod tests {
         assert!(server("secret:github").uses_secrets());
         assert!(server("secret:github").runs_as(&server("secret:github")));
         assert!(!server("secret:github").runs_as(&server("secret:gitlab")));
+        let chats = McpServerConfig {
+            chats: true,
+            ..server("plain")
+        };
+        assert!(
+            !chats.runs_as(&server("plain")) && !server("plain").runs_as(&chats),
+            "a role's entry cannot give a server the owner's chats"
+        );
     }
 
     #[test]
@@ -1823,7 +1841,7 @@ mod tests {
             ..Default::default()
         })
         .expect("json");
-        for key in ["url", "transport", "headers", "auth"] {
+        for key in ["url", "transport", "headers", "auth", "chats"] {
             assert!(stdio.get(key).is_none(), "{key}");
         }
 
@@ -1840,6 +1858,7 @@ mod tests {
         for bad in [
             (|s: &mut McpServerConfig| s.binary = "fs".into()) as fn(&mut McpServerConfig),
             |s| s.env = HashMap::from([("A".into(), "b".into())]),
+            |s| s.chats = true,
             |s| s.url = "ftp://mcp.example.com".into(),
             |s| s.url = "https://user:pw@mcp.example.com".into(),
             |s| s.url = "https://mcp.example.com/#x".into(),

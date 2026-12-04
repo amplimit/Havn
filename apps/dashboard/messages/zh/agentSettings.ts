@@ -412,6 +412,10 @@ const agentSettings = {
     argsHint: "以空格分隔。留空表示无参数。不支持引号和 shell 展开——参数直接传给 execve。",
     rwHint: "每行一个服务器可读写的主机路径。会并入 Agent 的 Landlock 允许列表。常见：/workspace/data。",
     roHint: "每行一个服务器可读但不可写的主机路径。",
+    chats: "所有者的聊天",
+    chatsToggle: "把所有者的聊天交给它",
+    chatsHint:
+      "用于搜索过往聊天的服务器，例如 pack 提供的。它通过一条单独的通道读取所有者的聊天，其他工具都拿不到这条通道。它的工具只在所有者自己的聊天里提供，不提供给其他人，也不在群聊里提供。",
     urlHintHosts: "服务器的 MCP 端点。运维者只允许这些主机：{hosts}。",
     urlHint: "服务器的 MCP 端点，例如 https://mcp.example.com/mcp。经由出站代理，使用 443 端口（https）或 80 端口（http）。",
     transportLabel: "传输方式",
@@ -446,6 +450,7 @@ const agentSettings = {
     noAuth: "无授权",
     headers: "请求头 {names}",
     paths: "{rw, number} 个读写 / {ro, number} 个只读路径",
+    chats: "可读取所有者的聊天",
     refused: "按此处的设置无法运行：{reason}。",
     noNetwork: "这个 Agent 没有网络访问，因此无法连接 {host}。",
     blocked: "{host} 在这个 Agent 阻止的域名中。",

@@ -3431,6 +3431,7 @@ function McpEditor({ agentId }: { agentId: string }) {
   const [draftArgs, setDraftArgs] = useState(""); // space-separated; empty = none
   const [draftPathsRw, setDraftPathsRw] = useState(""); // newline-separated
   const [draftPathsRo, setDraftPathsRo] = useState("");
+  const [draftChats, setDraftChats] = useState(false);
   const [draftUrl, setDraftUrl] = useState("");
   const [draftTransport, setDraftTransport] = useState<McpTransport>("auto");
   const [draftHeaders, setDraftHeaders] = useState(""); // `Name: value` a line
@@ -3531,6 +3532,7 @@ function McpEditor({ agentId }: { agentId: string }) {
     setDraftArgs("");
     setDraftPathsRw("");
     setDraftPathsRo("");
+    setDraftChats(false);
     setDraftUrl("");
     setDraftTransport("auto");
     setDraftHeaders("");
@@ -3568,6 +3570,7 @@ function McpEditor({ agentId }: { agentId: string }) {
       setDraftArgs(cfg.args.join(" "));
       setDraftPathsRw(cfg.extra_paths_rw.join("\n"));
       setDraftPathsRo(cfg.extra_paths_ro.join("\n"));
+      setDraftChats(cfg.chats ?? false);
     }
     if (form.current) form.current.open = true;
   }
@@ -3600,6 +3603,7 @@ function McpEditor({ agentId }: { agentId: string }) {
         extra_paths_ro: splitPaths(draftPathsRo),
         timeout_seconds: draftTimeout,
         enabled: kept?.enabled ?? true,
+        ...(draftChats ? { chats: true } : {}),
       };
     } else {
       const url = draftUrl.trim();
@@ -3891,6 +3895,16 @@ function McpEditor({ agentId }: { agentId: string }) {
                       style={{ minHeight: 50, fontSize: 12 }}
                     />
                   </Field>
+                  <Field label={t("mcp.chats")} hint={t("mcp.chatsHint")}>
+                    <label className="inline-flex items-center gap-2 text-sm">
+                      <input
+                        type="checkbox"
+                        checked={draftChats}
+                        onChange={(e) => setDraftChats(e.target.checked)}
+                      />
+                      {t("mcp.chatsToggle")}
+                    </label>
+                  </Field>
                 </>
               ) : (
                 <>
@@ -4160,6 +4174,7 @@ function McpServerRow({
           {cfg.args.length > 0 && ` ${cfg.args.join(" ")}`}
           {(cfg.extra_paths_rw.length > 0 || cfg.extra_paths_ro.length > 0) &&
             ` · ${t("mcpServer.paths", { rw: cfg.extra_paths_rw.length, ro: cfg.extra_paths_ro.length })}`}
+          {cfg.chats && ` · ${t("mcpServer.chats")}`}
         </div>
       )}
       {view.refused[name] && <div style={bad}>{t("mcpServer.refused", { reason: view.refused[name] })}</div>}
