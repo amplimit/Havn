@@ -785,8 +785,9 @@ impl McpServerConfig {
     }
 
     /// Whether `self` runs as `other`: the same binary, arguments,
-    /// environment and paths, or the same URL, transport, headers and
-    /// authorization (whether each is enabled, and its timeout, aside).
+    /// environment, paths and access to the owner's chats, or the same URL,
+    /// transport, headers and authorization (whether each is enabled, and
+    /// its timeout, aside).
     #[must_use]
     pub fn runs_as(&self, other: &McpServerConfig) -> bool {
         self.binary == other.binary
@@ -798,6 +799,7 @@ impl McpServerConfig {
             && self.transport == other.transport
             && self.headers == other.headers
             && self.auth == other.auth
+            && self.chats == other.chats
     }
 
     /// Whether it is given any of the agent's secrets: a `secret:` reference
@@ -1797,6 +1799,14 @@ mod tests {
         assert!(server("secret:github").uses_secrets());
         assert!(server("secret:github").runs_as(&server("secret:github")));
         assert!(!server("secret:github").runs_as(&server("secret:gitlab")));
+        let chats = McpServerConfig {
+            chats: true,
+            ..server("plain")
+        };
+        assert!(
+            !chats.runs_as(&server("plain")) && !server("plain").runs_as(&chats),
+            "a role's entry cannot give a server the owner's chats"
+        );
     }
 
     #[test]

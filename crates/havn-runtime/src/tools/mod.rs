@@ -644,14 +644,16 @@ fn resolved_path(path: &str) -> Option<String> {
 /// not a group's: where `conversation_search` searches every chat of
 /// theirs, and the only place a server of their chats is offered (issue
 /// #429). Scheduled runs, heartbeats and other agents' queries answer no
-/// one's message.
+/// one's message: they set no conversation, so neither do the subagents
+/// they start, which run as answering one of the owner's.
 fn answers_owner_alone(context: &str) -> bool {
     !matches!(
         context,
         context::CRON | context::HEARTBEAT | context::AGENT_QUERY
-    ) && gateway::FROM_OWNER
-        .try_with(|owner| *owner)
-        .unwrap_or(false)
+    ) && gateway::CONVERSATION.try_with(|_| ()).is_ok()
+        && gateway::FROM_OWNER
+            .try_with(|owner| *owner)
+            .unwrap_or(false)
         && !gateway::IN_GROUP.try_with(|group| *group).unwrap_or(false)
 }
 
@@ -1081,13 +1083,19 @@ mod tests {
                     .sync_scope(group, || !reg.disabled_in(context, "mcp__chats__search"))
             })
         };
-        assert!(offered(true, false, context::WEBCHAT));
-        assert!(offered(true, false, context::SUBAGENT));
-        assert!(!offered(true, true, context::WEBCHAT), "a group reads it");
-        assert!(!offered(false, false, context::WEBCHAT), "a stranger");
+        let answering = |owner: bool, group: bool, context: &'static str| {
+            gateway::CONVERSATION.sync_scope("web".into(), || offered(owner, group, context))
+        };
+        assert!(answering(true, false, context::WEBCHAT));
+        assert!(answering(true, false, context::SUBAGENT));
+        assert!(!answering(true, true, context::WEBCHAT), "a group reads it");
+        assert!(!answering(false, false, context::WEBCHAT), "a stranger");
         for context in [context::CRON, context::HEARTBEAT, context::AGENT_QUERY] {
-            assert!(!offered(true, false, context), "{context}");
+            assert!(!answering(true, false, context), "{context}");
         }
+        // A scheduled run or a heartbeat of the owner's answers no message:
+        // a subagent it starts is not given the chats either.
+        assert!(!offered(true, false, context::SUBAGENT));
         assert!(
             reg.disabled_in(context::WEBCHAT, "mcp__chats__search"),
             "outside a person's message"

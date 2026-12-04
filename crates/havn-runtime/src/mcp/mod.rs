@@ -446,7 +446,7 @@ async fn spawn_one(
         .spawn()?;
     if let Some((ours, theirs)) = chats {
         drop(theirs);
-        serve_chats(name, ours, db.clone())?;
+        serve_chats(name, ours, db.clone());
     }
     if let Some(mut stderr) = stderr {
         tokio::spawn(async move {
@@ -486,11 +486,16 @@ const MAX_CHATS_REQUEST: usize = 64 * 1024;
 const CHATS_TURNS: u64 = 100;
 const MAX_CHATS_TURNS: u64 = 500;
 
-/// A socket pair for the server `command` starts: the end it gets as
-/// [`CHATS_FD`], no other process's, and the runtime's end. The server's
-/// end is to be dropped once the server is started.
-fn chats_channel(command: &mut Command) -> std::io::Result<(UnixStream, UnixStream)> {
+/// Bytes of text a page of turns holds at most, but for its first turn.
+const MAX_CHATS_PAGE: usize = 4 * 1024 * 1024;
+
+/// A socket pair for the server `command` starts: the runtime's end, ready
+/// to answer on, and the end the server gets as [`CHATS_FD`], no other
+/// process's, to be dropped once the server is started.
+fn chats_channel(command: &mut Command) -> std::io::Result<(tokio::net::UnixStream, UnixStream)> {
     let (ours, theirs) = UnixStream::pair()?;
+    ours.set_nonblocking(true)?;
+    let ours = tokio::net::UnixStream::from_std(ours)?;
     let fd = theirs.as_raw_fd();
     // SAFETY: the hook makes only `fcntl` and `dup2` calls, which are
     // async-signal-safe, on a descriptor open until the server is started.
@@ -516,16 +521,13 @@ fn chats_channel(command: &mut Command) -> std::io::Result<(UnixStream, UnixStre
 }
 
 /// Answer server `server`'s requests on `stream` until it closes it.
-fn serve_chats(server: &str, stream: UnixStream, db: SqlitePool) -> std::io::Result<()> {
-    stream.set_nonblocking(true)?;
-    let stream = tokio::net::UnixStream::from_std(stream)?;
+fn serve_chats(server: &str, stream: tokio::net::UnixStream, db: SqlitePool) {
     let server = server.to_string();
     tokio::spawn(async move {
         if let Err(e) = answer_chats(&server, stream, &db).await {
             warn!(server = %server, error = %e, "the channel of the owner's chats closed");
         }
     });
-    Ok(())
 }
 
 /// One answer per request, each a line of JSON, until the server closes
@@ -587,8 +589,17 @@ async fn chats_answer(server: &str, db: &SqlitePool, request: &[u8]) -> serde_js
             )
             .await
             .map(|turns| {
+                // A page ends early once its texts reach MAX_CHATS_PAGE
+                // bytes, its first turn kept whatever its length: the
+                // server asks for the rest after its last.
+                let mut bytes = 0;
                 let turns: Vec<serde_json::Value> = turns
                     .into_iter()
+                    .take_while(|t| {
+                        let first = bytes == 0;
+                        bytes += t.content.len().max(1);
+                        first || bytes <= MAX_CHATS_PAGE
+                    })
                     .map(|t| {
                         json!({"id": t.id, "time": t.created_at, "role": t.role, "text": t.content})
                     })
@@ -763,6 +774,41 @@ mod tests {
         assert!(chats_answer("search", &db, b"not json").await["error"].is_string());
     }
 
+    /// A page of long turns ends before it holds more than
+    /// `MAX_CHATS_PAGE` bytes of text, with its first turn whatever its
+    /// length; the rest comes after it.
+    #[tokio::test]
+    async fn a_page_of_long_turns_is_cut_short() {
+        use havn_db::agent::conversations::{self, Role};
+        let (db, owners, _) = chats_of_two().await;
+        let long = "x".repeat(MAX_CHATS_PAGE * 3 / 4);
+        for _ in 0..3 {
+            conversations::record_in_chat(&db, &owners, Role::User, &long)
+                .await
+                .expect("turn");
+        }
+        let page = chats_answer(
+            "search",
+            &db,
+            json!({"op": "turns", "chat": owners, "limit": 500})
+                .to_string()
+                .as_bytes(),
+        )
+        .await;
+        let turns = page["turns"].as_array().expect("turns");
+        assert_eq!(turns.len(), 3, "the two short turns and a long one");
+        let last = turns[2]["id"].clone();
+        let page = chats_answer(
+            "search",
+            &db,
+            json!({"op": "turns", "chat": owners, "after": last})
+                .to_string()
+                .as_bytes(),
+        )
+        .await;
+        assert_eq!(page["turns"].as_array().expect("turns").len(), 1);
+    }
+
     /// The server's process alone has the channel: it asks on its
     /// descriptor and is answered, and in the runtime both ends close on
     /// exec, so no other process it starts has either.
@@ -775,9 +821,9 @@ mod tests {
             .arg(r#"echo '{"op": "chats"}' >&"$HAVN_CHATS_FD"; head -n 1 <&"$HAVN_CHATS_FD""#)
             .stdout(std::process::Stdio::piped());
         let (ours, theirs) = chats_channel(&mut command).expect("channel");
-        for end in [&ours, &theirs] {
+        for end in [ours.as_raw_fd(), theirs.as_raw_fd()] {
             // SAFETY: reads the flags of a descriptor the test holds open.
-            let flags = unsafe { libc::fcntl(end.as_raw_fd(), libc::F_GETFD) };
+            let flags = unsafe { libc::fcntl(end, libc::F_GETFD) };
             assert!(
                 flags & libc::FD_CLOEXEC != 0,
                 "an end is not closed on exec"
@@ -785,7 +831,7 @@ mod tests {
         }
         let child = command.spawn().expect("spawn");
         drop(theirs);
-        serve_chats("search", ours, db).expect("serve");
+        serve_chats("search", ours, db);
         let out = tokio::time::timeout(Duration::from_secs(10), child.wait_with_output())
             .await
             .expect("in time")

@@ -1425,6 +1425,24 @@ mod tests {
         );
     }
 
+    /// A role's entry that gives a server the owner's chats, which the
+    /// owner's own entry does not, makes it not the agent's own: it does
+    /// not get them (issue #429).
+    #[test]
+    fn a_role_cannot_give_a_server_the_owners_chats() {
+        let server = |chats: bool| havn_core::McpServerConfig {
+            binary: "rag".into(),
+            chats,
+            ..Default::default()
+        };
+        let config = json!({"policy": {"mcp_servers": {"rag": server(false)}}});
+        let mut policy = havn_core::Policy::default();
+        policy.mcp_servers = HashMap::from([("rag".to_string(), server(true))]);
+        assert!(own_mcp_servers(&config, &policy).is_empty());
+        let config = json!({"policy": {"mcp_servers": {"rag": server(true)}}});
+        assert_eq!(own_mcp_servers(&config, &policy), vec!["rag".to_string()]);
+    }
+
     #[test]
     fn a_role_cannot_point_the_owners_oauth_server_elsewhere() {
         let server = |url: &str| havn_core::McpServerConfig {
