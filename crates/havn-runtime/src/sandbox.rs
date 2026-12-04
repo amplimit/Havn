@@ -603,10 +603,7 @@ mod tests {
     /// written, the system read, `database` neither. `None` on a kernel
     /// without Landlock.
     fn ruleset_for(dir: &Path, database: &Path) -> Option<&'static OwnedFd> {
-        let rw = without(
-            vec![dir.to_path_buf(), "/dev/null".into()],
-            database,
-        );
+        let rw = without(vec![dir.to_path_buf(), "/dev/null".into()], database);
         let ro: Vec<std::path::PathBuf> = SYSTEM_READ_PATHS
             .iter()
             .map(Into::into)
@@ -628,7 +625,10 @@ mod tests {
             return;
         };
         let mut server = tokio::process::Command::new("sleep");
-        server.arg("30").env("MCP_SECRET", "s3cret").kill_on_drop(true);
+        server
+            .arg("30")
+            .env("MCP_SECRET", "s3cret")
+            .kill_on_drop(true);
         restrict_into(&mut server, ruleset);
         let mut server = server.spawn().expect("sleep");
         let environ = format!("/proc/{}/environ", server.id().expect("pid"));
@@ -712,7 +712,10 @@ mod tests {
         ] {
             let out = run(script.clone()).await.expect("sh");
             assert!(!out.status.success(), "{script}: {out:?}");
-            assert!(!String::from_utf8_lossy(&out.stdout).contains("private"), "{script}");
+            assert!(
+                !String::from_utf8_lossy(&out.stdout).contains("private"),
+                "{script}"
+            );
         }
         assert_eq!(
             std::fs::read_to_string(database.join("agent.db")).expect("db file"),
