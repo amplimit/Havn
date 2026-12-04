@@ -774,9 +774,7 @@ mod tests {
                 .expect("runtime")
                 .block_on(havn_db::agent::connect(db.join("agent.db")))
                 .expect("open");
-            let Some(ruleset) = ruleset_for(&ws, &db) else {
-                return None;
-            };
+            let ruleset = ruleset_for(&ws, &db)?;
             restrict_thread(ruleset).expect("confine");
             let runtime = tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
