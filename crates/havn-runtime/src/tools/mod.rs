@@ -63,11 +63,6 @@ pub struct ToolCtx {
     /// Active policy snapshot. Registry building consults `permissions`;
     /// tools may read it for finer checks.
     pub policy: Arc<Policy>,
-    /// Hybrid-retrieval embedding provider (spec §9.4 v0.7). `None`
-    /// when the operator hasn't enabled embeddings — `memory_remember`
-    /// then skips the vector write and `memory_search` falls back to
-    /// FTS5-only.
-    pub embedder: crate::embedding::EmbedderHandle,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -759,7 +754,6 @@ mod tests {
             workspace_dir: std::path::PathBuf::from("/tmp"),
             agent_db: dummy_pool().await,
             policy: Arc::clone(&reg.policy),
-            embedder: None,
         };
 
         let res = reg
@@ -783,7 +777,6 @@ mod tests {
             workspace_dir: dir.path().to_path_buf(),
             agent_db: dummy_pool().await,
             policy: Arc::clone(&reg.policy),
-            embedder: None,
         };
         let read = || {
             reg.execute_for(
@@ -933,7 +926,6 @@ mod tests {
                     workspace_dir: dir.path().to_path_buf(),
                     agent_db: dummy_pool().await,
                     policy: Arc::clone(&reg.policy),
-                    embedder: None,
                 };
                 let read = |path: &str| {
                     reg.execute_for(
@@ -982,7 +974,6 @@ mod tests {
                     workspace_dir: dir.path().to_path_buf(),
                     agent_db: dummy_pool().await,
                     policy: Arc::clone(&reg.policy),
-                    embedder: None,
                 };
                 // The model cannot clear the rules by sending the field itself.
                 let res = reg
@@ -1069,7 +1060,6 @@ mod tests {
             workspace_dir: dir.path().to_path_buf(),
             agent_db: dummy_pool().await,
             policy: Arc::clone(&reg.policy),
-            embedder: None,
         };
 
         let res = reg

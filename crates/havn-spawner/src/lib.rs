@@ -98,8 +98,6 @@ pub struct AgentSpawnConfig {
     /// empty in production.
     #[serde(default)]
     pub agent_dns: Vec<String>,
-    #[serde(default)]
-    pub env_passthrough: Vec<String>,
     /// The agent's slot in the range of host ids agents run as under
     /// [`namespace::NamespaceSpawner`] when the gateway runs as root: its
     /// uid 0 and gid 0 map to the id at that offset
@@ -138,19 +136,13 @@ const AGENT_BASE_ENV: &[&str] = &[
     "HAVN_AUTO_COMMIT",
 ];
 
-pub fn agent_environment<F>(passthrough: &[String], source: F) -> Vec<(String, OsString)>
+pub fn agent_environment<F>(source: F) -> Vec<(String, OsString)>
 where
     F: Fn(&str) -> Option<OsString>,
 {
-    let mut names: Vec<&str> = AGENT_BASE_ENV.to_vec();
-    for name in passthrough {
-        if !name.starts_with("HAVN_") && !names.contains(&name.as_str()) {
-            names.push(name);
-        }
-    }
-    names
-        .into_iter()
-        .filter_map(|name| source(name).map(|value| (name.to_string(), value)))
+    AGENT_BASE_ENV
+        .iter()
+        .filter_map(|name| source(name).map(|value| ((*name).to_string(), value)))
         .collect()
 }
 
@@ -787,14 +779,14 @@ mod tests {
             "RUST_LOG" => Some("info".into()),
             "HAVN_AGE_KEY" => Some("master-passphrase".into()),
             "OPENROUTER_API_KEY" => Some("sk-or-secret".into()),
-            "OPENAI_API_KEY" => Some("sk-embedding".into()),
+            "OPENAI_API_KEY" => Some("sk-openai-secret".into()),
             _ => None,
         }
     }
 
     #[test]
     fn agent_environment_keeps_only_allowlisted_variables() {
-        let env = agent_environment(&[], gateway_env);
+        let env = agent_environment(gateway_env);
         let names: Vec<&str> = env.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(names, ["PATH", "RUST_LOG"]);
     }
@@ -859,26 +851,6 @@ mod tests {
                 (Path::new("/opt/havn/pack"), MountMode::Ro),
             ]
         );
-    }
-
-    #[test]
-    fn agent_environment_adds_explicit_passthrough() {
-        let env = agent_environment(&["OPENAI_API_KEY".to_string()], gateway_env);
-        assert!(env.contains(&("OPENAI_API_KEY".to_string(), "sk-embedding".into())));
-        assert!(!env.iter().any(|(name, _)| name == "OPENROUTER_API_KEY"));
-    }
-
-    #[test]
-    fn agent_environment_never_passes_age_key() {
-        let env = agent_environment(&["HAVN_AGE_KEY".to_string()], gateway_env);
-        assert!(!env.iter().any(|(name, _)| name == "HAVN_AGE_KEY"));
-    }
-
-    #[test]
-    fn agent_environment_rejects_any_havn_passthrough() {
-        let source = |name: &str| (name == "HAVN_TRUST_HEADER").then(|| "1".into());
-        let env = agent_environment(&["HAVN_TRUST_HEADER".to_string()], source);
-        assert!(env.is_empty());
     }
 
     #[test]

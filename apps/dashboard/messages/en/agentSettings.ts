@@ -38,8 +38,6 @@ const agentSettings = {
     deleteBody: "Its workspace, chats, memory and skills are all removed. This cannot be undone.",
     deleteAgent: "delete agent",
     more: "more",
-    keywordsAndMeaning: "keywords and meaning",
-    keywords: "keywords",
     deleteHeading: "delete this agent",
     deleteAbout: "Its workspace, chats, memory, skills and scheduled tasks go with it. It cannot be undone.",
   },
@@ -54,7 +52,6 @@ const agentSettings = {
     tools: "tools and permissions",
     secrets: "secrets",
     webhooks: "webhooks",
-    memorySearch: "memory search",
     note: "each part has its own save · applies on the agent's next start",
   },
   tiles: {
@@ -542,34 +539,6 @@ const agentSettings = {
     shellTitle: "shell environment",
     shellAbout:
       "Variables every shell command of the agent gets, one <code>NAME=value</code> a line. A value <code>{ref}</code> is that secret; one not set leaves the variable out. Other values are kept as you write them, in the agent's settings, so put anything sensitive in a secret. Applies to the next command, also of a running agent.",
-  },
-  retrieval: {
-    dimensionsInvalid: "dimensions must be a positive integer",
-    title: "retrieval layer",
-    about:
-      "Hybrid retrieval (vector + BM25 keyword) drives both typed memory and skill discovery — one config, both surfaces. Switch the provider here; the change applies to the <b>next agent spawn</b> immediately. Running agents keep the setting they started with; restart them to pick up the change. The override is held <b>in-memory</b>: a gateway restart reverts to the value in <code>~/.config/havn/config.toml</code>, the canonical source of truth — edit there too if you want the change to stick.",
-    providerLabel: "provider",
-    providerHint:
-      "disabled = FTS5 keyword-only (the default). openai = remote semantic embeddings (recommended). local = fastembed-rs (requires --features local-embed at build time). hrr = pure-Rust deterministic bag-of-tokens (zero deps, weakest semantic recall).",
-    modelLabel: "model",
-    openaiModelHint:
-      "text-embedding-3-small (1536d, $0.02/1M tokens) recommended. text-embedding-3-large (3072d) for higher quality at ~6× the cost.",
-    dimensionsLabel: "dimensions",
-    openaiDimensionsHint:
-      "Output vector dim. text-embedding-3-* supports server-side dimensionality reduction — set this lower than the model's native dim to save storage.",
-    apiKeyEnvHint:
-      "Env var name on the gateway host whose value is the API key. Default OPENAI_API_KEY. The key value itself is never sent to the dashboard.",
-    baseUrlHint:
-      "Default https://api.openai.com/v1. Override for Azure OpenAI / Together / vLLM / any OpenAI-compatible endpoint.",
-    localModelHint:
-      "Hugging Face id. Tested: BAAI/bge-small-en-v1.5 (384d), BAAI/bge-base-en-v1.5 (768d), BAAI/bge-large-en-v1.5 (1024d), nomic-ai/nomic-embed-text-v1.5 (768d), intfloat/multilingual-e5-small (384d). Requires the runtime built with --features local-embed.",
-    localDimensionsHint: "Must match the model's native dim — e.g. bge-small = 384, bge-base = 768.",
-    hrrDimensionsHint:
-      "1024 mirrors Hermes's HRR default and balances recall + cosine stability. HRR has no semantic recall — use only when openai/local are off the table (air-gapped, no model files allowed).",
-    swapped: "swapped — affects next agent spawn",
-    active: "Active: {provider}",
-    hybridOn: "hybrid on ({provider})",
-    keywordOnly: "keyword-only",
   },
   hint: {
     less: "less",

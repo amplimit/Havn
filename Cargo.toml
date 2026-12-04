@@ -130,11 +130,6 @@ serde_norway = "0.9"
 # checks them before tool dispatch.
 regex = "1"
 
-# Pure-byte view over `&[f32]` ↔ `&[u8]` for storing embedding vectors
-# as SQLite BLOBs without any per-element allocation. Used by the
-# embedding hybrid-search path (§9.4 v0.7).
-bytemuck = { version = "1.21", features = ["derive"] }
-
 # Credential encryption-at-rest (spec §13 Phase 3). Symmetric passphrase
 # mode (scrypt-based); operator owns the lifecycle of HAVN_AGE_KEY env.
 # rust-age library, NOT the rage CLI.

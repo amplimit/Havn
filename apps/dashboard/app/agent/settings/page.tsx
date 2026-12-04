@@ -24,7 +24,6 @@ import {
   Layers,
   Lock,
   MessageSquare,
-  Search,
   Shield,
   Zap,
   type LucideIcon,
@@ -45,7 +44,6 @@ import {
   type DreamingProposal,
   type DreamingStatus,
   DREAMING_EVERY,
-  type EmbeddingStatus,
   type McpAuth,
   type McpServerConfig,
   type McpTransport,
@@ -98,7 +96,6 @@ function Settings({ id }: { id: string }) {
   const t = useTranslations("agentSettings");
 
   const [agent, setAgent] = useState<AgentView | null>(null);
-  const [embedding, setEmbedding] = useState<EmbeddingStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saved, flashSaved] = useFlash();
   const [busy, setBusy] = useState(false);
@@ -209,10 +206,9 @@ function Settings({ id }: { id: string }) {
     let cancelled = false;
     (async () => {
       try {
-        const [a, e] = await Promise.all([api.agents.get(id), api.embedding()]);
+        const a = await api.agents.get(id);
         if (cancelled) return;
         setAgent(a);
-        setEmbedding(e);
         seed(a);
         // Without the list the picker only offers the current model.
         api.models
@@ -519,14 +515,6 @@ function Settings({ id }: { id: string }) {
           <span className="row-link-value">{summary.webhooks ?? ""}</span>
           <ChevronRight aria-hidden="true" />
         </button>
-        <button type="button" className="row-link" aria-haspopup="dialog" onClick={() => open("retrieval")}>
-          <Search aria-hidden="true" />
-          <span className="row-link-label">{t("sections.memorySearch")}</span>
-          <span className="row-link-value">
-            {embedding ? (embedding.hybrid_enabled ? t("page.keywordsAndMeaning") : t("page.keywords")) : ""}
-          </span>
-          <ChevronRight aria-hidden="true" />
-        </button>
       </div>
 
       <div
@@ -691,10 +679,6 @@ function Settings({ id }: { id: string }) {
       <SettingsSheet id="webhooks" title={t("sections.webhooks")} icon={Zap} open={sheet === "webhooks"} onClose={close}>
         <Webhooks agentId={id} />
       </SettingsSheet>
-
-      <SettingsSheet id="retrieval" title={t("sections.memorySearch")} icon={Search} open={sheet === "retrieval"} onClose={close}>
-        {embedding && <RetrievalEditor embedding={embedding} onChange={(next) => setEmbedding(next)} />}
-      </SettingsSheet>
     </div>
   );
 }
@@ -711,7 +695,6 @@ const SHEETS = [
   "tools",
   "secrets",
   "webhooks",
-  "retrieval",
 ] as const;
 type SheetId = (typeof SHEETS)[number];
 
@@ -722,7 +705,6 @@ const FORMER_GROUPS: Record<string, SheetId> = {
   "chat-apps": "chat-apps",
   tools: "tools",
   secrets: "secrets",
-  advanced: "retrieval",
 };
 
 /** The sheet the address names, if any. */
@@ -4812,305 +4794,6 @@ function splitPaths(raw: string): string[] {
     .split(/\r?\n/)
     .map((s) => s.trim())
     .filter((s) => s.length > 0);
-}
-
-/**
- * Retrieval-layer editor (spec §9.4 / §13). Lets an operator switch
- * the embedding provider at runtime — one config drives both typed
- * memory AND skill discovery (mirrors the backend, where both go
- * through the shared `HybridSource` pipeline).
- *
- * Persistence semantics, surfaced in the hint text (per Linux-service
- * convention — see spec §1.6 "infrastructure not SaaS"):
- *
- * - PATCH is **in-memory** — the gateway swaps an `Arc<ArcSwap>` so
- *   subsequent agent spawns Welcome with the new config.
- * - **Already-running** agents keep their snapshot (frozen-prompt
- *   invariant); restart them to pick up the change.
- * - The change is lost on **gateway restart** unless the operator
- *   also edits `~/.config/havn/config.toml` (the canonical source of
- *   truth — file-driven so IaC / backups / Linux-service expectations
- *   keep working).
- */
-function embeddingForm(embedding: EmbeddingStatus) {
-  const cfg = embedding.config as Record<string, unknown>;
-  const oa = (cfg.openai as Record<string, unknown> | undefined) ?? {};
-  const lo = (cfg.local as Record<string, unknown> | undefined) ?? {};
-  const hr = (cfg.hrr as Record<string, unknown> | undefined) ?? {};
-  const str = (v: unknown, fallback: string) => (typeof v === "string" ? v : fallback);
-  const num = (v: unknown, fallback: string) => (typeof v === "number" ? String(v) : fallback);
-  return {
-    provider: embedding.provider,
-    openaiModel: str(oa.model, "text-embedding-3-small"),
-    openaiDimensions: num(oa.dimensions, "1536"),
-    openaiApiKeyEnv: str(oa.api_key_env, "OPENAI_API_KEY"),
-    openaiBaseUrl: str(oa.base_url, "https://api.openai.com/v1"),
-    localModel: str(lo.model, "BAAI/bge-small-en-v1.5"),
-    localDimensions: num(lo.dimensions, "384"),
-    hrrDimensions: num(hr.dimensions, "1024"),
-  };
-}
-
-function RetrievalEditor({
-  embedding,
-  onChange,
-}: {
-  embedding: EmbeddingStatus;
-  onChange: (next: EmbeddingStatus) => void;
-}) {
-  const t = useTranslations("agentSettings");
-  const [initial] = useState(() => embeddingForm(embedding));
-  const [provider, setProvider] = useState(initial.provider);
-  const [openaiModel, setOpenaiModel] = useState(initial.openaiModel);
-  const [openaiDimensions, setOpenaiDimensions] = useState(initial.openaiDimensions);
-  const [openaiApiKeyEnv, setOpenaiApiKeyEnv] = useState(initial.openaiApiKeyEnv);
-  const [openaiBaseUrl, setOpenaiBaseUrl] = useState(initial.openaiBaseUrl);
-  const [localModel, setLocalModel] = useState(initial.localModel);
-  const [localDimensions, setLocalDimensions] = useState(initial.localDimensions);
-  const [hrrDimensions, setHrrDimensions] = useState(initial.hrrDimensions);
-
-  const [saving, setSaving] = useState(false);
-  const [justSaved, flashSaved] = useFlash();
-  const [error, setError] = useState<string | null>(null);
-
-  async function onSave() {
-    setSaving(true);
-    setError(null);
-    try {
-      const body: Record<string, unknown> = { provider };
-      if (provider === "openai") {
-        const dim = Number.parseInt(openaiDimensions, 10);
-        if (!Number.isFinite(dim) || dim <= 0) {
-          throw new Error(t("retrieval.dimensionsInvalid"));
-        }
-        body.openai = {
-          model: openaiModel.trim() || "text-embedding-3-small",
-          dimensions: dim,
-          api_key_env: openaiApiKeyEnv.trim() || "OPENAI_API_KEY",
-          base_url: openaiBaseUrl.trim() || "https://api.openai.com/v1",
-        };
-      } else if (provider === "local") {
-        const dim = Number.parseInt(localDimensions, 10);
-        if (!Number.isFinite(dim) || dim <= 0) {
-          throw new Error(t("retrieval.dimensionsInvalid"));
-        }
-        body.local = {
-          model: localModel.trim() || "BAAI/bge-small-en-v1.5",
-          dimensions: dim,
-        };
-      } else if (provider === "hrr") {
-        const dim = Number.parseInt(hrrDimensions, 10);
-        if (!Number.isFinite(dim) || dim <= 0) {
-          throw new Error(t("retrieval.dimensionsInvalid"));
-        }
-        body.hrr = { dimensions: dim };
-      }
-      const next = await api.patchEmbedding(
-        body as { provider: string; [k: string]: unknown },
-      );
-      onChange(next);
-      // Show what the gateway applied, not just what was typed.
-      const applied = embeddingForm(next);
-      setProvider(applied.provider);
-      setOpenaiModel(applied.openaiModel);
-      setOpenaiDimensions(applied.openaiDimensions);
-      setOpenaiApiKeyEnv(applied.openaiApiKeyEnv);
-      setOpenaiBaseUrl(applied.openaiBaseUrl);
-      setLocalModel(applied.localModel);
-      setLocalDimensions(applied.localDimensions);
-      setHrrDimensions(applied.hrrDimensions);
-      flashSaved();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setSaving(false);
-    }
-  }
-
-
-  return (
-    <section className="mt-10 card px-4 py-4">
-      <h3 className="display-h3 mb-2">{t("retrieval.title")}</h3>
-      <p className="mb-3 text-sm" style={{ color: "var(--color-body)" }}>
-        {t.rich("retrieval.about", {
-          b: (chunks) => <strong>{chunks}</strong>,
-          code: (chunks) => <code className="font-mono">{chunks}</code>,
-        })}
-      </p>
-      {!embedding ? (
-        <p style={{ color: "var(--color-body)" }}>{t("loading")}</p>
-      ) : (
-        <>
-          {error && (
-            <div
-              className="mb-3 px-3 py-2 text-sm"
-              style={{
-                background: "rgba(234, 34, 97, 0.05)",
-                border: "1px solid rgba(234, 34, 97, 0.3)",
-                borderRadius: 4,
-                color: "var(--color-ruby)",
-              }}
-            >
-              {error}
-            </div>
-          )}
-          <div className="grid gap-4">
-            <Field
-              label={t("retrieval.providerLabel")}
-              hint={t("retrieval.providerHint")}
-            >
-              <select
-                value={provider}
-                onChange={(e) => setProvider(e.target.value)}
-                className="input font-mono"
-              >
-                {/* eslint-disable-next-line no-restricted-syntax -- a config value, as it is written */}
-                <option value="disabled">disabled</option>
-                {/* eslint-disable-next-line no-restricted-syntax -- a config value, as it is written */}
-                <option value="openai">openai</option>
-                {/* eslint-disable-next-line no-restricted-syntax -- a config value, as it is written */}
-                <option value="local">local</option>
-                {/* eslint-disable-next-line no-restricted-syntax -- a config value, as it is written */}
-                <option value="hrr">hrr</option>
-              </select>
-            </Field>
-
-            {provider === "openai" && (
-              <>
-                <Field
-                  label={t("retrieval.modelLabel")}
-                  hint={t("retrieval.openaiModelHint")}
-                >
-                  <input
-                    type="text"
-                    value={openaiModel}
-                    onChange={(e) => setOpenaiModel(e.target.value)}
-                    className="input font-mono"
-                  />
-                </Field>
-                <Field
-                  label={t("retrieval.dimensionsLabel")}
-                  hint={t("retrieval.openaiDimensionsHint")}
-                >
-                  <input
-                    type="number"
-                    value={openaiDimensions}
-                    onChange={(e) => setOpenaiDimensions(e.target.value)}
-                    className="input font-mono"
-                    min={1}
-                  />
-                </Field>
-                <Field
-                  label="api_key_env"
-                  hint={t("retrieval.apiKeyEnvHint")}
-                >
-                  <input
-                    type="text"
-                    value={openaiApiKeyEnv}
-                    onChange={(e) => setOpenaiApiKeyEnv(e.target.value)}
-                    className="input font-mono"
-                  />
-                </Field>
-                <Field
-                  label="base_url"
-                  hint={t("retrieval.baseUrlHint")}
-                >
-                  <input
-                    type="text"
-                    value={openaiBaseUrl}
-                    onChange={(e) => setOpenaiBaseUrl(e.target.value)}
-                    className="input font-mono"
-                  />
-                </Field>
-              </>
-            )}
-
-            {provider === "local" && (
-              <>
-                <Field
-                  label={t("retrieval.modelLabel")}
-                  hint={t("retrieval.localModelHint")}
-                >
-                  <input
-                    type="text"
-                    value={localModel}
-                    onChange={(e) => setLocalModel(e.target.value)}
-                    className="input font-mono"
-                  />
-                </Field>
-                <Field
-                  label={t("retrieval.dimensionsLabel")}
-                  hint={t("retrieval.localDimensionsHint")}
-                >
-                  <input
-                    type="number"
-                    value={localDimensions}
-                    onChange={(e) => setLocalDimensions(e.target.value)}
-                    className="input font-mono"
-                    min={1}
-                  />
-                </Field>
-              </>
-            )}
-
-            {provider === "hrr" && (
-              <Field
-                label={t("retrieval.dimensionsLabel")}
-                hint={t("retrieval.hrrDimensionsHint")}
-              >
-                <input
-                  type="number"
-                  value={hrrDimensions}
-                  onChange={(e) => setHrrDimensions(e.target.value)}
-                  className="input font-mono"
-                  min={1}
-                />
-              </Field>
-            )}
-
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={onSave}
-                disabled={saving}
-                className="btn-primary"
-                style={{
-                  opacity: saving ? 0.5 : 1,
-                  cursor: saving ? "not-allowed" : "pointer",
-                }}
-              >
-                {saving ? t("actions.saving") : t("actions.save")}
-              </button>
-              {justSaved && (
-                <span
-                  className="text-xs"
-                  style={{ color: "var(--color-success-text)" }}
-                >
-                  {t("retrieval.swapped")}
-                </span>
-              )}
-              {embedding.hybrid_enabled ? (
-                <span
-                  className="pill ml-auto"
-                  style={{
-                    background: "rgba(83, 58, 253, 0.08)",
-                    color: "var(--color-stripe-purple)",
-                  }}
-                  title={t("retrieval.active", { provider: embedding.provider })}
-                >
-                  {t("retrieval.hybridOn", { provider: embedding.provider })}
-                </span>
-              ) : (
-                <span className="pill pill-stopped ml-auto">
-                  {t("retrieval.keywordOnly")}
-                </span>
-              )}
-            </div>
-          </div>
-        </>
-      )}
-    </section>
-  );
 }
 
 function Field({

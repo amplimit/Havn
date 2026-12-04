@@ -568,7 +568,6 @@ pub(crate) async fn start_agent(
             tmpfs_mounts: state.tmpfs_mounts.clone(),
             seccomp_allow_extra: state.seccomp_allow_extra.clone(),
             agent_dns: state.agent_dns.clone(),
-            env_passthrough: state.agent_env_passthrough.as_ref().clone(),
             host_id_slot: Some(host_id_slot),
             link_slot: Some(link_slot),
         };
@@ -876,9 +875,8 @@ pub(crate) async fn agent_data<T: serde::de::DeserializeOwned>(
     query: havn_proto::DataQuery,
     start_if_stopped: bool,
 ) -> Result<T, ApiError> {
-    // A freshly started runtime reads its first frame only after loading
-    // embeddings and starting MCP servers; the request waits in the socket
-    // until then.
+    // A freshly started runtime reads its first frame only after starting
+    // MCP servers; the request waits in the socket until then.
     agent_data_within(
         state,
         by_user,
@@ -940,21 +938,6 @@ pub(crate) async fn agent_data_within<T: serde::de::DeserializeOwned>(
 
 pub(crate) fn workspace_for(state: &AppState, id: AgentId) -> std::path::PathBuf {
     state.workspace_root.join(id.to_string()).join("workspace")
-}
-
-pub(crate) fn embedding_env_passthrough(embedding: &serde_json::Value) -> Vec<String> {
-    if embedding
-        .get("provider")
-        .and_then(serde_json::Value::as_str)
-        != Some("openai")
-    {
-        return Vec::new();
-    }
-    let name = embedding
-        .get("api_key_env")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("OPENAI_API_KEY");
-    vec![name.to_string()]
 }
 
 /// Whether a model titles the agent's new chats (issue #179).
@@ -1263,10 +1246,7 @@ pub async fn access_put(
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        check_heartbeat, check_language, check_model, check_policy_override,
-        embedding_env_passthrough,
-    };
+    use super::{check_heartbeat, check_language, check_model, check_policy_override};
 
     #[test]
     fn only_a_language_havn_writes_in_is_taken() {
@@ -1388,24 +1368,5 @@ mod tests {
         ] {
             assert!(check_policy_override(&bad).is_err(), "{bad}");
         }
-    }
-
-    #[test]
-    fn passthrough_is_empty_unless_openai_embeddings() {
-        assert!(embedding_env_passthrough(&json!({ "provider": "disabled" })).is_empty());
-        assert!(embedding_env_passthrough(&json!({ "provider": "hrr" })).is_empty());
-        assert!(embedding_env_passthrough(&serde_json::Value::Null).is_empty());
-    }
-
-    #[test]
-    fn passthrough_names_the_configured_openai_key_variable() {
-        assert_eq!(
-            embedding_env_passthrough(&json!({ "provider": "openai" })),
-            ["OPENAI_API_KEY"]
-        );
-        assert_eq!(
-            embedding_env_passthrough(&json!({ "provider": "openai", "api_key_env": "EMBED_KEY" })),
-            ["EMBED_KEY"]
-        );
     }
 }

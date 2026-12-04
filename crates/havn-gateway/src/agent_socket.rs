@@ -120,13 +120,6 @@ pub struct AgentSocketCtx {
     /// `AgentQueryResponse` frames against this broker so the in-flight
     /// `handle_agent_query` future can wake.
     pub query_broker: crate::query_broker::QueryBroker,
-    /// Live `[embedding]` config — opaque JSON shipped to the runtime
-    /// in the Welcome frame (spec §9.4 v0.7). The gateway doesn't
-    /// interpret it; the runtime materialises the `EmbeddingProvider`
-    /// impl. Held as `Arc<ArcSwap<Value>>` shared with `AppState` so
-    /// `PATCH /embedding` atomically affects every subsequent Welcome
-    /// without a side-channel.
-    pub embedding_config: Arc<arc_swap::ArcSwap<serde_json::Value>>,
     pub multi_user: bool,
     /// The LLM calls in flight of turns answering someone (issues #162
     /// and #305).
@@ -830,7 +823,6 @@ async fn handle_connection(
         agent_name,
         model,
         max_tokens,
-        embedding: ctx.embedding_config.load().as_ref().clone(),
         // Wire form is `{path: String, mode: "ro"|"rw"}`; we
         // translate from the spawner type once at handshake. Empty
         // when the operator didn't configure any.
@@ -4642,9 +4634,6 @@ mod tests {
             channels: Default::default(),
             admin_rpc: crate::admin_rpc::AdminRpc::new(),
             query_broker: crate::query_broker::QueryBroker::new(),
-            embedding_config: Arc::new(arc_swap::ArcSwap::from_pointee(
-                serde_json::json!({"provider": "disabled"}),
-            )),
             multi_user,
             reply_streams: ReplyStreams::default(),
             chat_replies: ChatReplies::default(),
@@ -7159,6 +7148,46 @@ mod tests {
 
         assert!(
             matches!(reply, Some(GatewayToAgent::Welcome { .. })),
+            "{reply:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_agent_whose_config_sets_retrieval_is_still_welcomed() {
+        let ctx = ctx_with(false, false).await;
+        let owner = create_user(&ctx.db, NewUser { display_name: "o" })
+            .await
+            .expect("user")
+            .id;
+        // Search is by keyword only (issue #428): a retrieval setting left
+        // in an agent's config is ignored, and the rest of it still read.
+        let config = serde_json::json!({
+            "max_tokens": 512,
+            "retrieval": { "provider": "openai", "api_key_env": "OPENAI_API_KEY" },
+        });
+        let agent = create_agent(
+            &ctx.db,
+            NewAgent {
+                owner_id: owner,
+                team_id: None,
+                name: "a",
+                config,
+            },
+        )
+        .await
+        .expect("create agent");
+        ctx.registry.register(AgentHandle::new(agent.id, 1)).await;
+
+        let (_, reply) = hello(&ctx, agent.id).await;
+
+        assert!(
+            matches!(
+                reply,
+                Some(GatewayToAgent::Welcome {
+                    max_tokens: Some(512),
+                    ..
+                })
+            ),
             "{reply:?}"
         );
     }

@@ -154,7 +154,6 @@ mod tests {
             workspace_dir: std::env::temp_dir(),
             agent_db: havn_db::agent::connect_in_memory().await.expect("agent db"),
             policy: Arc::new(havn_core::Policy::default()),
-            embedder: None,
         }
     }
 

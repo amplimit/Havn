@@ -11,7 +11,6 @@ use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 
 use crate::Result;
-use crate::agent::hybrid_common::{EmbeddedCandidate, FtsHit, bytes_to_f32};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Source {
@@ -115,68 +114,16 @@ pub async fn list_archived(pool: &SqlitePool, limit: u32) -> Result<Vec<Curatabl
 }
 
 // ---------------------------------------------------------------- //
-// Hybrid retrieval — embedding storage + FTS5 + recall (spec §13). //
+// Keyword retrieval — FTS5 + use count (spec §13).                 //
 // ---------------------------------------------------------------- //
 
-/// Persist an embedding for the active skill row keyed by `name`.
-/// Skills are uniquely keyed by name + survive `skill_manage` updates
-/// in place (the index_into upsert preserves the row id), so by-name
-/// pinning doesn't have memory's race-fix concern from §9.4. Returns
-/// `Ok(true)` when a row was found and updated.
-///
-/// Vectors stored as native-byte-order f32 BLOB via
-/// `bytemuck::cast_slice`. Same on-disk shape as the memory table —
-/// runtime can reuse one decoder.
-pub async fn set_embedding(pool: &SqlitePool, name: &str, vector: &[f32]) -> Result<bool> {
-    let bytes: &[u8] = bytemuck::cast_slice(vector);
-    let dim = i64::try_from(vector.len()).unwrap_or(0);
-    let res = sqlx::query(
-        "UPDATE skills_index \
-         SET embedding = ?1, embedding_dim = ?2 \
-         WHERE name = ?3 AND archived_at IS NULL",
-    )
-    .bind(bytes)
-    .bind(dim)
-    .bind(name)
-    .execute(pool)
-    .await?;
-    Ok(res.rows_affected() > 0)
-}
-
-/// Active candidate rows that carry a vector at `expected_dim`. Used
-/// by the runtime hybrid scorer's vector leg. Wrong-dim and missing-
-/// vector rows are filtered out SQL-side; they remain findable via
-/// FTS so retrieval degrades rather than breaks when an operator
-/// switches embedding providers.
-pub async fn embedded_candidates(
-    pool: &SqlitePool,
-    expected_dim: usize,
-) -> Result<Vec<EmbeddedCandidate>> {
-    let expected_i64 = i64::try_from(expected_dim).unwrap_or(i64::MAX);
-    let rows: Vec<(String, Vec<u8>, i64)> = sqlx::query_as::<_, (String, Vec<u8>, i64)>(
-        "SELECT id, embedding, embedding_dim FROM skills_index \
-         WHERE archived_at IS NULL \
-           AND embedding IS NOT NULL \
-           AND embedding_dim = ?1",
-    )
-    .bind(expected_i64)
-    .fetch_all(pool)
-    .await?;
-    Ok(rows
-        .into_iter()
-        .map(|(id, bytes, _dim)| EmbeddedCandidate {
-            id,
-            embedding: bytes_to_f32(&bytes),
-        })
-        .collect())
-}
-
-/// FTS5 hits for a skills query, restricted to active rows. Returns
-/// up to `limit` hits ordered best-first. Caller is responsible for
-/// pre-escaping the query (`havn_db::agent::conversations::escape_fts_query`).
-pub async fn fts_hits(pool: &SqlitePool, query: &str, limit: u32) -> Result<Vec<FtsHit>> {
-    let rows: Vec<(String, f64)> = sqlx::query_as::<_, (String, f64)>(
-        "SELECT s.id, rank \
+/// Active skills matching `query` in the FTS5 index, best match first,
+/// at most `limit`. Caller is responsible for pre-escaping the query
+/// (`havn_db::agent::conversations::escape_fts_query`).
+pub async fn search(pool: &SqlitePool, query: &str, limit: u32) -> Result<Vec<CuratableSkill>> {
+    let rows: Vec<Row> = sqlx::query_as::<_, Row>(
+        "SELECT s.id, s.name, s.description, s.body, s.source, s.pinned, s.last_used_at, \
+                s.use_count \
          FROM skills_fts f JOIN skills_index s ON s.rowid = f.rowid \
          WHERE skills_fts MATCH ?1 AND s.archived_at IS NULL \
          ORDER BY rank LIMIT ?2",
@@ -185,29 +132,11 @@ pub async fn fts_hits(pool: &SqlitePool, query: &str, limit: u32) -> Result<Vec<
     .bind(limit)
     .fetch_all(pool)
     .await?;
-    Ok(rows
-        .into_iter()
-        .map(|(id, rank)| FtsHit { id, rank })
-        .collect())
-}
-
-/// Fetch one active skill row by id. Used by the hybrid scorer
-/// after MMR has picked winners.
-pub async fn fetch_by_id(pool: &SqlitePool, id: &str) -> Result<Option<CuratableSkill>> {
-    let row: Option<Row> = sqlx::query_as::<_, Row>(
-        "SELECT id, name, description, body, source, pinned, last_used_at, use_count \
-         FROM skills_index \
-         WHERE id = ?1 AND archived_at IS NULL",
-    )
-    .bind(id)
-    .fetch_optional(pool)
-    .await?;
-    Ok(row.map(CuratableSkill::from))
+    Ok(rows.into_iter().map(CuratableSkill::from).collect())
 }
 
 /// Bump `use_count` + `last_used_at` for the given (already-truncated
-/// to top-K) ids. Mirrors memory's `bump_recall_for` shape so the
-/// runtime's `HybridSource` impl can call it the same way.
+/// to top-K) ids, as memory's recall bump does.
 pub async fn bump_use_for(pool: &SqlitePool, ids: &[String]) -> Result<()> {
     if ids.is_empty() {
         return Ok(());

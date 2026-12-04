@@ -488,7 +488,7 @@ triggers: [review, PR, diff]
 Look at the diff first. Check that every change has a test.
 ```
 
-When the agent starts, the runtime reads every `skills/*/SKILL.md` and indexes it in the agent's database; a file that does not parse is skipped with a warning. For each message, heartbeat and cron job, the three skills that best match its text (keyword search over name, description and body, joined by vector search when `[embedding]` is configured) are added to the system prompt for that turn only, under "Skills available right now". The matches are counted as uses.
+When the agent starts, the runtime reads every `skills/*/SKILL.md` and indexes it in the agent's database; a file that does not parse is skipped with a warning. For each message, heartbeat and cron job, the three skills that best match its text (keyword search over name, description and body) are added to the system prompt for that turn only, under "Skills available right now". The matches are counted as uses.
 
 - **`skill_manage`** lets the agent create, update, delete, list, pin and unpin its skills. It writes `skills/<name>/SKILL.md` (names of lowercase letters, digits, `-` and `_`, up to 64) and indexes it at once, so a new skill can match from the next message on; delete removes the directory and its index entry. The agent gets the tool with `permissions.can_install_skills` (on by default); without it, skills in the workspace are still read.
 - **Installing a skill by hand**: copy its directory into the workspace's `skills/` (by default `~/.local/share/havn/agents/<agent-id>/workspace/skills/` of the gateway's user, under `workspace_root`), give it the workspace's owner (`chown -R --reference=<workspace> <workspace>/skills/<name>`), and restart the agent (`havn agent stop <agent-id> && havn agent start <agent-id>`). A skill directory removed by hand stays in the index: have the agent remove it with `skill_manage` instead.
@@ -562,7 +562,6 @@ A dreaming pass reads what the agent knows about its owner against the owner's o
 - Each pass writes a report to `.havn/dreaming/` in the workspace. The newest 30 are kept.
 - The report lists each change with the entries it replaced, which `POST /agents/{id}/memory/{key}/undo` takes. The agent's settings page lists the last pass's changes, each with an undo button (`GET /agents/{id}/dreaming` gives them as `last_changes`); undo a key's newer change first. An entry brought back that way counts as the owner's and is left alone afterwards. A fact marked as only inferred is told again by saving it on the memory page. `GET` also gives the proposals waiting, as `proposals`.
 - A pass's page edits are in the report and in `last_page_changes`. To undo one, open the page on the memory page, use **edit from this version** on its earlier version, and save. The page then counts as the owner's, and passes leave it alone until the agent writes it again.
-- An entry a pass writes gets its vector for search at once, as one the agent saves does.
 
 ## Heartbeat
 
@@ -600,6 +599,8 @@ Gateway config lives at `~/.config/havn/config.toml`:
 listen = "127.0.0.1:8080"
 db_path = "~/.local/share/havn/havn.db"
 ```
+
+Memory, skills and past chats are searched by keyword. `[embedding]`, which earlier releases read for vector search, is ignored since v0.3.3: a config that still has it starts, with a warning, and the section can be removed.
 
 The models agents may use are listed in `[[llm.models]]`, each as `provider:model`, where the provider is `anthropic`, `openai`, `openrouter`, `gemini` or an endpoint of `[llm.endpoints]` (see below) and picks the API and the credentials used; the model name is everything after the first `:`. Agents without a `model` of their own use `[llm] default_model`, or the first entry when it is unset, and follow it when it changes. A model that is not listed is refused, so with an empty list agents cannot chat. `havn model add/remove/default` and the dashboard's models page edit this list through the gateway, which writes it back to this file (other keys and comments are kept); with `trust_header` on, only the file can change it:
 
@@ -763,7 +764,6 @@ In trust-header (multi-user) mode:
 - The operator creates teams (`havn team add --name <name> --admin <user-id>`). Team roles define what each member's agents may do.
 - Team admins can set any policy on their team's roles, including MCP servers that mount host paths. Appoint them as you would an operator.
 - A per-agent policy override can only narrow the member's role policy.
-- The gateway-wide embedding configuration can only be changed in `config.toml`.
 
 Cron jobs may carry a `wake_check` script. It runs on the host as the dedicated `havn-wakecheck` user (created by `install.sh`; the gateway must run as root to switch to it) with a minimal environment. Without that user the script is skipped and the job always wakes.
 
@@ -1136,6 +1136,8 @@ Some agent workloads need capabilities havn doesn't build into core (browser, co
 |------|-----------|-------------|
 | Browser | [havn-pack-browser](https://github.com/amplimit/havn-pack-browser) | Playwright CLI + Chromium for web browsing |
 | Video | [havn-pack-video](https://github.com/amplimit/havn-pack-video) | The `/watch` skill (claude-video) + ffmpeg: frames, contact sheets and captions of a video, its sound for `transcribe`, clips |
+
+Search by meaning (vectors) is planned as a pack ([#429](https://github.com/amplimit/Havn/issues/429)); core searches by keyword.
 
 ## Contributing
 

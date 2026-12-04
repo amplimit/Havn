@@ -12,14 +12,6 @@ authors.workspace = true
 name = "havn-runtime"
 path = "src/main.rs"
 
-[features]
-# Compile in the local fastembed-rs embedder (spec §9.4 v0.7).
-# Off by default because `fastembed` pulls `ort` (~80 MB ONNX
-# native libs) at build time. Operators who want a fully-local
-# embedder enable this and accept the build-time download.
-default = []
-local-embed = ["dep:fastembed"]
-
 [dependencies]
 havn-core.workspace = true
 havn-proto.workspace = true
@@ -44,13 +36,8 @@ regex.workspace = true
 chrono.workspace = true
 jiff.workspace = true
 arc-swap.workspace = true
-bytemuck.workspace = true
 rmcp.workspace = true
 sse-stream.workspace = true
-
-# Optional: local fastembed-rs provider for hybrid retrieval. See
-# `features.local-embed` above + `embedding/local.rs`.
-fastembed = { version = "7", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 landlock = { workspace = true }

@@ -18,7 +18,6 @@ mod approvals;
 mod curator;
 mod curator_scheduler;
 mod dreaming;
-mod embedding;
 mod hooks;
 #[cfg(target_os = "linux")]
 mod init;
@@ -369,9 +368,8 @@ async fn main() -> anyhow::Result<()> {
     }
     info!(skill_count = all_skills.len(), "skills indexed");
 
-    // 2c. (Sandbox application moved to step 4b — see comment there.
-    //     Embedder init may need to download a model file; doing it
-    //     under Landlock would 403 the cache write.)
+    // 2c. (Sandbox application moved to step 3b — see comment there.
+    //     The Welcome carries the mounts its rules allow.)
 
     // 3. Connect to gateway socket and exchange Hello/Welcome — BEFORE
     //    building the tool registry. The Welcome frame carries the policy
@@ -386,7 +384,6 @@ async fn main() -> anyhow::Result<()> {
         agent_name,
         model,
         max_tokens,
-        embedder,
         extra_mounts,
         tmpfs_mounts,
         seccomp_allow_extra,
@@ -400,7 +397,6 @@ async fn main() -> anyhow::Result<()> {
         Option<String>,
         Option<String>,
         Option<u32>,
-        embedding::EmbedderHandle,
         Vec<(std::path::PathBuf, bool)>,
         Vec<std::path::PathBuf>,
         Vec<String>,
@@ -416,7 +412,6 @@ async fn main() -> anyhow::Result<()> {
             agent_name: welcome_agent_name,
             model,
             max_tokens,
-            embedding: emb_value,
             extra_mounts: extra_mounts_wire,
             tmpfs_mounts: tmpfs_mounts_wire,
             seccomp_allow_extra: seccomp_allow_extra_list,
@@ -434,52 +429,6 @@ async fn main() -> anyhow::Result<()> {
             // Before anything that logs them or starts a process with them.
             secrets::set(welcome_secrets);
             mcp::set_own_servers(own_mcp_servers);
-            // Materialise the embedding provider from the
-            // gateway-shipped JSON. Absent / null / "disabled"
-            // → None, byte-for-byte v0.6 behaviour. Mis-config
-            // (e.g. missing OPENAI_API_KEY env) is logged loud
-            // and we proceed with embedding off — the runtime
-            // is otherwise functional, just no hybrid retrieval.
-            let embedder: embedding::EmbedderHandle = if emb_value.is_null() {
-                None
-            } else {
-                match serde_json::from_value::<embedding::EmbeddingConfig>(emb_value.clone()) {
-                    Ok(mut cfg) => {
-                        // Landlock is already in force here, so the
-                        // model cache defaults to a workspace directory.
-                        if let embedding::EmbeddingConfig::Local(local) = &mut cfg
-                            && local.cache_dir.is_none()
-                        {
-                            local.cache_dir = Some(
-                                args.workspace
-                                    .join(".havn/models")
-                                    .to_string_lossy()
-                                    .into_owned(),
-                            );
-                        }
-                        match cfg.instantiate() {
-                            Ok(eh) => eh,
-                            Err(e) => {
-                                warn!(
-                                    provider = cfg.provider_name(),
-                                    error = %e,
-                                    "embedding provider failed to initialise; hybrid retrieval disabled"
-                                );
-                                None
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        warn!(
-                            raw = %emb_value,
-                            error = %e,
-                            "Welcome.embedding malformed; hybrid retrieval disabled"
-                        );
-                        None
-                    }
-                }
-            };
-            let provider_label = embedder.as_ref().map_or("disabled", |e| e.name());
             // Translate the Welcome's `extra_mounts` wire vec into
             // (path, ro?) pairs for the Landlock step below, which
             // only runs without havn-init (subprocess spawner); under
@@ -505,7 +454,6 @@ async fn main() -> anyhow::Result<()> {
                 can_access_network = policy.permissions.can_access_network,
                 model = ?model,
                 max_tokens = ?max_tokens,
-                embedding = provider_label,
                 extra_mounts = extra_mount_pairs.len(),
                 tmpfs_mounts = tmpfs_paths.len(),
                 seccomp_allow_extra = seccomp_allow_extra_list.len(),
@@ -517,7 +465,6 @@ async fn main() -> anyhow::Result<()> {
                 welcome_agent_name,
                 model,
                 max_tokens,
-                embedder,
                 extra_mount_pairs,
                 tmpfs_paths,
                 seccomp_allow_extra_list,
@@ -537,19 +484,12 @@ async fn main() -> anyhow::Result<()> {
         }
     };
 
-    // 3b. Sandbox application — moved from pre-Welcome to here so the
-    //     embedder init at step 3 can download model files to its
-    //     `cache_dir` (the workspace's `.havn/models` unless configured).
-    //     Once init is done the embedder
-    //     holds the model in memory; subsequent embed calls don't
-    //     touch the filesystem outside the workspace, so Landlock can
-    //     safely lock down now. Trade-off: ~10 ms of unsandboxed time
-    //     between Welcome and now is acceptable — no user-controlled
-    //     code runs in that window (only fastembed init from a
-    //     gateway-supplied config string).
+    // 3b. Sandbox application — after Welcome, which carries the extra
+    //     and tmpfs mounts the rules allow. No user-controlled code runs
+    //     between Welcome and now.
     //     Under the namespace spawner the Landlock rules are already in
     //     place: havn-init applies them before exec so that every thread
-    //     is covered (hence the `local-embed` cache default above).
+    //     is covered.
     #[cfg(target_os = "linux")]
     {
         // Union the MCP-server extra paths from policy (spec §13
@@ -736,7 +676,6 @@ async fn main() -> anyhow::Result<()> {
         workspace_dir: args.workspace.clone(),
         agent_db: pool.clone(),
         policy: Arc::clone(&policy),
-        embedder: embedder.clone(),
     };
 
     // 4c. Now that the base registry is built, assemble the frozen system
@@ -838,24 +777,6 @@ async fn main() -> anyhow::Result<()> {
         memory_aging::run(aging_pool).await;
     });
 
-    // 5b'. Embedding backfill (spec §9.4 v0.7 + §13 Phase 3). When the
-    //      operator has hybrid retrieval enabled and the agent has
-    //      memory or skill rows written before embeddings were turned
-    //      on (or under a different provider), embed them in the
-    //      background. Two parallel converge-quietly tasks; no API
-    //      surface. Both shut down when the parent process exits.
-    if let Some(emb) = embedder.clone() {
-        let backfill_pool = pool.clone();
-        let mem_emb = emb.clone();
-        let _memory_backfill = tokio::spawn(async move {
-            embedding::backfill::run_to_completion(backfill_pool, mem_emb).await;
-        });
-        let skills_backfill_pool = pool.clone();
-        let _skills_backfill = tokio::spawn(async move {
-            embedding::backfill::skills_run_to_completion(skills_backfill_pool, emb).await;
-        });
-    }
-
     // 5c. Curator scheduler (spec §9.5). Same lifecycle pattern as 5b.
     //     Idle anchor lives in this Arc<RwLock> shared with the reader
     //     loop; bumped on every inbound message so the scheduler knows
@@ -954,7 +875,6 @@ async fn main() -> anyhow::Result<()> {
         writer_tx: writer_tx.clone(),
         pending: Arc::clone(&pending),
         model: Arc::clone(&model),
-        embedder: tool_env.embedder.clone(),
         running: Arc::default(),
         started_at: Arc::default(),
     };
@@ -4320,14 +4240,7 @@ async fn augment_with_skills(
     }
 
     // Section 2: relevant skills.
-    match skills::relevant_for(
-        &ctx.pool,
-        &ctx.tool_env.embedder,
-        user_text,
-        skills::RELEVANT_LIMIT,
-    )
-    .await
-    {
+    match skills::relevant_for(&ctx.pool, user_text, skills::RELEVANT_LIMIT).await {
         Ok(hits) => {
             if let Some(extra) = skills::render_for_prompt(&hits) {
                 debug!(matched = hits.len(), "augmenting prompt with skills");
@@ -6970,7 +6883,6 @@ run ls"
             workspace_dir: std::env::temp_dir(),
             agent_db: havn_db::agent::connect_in_memory().await.expect("db"),
             policy: Arc::new(havn_core::Policy::default()),
-            embedder: None,
         };
         flush_fact(&tool_env, "user.name", "Mira", Kind::Identity).await;
         let fact = memory::get(&tool_env.agent_db, "user.name")

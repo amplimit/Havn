@@ -168,8 +168,6 @@ pub struct Dreamer {
     /// The agent's model, as `/agent_model` leaves it; empty for the
     /// gateway's default.
     pub model: Arc<std::sync::RwLock<Arc<String>>>,
-    /// What gives the entries a pass writes their vectors.
-    pub embedder: crate::embedding::EmbedderHandle,
     pub running: Arc<Mutex<()>>,
     /// When this process last started a pass: when the state file cannot
     /// be written, a pass is still not due again at once.
@@ -690,28 +688,6 @@ pub async fn pass(dreamer: &Dreamer, settle: chrono::Duration) -> anyhow::Result
     }
 
     save(workspace, &file, &report, &mut state).await;
-    // The entries written, searchable by meaning as by words; one a later
-    // change of the pass replaced is not.
-    let replaced: HashSet<&String> = report
-        .changes
-        .iter()
-        .filter_map(|c| c.before.as_ref())
-        .collect();
-    for change in &report.changes {
-        if let (Action::Corrected | Action::MergedInto | Action::Added, Some(id)) =
-            (change.what, &change.after)
-            && !replaced.contains(id)
-        {
-            crate::tools::memory::embed_entry(
-                pool,
-                &dreamer.embedder,
-                id,
-                &change.key,
-                &change.now,
-            )
-            .await;
-        }
-    }
     // Facts gone since are dropped from the record.
     let mut checked: BTreeMap<String, DateTime<Utc>> = before
         .checked
@@ -3132,7 +3108,6 @@ mod tests {
             writer_tx,
             pending,
             model: Arc::default(),
-            embedder: None,
             running: Arc::default(),
             started_at: Arc::default(),
         };
