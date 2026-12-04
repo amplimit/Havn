@@ -835,6 +835,59 @@ pub async fn owner_turns_after(
     rows.into_iter().map(ChatTurn::try_from).collect()
 }
 
+/// The chats of the owner's that `conversation_search` searches for them,
+/// groups and webhooks aside, by id (issue #429).
+pub async fn owner_chats(pool: &SqlitePool) -> Result<Vec<OwnerChat>> {
+    let chats: Vec<OwnerChat> = sqlx::query_as(
+        "SELECT h.id, h.title, COUNT(c.id) AS turns, MAX(c.id) AS last \
+         FROM chats h LEFT JOIN conversations c \
+             ON c.channel_id = h.id AND c.role IN ('user', 'assistant') \
+         WHERE h.scope IN (SELECT scope FROM owner_scopes) \
+         AND h.id NOT IN (SELECT chat_id FROM webhook_chats) \
+         GROUP BY h.id ORDER BY h.id",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(chats)
+}
+
+/// A chat of the owner's, as [`owner_chats`] lists it.
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow, serde::Serialize)]
+pub struct OwnerChat {
+    pub id: String,
+    pub title: String,
+    /// Its turns, the person's and the agent's.
+    pub turns: i64,
+    /// The id of the last of them.
+    pub last: Option<String>,
+}
+
+/// The turns of chat `chat`, the person's and the agent's, after turn
+/// `after` (from the first when `None`), oldest first, at most `limit`;
+/// none when it is not one of [`owner_chats`].
+pub async fn owner_chat_turns(
+    pool: &SqlitePool,
+    chat: &str,
+    after: Option<&str>,
+    limit: u32,
+) -> Result<Vec<ChatTurn>> {
+    let rows: Vec<ChatTurnRow> = sqlx::query_as(
+        "SELECT c.id, c.channel_id AS chat, h.title, c.role, c.content, c.created_at \
+         FROM conversations c JOIN chats h ON h.id = c.channel_id \
+         WHERE h.id = ?1 AND c.role IN ('user', 'assistant') \
+         AND h.scope IN (SELECT scope FROM owner_scopes) \
+         AND h.id NOT IN (SELECT chat_id FROM webhook_chats) \
+         AND (?2 IS NULL OR c.id > ?2) \
+         ORDER BY c.id LIMIT ?3",
+    )
+    .bind(chat)
+    .bind(after)
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+    rows.into_iter().map(ChatTurn::try_from).collect()
+}
+
 /// Note that the owner writes from `scope` (issue #218): their search
 /// covers its chats from then on.
 pub async fn note_owner_scope(pool: &SqlitePool, scope: &str) -> Result<()> {
@@ -2279,6 +2332,80 @@ mod tests {
             .expect("search");
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(found[0].chat, talk);
+    }
+
+    /// What a server of the owner's chats is given (issue #429): the chats
+    /// the owner's search covers, not a stranger's, a group's or a
+    /// webhook's, and their turns, the person's and the agent's, in pages.
+    #[tokio::test]
+    async fn a_server_of_the_owners_chats_gets_theirs_and_no_one_elses() {
+        let pool = crate::agent::connect_in_memory().await.expect("db");
+        note_owner_scope(&pool, "web").await.expect("owner");
+        note_owner_scope(&pool, "tg:me").await.expect("owner");
+        let web = chat_for(&pool, "web", None, "trip").await.expect("chat");
+        let phone = chat_for(&pool, "tg:me", None, "phone").await.expect("chat");
+        let empty = chat_for(&pool, "web", Some(&Uuid::now_v7().to_string()), "empty")
+            .await
+            .expect("chat");
+        let stranger = chat_for(&pool, "tg:bob", None, "bob").await.expect("chat");
+        let group = chat_for(&pool, "tg:group", None, "group").await.expect("chat");
+        let hook = webhook_chat(&pool, "web", "w1", "Webhook: alerts")
+            .await
+            .expect("chat");
+        let mut said = Vec::new();
+        for (role, text) in [
+            (Role::User, "where was the trip"),
+            (Role::Tool, "a tool's result"),
+            (Role::Assistant, "Lisbon"),
+            (Role::User, "which days"),
+        ] {
+            let id = record_in_chat(&pool, &web, role, text)
+                .await
+                .expect("turn")
+                .expect("kept");
+            if role != Role::Tool {
+                said.push(id);
+            }
+        }
+        record_in_chat(&pool, &phone, Role::User, "call mum")
+            .await
+            .expect("turn");
+        for chat in [&stranger, &group, &hook] {
+            record_in_chat(&pool, chat, Role::User, "not the owner's")
+                .await
+                .expect("turn");
+        }
+
+        let chats = owner_chats(&pool).await.expect("chats");
+        let mut ids: Vec<&str> = chats.iter().map(|c| c.id.as_str()).collect();
+        ids.sort_unstable();
+        let mut owners = vec![web.as_str(), phone.as_str(), empty.as_str()];
+        owners.sort_unstable();
+        assert_eq!(ids, owners, "{chats:?}");
+        let listed = |id: &str| chats.iter().find(|c| c.id == id).expect("listed").clone();
+        assert_eq!(listed(&web).turns, 3, "the tool's result is not a turn of theirs");
+        assert_eq!(listed(&web).last.as_deref(), Some(said[2].as_str()));
+        assert_eq!(listed(&empty).turns, 0);
+        assert_eq!(listed(&empty).last, None);
+
+        let first = owner_chat_turns(&pool, &web, None, 2).await.expect("turns");
+        let texts: Vec<&str> = first.iter().map(|t| t.content.as_str()).collect();
+        assert_eq!(texts, ["where was the trip", "Lisbon"]);
+        let rest = owner_chat_turns(&pool, &web, Some(&first[1].id), 2)
+            .await
+            .expect("turns");
+        assert_eq!(rest.len(), 1);
+        assert_eq!(rest[0].content, "which days");
+        assert_eq!(rest[0].role, Role::User);
+        for chat in [&stranger, &group, &hook] {
+            assert!(
+                owner_chat_turns(&pool, chat, None, 10)
+                    .await
+                    .expect("turns")
+                    .is_empty(),
+                "{chat}"
+            );
+        }
     }
 
     #[tokio::test]

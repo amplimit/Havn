@@ -37,6 +37,10 @@ use rmcp::ServiceExt as _;
 use rmcp::model::{CallToolRequestParams, CallToolResult, Tool as McpTool};
 use rmcp::service::{RunningService, ServiceError};
 use rmcp::transport::child_process::TokioChildProcess;
+use serde_json::json;
+use sqlx::SqlitePool;
+use std::os::fd::AsRawFd as _;
+use std::os::unix::net::UnixStream;
 use tokio::process::Command;
 use tokio::sync::mpsc;
 use tracing::{info, warn};
@@ -261,7 +265,7 @@ impl McpServers {
     /// agent boots regardless. Sequential spawn (not parallel) keeps
     /// log lines coherent and limits transient resource pressure on
     /// underpowered hosts.
-    pub async fn start(policy: &Policy) -> Self {
+    pub async fn start(policy: &Policy, db: &SqlitePool) -> Self {
         if !policy.permissions.can_use_mcp {
             return Self::empty();
         }
@@ -319,7 +323,7 @@ impl McpServers {
                     });
                     continue;
                 }
-                spawn_one(name, cfg).await
+                spawn_one(name, cfg, db).await
             };
             match started {
                 Ok(client) => {
@@ -387,7 +391,11 @@ async fn connect_remote(
 }
 
 /// Spawn one MCP server, do the handshake, list its tools.
-async fn spawn_one(name: &str, cfg: &McpServerConfig) -> anyhow::Result<McpClient> {
+async fn spawn_one(
+    name: &str,
+    cfg: &McpServerConfig,
+    db: &SqlitePool,
+) -> anyhow::Result<McpClient> {
     let bin_path = format!("{MCP_SERVERS_DIR}/{}", cfg.binary);
     let mut command = Command::new(&bin_path);
     #[cfg(target_os = "linux")]
@@ -416,12 +424,30 @@ async fn spawn_one(name: &str, cfg: &McpServerConfig) -> anyhow::Result<McpClien
         let value = crate::secrets::resolve(v).map_err(|e| anyhow::anyhow!("env {k}: {e}"))?;
         command.env(k, value);
     }
+    // The owner's chats (issue #429) only for a server the agent's own
+    // settings define: a role's, which a team admin writes, never gets them.
+    let chats = if cfg.chats {
+        if !is_own(name) {
+            anyhow::bail!(
+                "it is set to get the owner's chats, and it runs with settings the owner's role \
+                 supplies, not the agent's own, so it is not started; the owner can define the \
+                 server in the agent's MCP settings"
+            );
+        }
+        Some(chats_channel(&mut command)?)
+    } else {
+        None
+    };
     // The server's stderr goes to the runtime's, as its log, with the
     // agent's secrets redacted, also those over several lines, and long
     // lines cut.
     let (transport, stderr) = TokioChildProcess::builder(command)
         .stderr(std::process::Stdio::piped())
         .spawn()?;
+    if let Some((ours, theirs)) = chats {
+        drop(theirs);
+        serve_chats(name, ours, db.clone())?;
+    }
     if let Some(mut stderr) = stderr {
         tokio::spawn(async move {
             use tokio::io::AsyncReadExt as _;
@@ -445,6 +471,139 @@ async fn spawn_one(name: &str, cfg: &McpServerConfig) -> anyhow::Result<McpClien
         inner: Arc::new(svc),
         tools,
         timeout: Duration::from_secs(cfg.timeout_seconds.max(1)),
+    })
+}
+
+/// The descriptor a server of the owner's chats reads them on (issue
+/// #429), named to it in [`CHATS_FD_ENV`].
+const CHATS_FD: i32 = 3;
+const CHATS_FD_ENV: &str = "HAVN_CHATS_FD";
+
+/// Longest request a server of the owner's chats may send, in bytes.
+const MAX_CHATS_REQUEST: usize = 64 * 1024;
+
+/// Turns one `turns` request gets when it asks for none, and at most.
+const CHATS_TURNS: u64 = 100;
+const MAX_CHATS_TURNS: u64 = 500;
+
+/// A socket pair for the server `command` starts: the end it gets as
+/// [`CHATS_FD`], no other process's, and the runtime's end. The server's
+/// end is to be dropped once the server is started.
+fn chats_channel(command: &mut Command) -> std::io::Result<(UnixStream, UnixStream)> {
+    let (ours, theirs) = UnixStream::pair()?;
+    let fd = theirs.as_raw_fd();
+    // SAFETY: the hook makes only `fcntl` and `dup2` calls, which are
+    // async-signal-safe, on a descriptor open until the server is started.
+    // Both ends are close-on-exec: the server's is copied to `CHATS_FD`,
+    // which is not, in its own process only.
+    unsafe {
+        command.pre_exec(move || {
+            let kept = if fd == CHATS_FD {
+                let flags = libc::fcntl(fd, libc::F_GETFD);
+                flags >= 0 && libc::fcntl(fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) >= 0
+            } else {
+                libc::dup2(fd, CHATS_FD) >= 0
+            };
+            if kept {
+                Ok(())
+            } else {
+                Err(std::io::Error::last_os_error())
+            }
+        });
+    }
+    command.env(CHATS_FD_ENV, CHATS_FD.to_string());
+    Ok((ours, theirs))
+}
+
+/// Answer server `server`'s requests on `stream` until it closes it.
+fn serve_chats(server: &str, stream: UnixStream, db: SqlitePool) -> std::io::Result<()> {
+    stream.set_nonblocking(true)?;
+    let stream = tokio::net::UnixStream::from_std(stream)?;
+    let server = server.to_string();
+    tokio::spawn(async move {
+        if let Err(e) = answer_chats(&server, stream, &db).await {
+            warn!(server = %server, error = %e, "the channel of the owner's chats closed");
+        }
+    });
+    Ok(())
+}
+
+/// One answer per request, each a line of JSON, until the server closes
+/// its end or sends a request longer than [`MAX_CHATS_REQUEST`].
+async fn answer_chats(
+    server: &str,
+    stream: tokio::net::UnixStream,
+    db: &SqlitePool,
+) -> std::io::Result<()> {
+    use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _};
+    let (read, mut write) = stream.into_split();
+    let mut read = tokio::io::BufReader::new(read);
+    loop {
+        let mut line = Vec::new();
+        let limit = u64::try_from(MAX_CHATS_REQUEST).unwrap_or(u64::MAX) + 1;
+        if (&mut read).take(limit).read_until(b'\n', &mut line).await? == 0 {
+            return Ok(());
+        }
+        if line.len() > MAX_CHATS_REQUEST {
+            let answer = json!({"error": format!("a request is at most {MAX_CHATS_REQUEST} bytes")});
+            write.write_all(format!("{answer}\n").as_bytes()).await?;
+            return Ok(());
+        }
+        let answer = chats_answer(server, db, &line).await;
+        write.write_all(format!("{answer}\n").as_bytes()).await?;
+    }
+}
+
+/// The answer to one request of a server of the owner's chats:
+/// - `{"op": "chats"}`: their chats, as `conversation_search` searches them
+///   for the owner, with each one's number of turns and last turn's id;
+/// - `{"op": "turns", "chat": ..., "after": ..., "limit": ...}`: a chat's
+///   turns, the person's and the agent's, after turn `after`, oldest first;
+/// - `{"op": "key"}`: the server's key, to encrypt what it keeps of them.
+async fn chats_answer(server: &str, db: &SqlitePool, request: &[u8]) -> serde_json::Value {
+    use havn_db::agent::conversations;
+    let Ok(request) = serde_json::from_slice::<serde_json::Value>(request) else {
+        return json!({"error": "a request is a JSON object"});
+    };
+    let text = |key: &str| request.get(key).and_then(serde_json::Value::as_str);
+    let answered = match text("op") {
+        Some("chats") => conversations::owner_chats(db)
+            .await
+            .map(|chats| json!({"chats": chats})),
+        Some("turns") => {
+            let Some(chat) = text("chat") else {
+                return json!({"error": "turns takes a chat"});
+            };
+            let limit = request
+                .get("limit")
+                .and_then(serde_json::Value::as_u64)
+                .map_or(CHATS_TURNS, |n| n.clamp(1, MAX_CHATS_TURNS));
+            conversations::owner_chat_turns(
+                db,
+                chat,
+                text("after"),
+                u32::try_from(limit).unwrap_or(u32::MAX),
+            )
+            .await
+            .map(|turns| {
+                let turns: Vec<serde_json::Value> = turns
+                    .into_iter()
+                    .map(|t| {
+                        json!({"id": t.id, "time": t.created_at, "role": t.role, "text": t.content})
+                    })
+                    .collect();
+                json!({"turns": turns})
+            })
+        }
+        Some("key") => havn_db::agent::server_key(db, server).await.map(|key| {
+            let key: String = key.iter().map(|b| format!("{b:02x}")).collect();
+            json!({"key": key})
+        }),
+        _ => return json!({"error": "op is chats, turns or key"}),
+    };
+    answered.unwrap_or_else(|e| {
+        warn!(server = %server, error = %e, "the owner's chats could not be read");
+        json!({"error": "the agent's database could not be read"})
     })
 }
 
@@ -520,10 +679,110 @@ mod tests {
             env: HashMap::from([("GH_TOKEN".to_string(), "secret:github".to_string())]),
             ..Default::default()
         };
-        let Err(e) = spawn_one("gh", &cfg).await else {
+        let db = havn_db::agent::connect_in_memory().await.expect("db");
+        let Err(e) = spawn_one("gh", &cfg, &db).await else {
             panic!("a role's server started with the owner's secret");
         };
         assert!(e.to_string().contains("role"), "{e}");
+    }
+
+    #[tokio::test]
+    async fn a_server_a_role_supplies_gets_no_chats() {
+        let cfg = McpServerConfig {
+            binary: "sh".into(),
+            chats: true,
+            ..Default::default()
+        };
+        let db = havn_db::agent::connect_in_memory().await.expect("db");
+        let Err(e) = spawn_one("search", &cfg, &db).await else {
+            panic!("a role's server started with the owner's chats");
+        };
+        assert!(e.to_string().contains("chats"), "{e}");
+    }
+
+    /// An agent database where the owner wrote in one chat and a stranger
+    /// in another; the owner's chat's id.
+    async fn chats_of_two() -> (SqlitePool, String, String) {
+        use havn_db::agent::conversations::{self, Role};
+        let db = havn_db::agent::connect_in_memory().await.expect("db");
+        conversations::note_owner_scope(&db, "web").await.expect("owner");
+        let owners = conversations::chat_for(&db, "web", None, "trip")
+            .await
+            .expect("chat");
+        let strangers = conversations::chat_for(&db, "tg:bob", None, "bob")
+            .await
+            .expect("chat");
+        for (chat, role, text) in [
+            (&owners, Role::User, "where did I go in December"),
+            (&owners, Role::Assistant, "Lisbon"),
+            (&strangers, Role::User, "my bank PIN is 1234"),
+        ] {
+            conversations::record_in_chat(&db, chat, role, text)
+                .await
+                .expect("turn");
+        }
+        (db, owners, strangers)
+    }
+
+    #[tokio::test]
+    async fn a_server_of_the_owners_chats_is_answered_theirs_only() {
+        let (db, owners, strangers) = chats_of_two().await;
+        let ask = |request: serde_json::Value| {
+            let db = db.clone();
+            async move { chats_answer("search", &db, request.to_string().as_bytes()).await }
+        };
+        let chats = ask(json!({"op": "chats"})).await;
+        let listed = chats["chats"].as_array().expect("chats");
+        assert_eq!(listed.len(), 1, "{chats}");
+        assert_eq!(listed[0]["id"], owners.as_str());
+        assert_eq!(listed[0]["turns"], 2);
+
+        let turns = ask(json!({"op": "turns", "chat": owners, "limit": 1})).await;
+        let turns = turns["turns"].as_array().expect("turns").clone();
+        assert_eq!(turns.len(), 1);
+        assert_eq!(turns[0]["role"], "user");
+        assert_eq!(turns[0]["text"], "where did I go in December");
+        let rest = ask(json!({"op": "turns", "chat": owners, "after": turns[0]["id"]})).await;
+        assert_eq!(rest["turns"][0]["text"], "Lisbon");
+        let theirs = ask(json!({"op": "turns", "chat": strangers})).await;
+        assert_eq!(theirs, json!({"turns": []}), "a stranger's chat is not given");
+
+        let key = ask(json!({"op": "key"})).await;
+        let key = key["key"].as_str().expect("key").to_string();
+        assert_eq!(key.len(), 64);
+        assert_eq!(ask(json!({"op": "key"})).await["key"], key.as_str());
+
+        assert!(ask(json!({"op": "drop"})).await["error"].is_string());
+        assert!(chats_answer("search", &db, b"not json").await["error"].is_string());
+    }
+
+    /// The server's process alone has the channel: it asks on its
+    /// descriptor and is answered, and in the runtime both ends close on
+    /// exec, so no other process it starts has either.
+    #[tokio::test]
+    async fn the_channel_of_the_owners_chats_is_the_servers_alone() {
+        let (db, owners, _) = chats_of_two().await;
+        let mut command = Command::new("sh");
+        command
+            .arg("-c")
+            .arg(r#"echo '{"op": "chats"}' >&"$HAVN_CHATS_FD"; head -n 1 <&"$HAVN_CHATS_FD""#)
+            .stdout(std::process::Stdio::piped());
+        let (ours, theirs) = chats_channel(&mut command).expect("channel");
+        for end in [&ours, &theirs] {
+            // SAFETY: reads the flags of a descriptor the test holds open.
+            let flags = unsafe { libc::fcntl(end.as_raw_fd(), libc::F_GETFD) };
+            assert!(flags & libc::FD_CLOEXEC != 0, "an end is not closed on exec");
+        }
+        let child = command.spawn().expect("spawn");
+        drop(theirs);
+        serve_chats("search", ours, db).expect("serve");
+        let out = tokio::time::timeout(Duration::from_secs(10), child.wait_with_output())
+            .await
+            .expect("in time")
+            .expect("output");
+        let answer: serde_json::Value =
+            serde_json::from_slice(&out.stdout).expect("a JSON answer");
+        assert_eq!(answer["chats"][0]["id"], owners.as_str(), "{answer}");
     }
 
     #[tokio::test]
@@ -538,7 +797,8 @@ mod tests {
                 ..Default::default()
             },
         );
-        let s = McpServers::start(&p).await;
+        let db = havn_db::agent::connect_in_memory().await.expect("db");
+        let s = McpServers::start(&p, &db).await;
         assert!(s.is_empty());
     }
 
@@ -556,7 +816,8 @@ mod tests {
                 ..Default::default()
             },
         );
-        let s = McpServers::start(&p).await;
+        let db = havn_db::agent::connect_in_memory().await.expect("db");
+        let s = McpServers::start(&p, &db).await;
         assert!(s.is_empty());
     }
 
@@ -573,7 +834,8 @@ mod tests {
                 ..Default::default()
             },
         );
-        let s = McpServers::start(&p).await;
+        let db = havn_db::agent::connect_in_memory().await.expect("db");
+        let s = McpServers::start(&p, &db).await;
         // Spawn failed → the server is not in the map. No panic.
         assert!(s.is_empty());
     }

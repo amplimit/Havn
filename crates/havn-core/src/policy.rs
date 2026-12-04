@@ -573,6 +573,11 @@ pub struct McpServerConfig {
     /// How a remote server is authorized.
     #[serde(skip_serializing_if = "McpAuth::is_none")]
     pub auth: McpAuth,
+    /// The owner's chats, for a local server of the agent's own settings
+    /// (issue #429): it gets them over a channel of its own, and its tools
+    /// are offered only in the owner's own chats.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub chats: bool,
 }
 
 /// How a remote MCP server is spoken to: Streamable HTTP, the older
@@ -694,9 +699,11 @@ impl McpServerConfig {
             || !self.env.is_empty()
             || !self.extra_paths_rw.is_empty()
             || !self.extra_paths_ro.is_empty()
+            || self.chats
         {
             return invalid(
-                "a server with a `url` is remote: it takes no binary, args, env or paths".into(),
+                "a server with a `url` is remote: it takes no binary, args, env, paths or chats"
+                    .into(),
             );
         }
         if let Err(why) = remote_url(&self.url) {
@@ -862,6 +869,7 @@ impl Default for McpServerConfig {
             transport: McpTransport::Auto,
             headers: HashMap::new(),
             auth: McpAuth::None,
+            chats: false,
         }
     }
 }
@@ -1823,7 +1831,7 @@ mod tests {
             ..Default::default()
         })
         .expect("json");
-        for key in ["url", "transport", "headers", "auth"] {
+        for key in ["url", "transport", "headers", "auth", "chats"] {
             assert!(stdio.get(key).is_none(), "{key}");
         }
 
@@ -1840,6 +1848,7 @@ mod tests {
         for bad in [
             (|s: &mut McpServerConfig| s.binary = "fs".into()) as fn(&mut McpServerConfig),
             |s| s.env = HashMap::from([("A".into(), "b".into())]),
+            |s| s.chats = true,
             |s| s.url = "ftp://mcp.example.com".into(),
             |s| s.url = "https://user:pw@mcp.example.com".into(),
             |s| s.url = "https://mcp.example.com/#x".into(),

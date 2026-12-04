@@ -70,6 +70,23 @@ pub async fn connect<P: AsRef<Path>>(path: P) -> Result<SqlitePool> {
     ))))
 }
 
+/// The key of MCP server `server` (issue #429): 32 random bytes, made the
+/// first time it is asked for and the same after.
+pub async fn server_key(pool: &SqlitePool, server: &str) -> Result<Vec<u8>> {
+    let mut fresh = [0_u8; 32];
+    getrandom::fill(&mut fresh).map_err(|e| DbError::Random(e.to_string()))?;
+    sqlx::query("INSERT OR IGNORE INTO server_keys (server, key) VALUES (?1, ?2)")
+        .bind(server)
+        .bind(fresh.as_slice())
+        .execute(pool)
+        .await?;
+    let key: Vec<u8> = sqlx::query_scalar("SELECT key FROM server_keys WHERE server = ?1")
+        .bind(server)
+        .fetch_one(pool)
+        .await?;
+    Ok(key)
+}
+
 /// In-memory pool for tests. Single connection so all queries see the same data.
 #[doc(hidden)]
 pub async fn connect_in_memory() -> Result<SqlitePool> {
@@ -91,6 +108,15 @@ mod tests {
     use super::*;
 
     use crate::agent::memory::{Kind, NewEntry, Source, VisibilityRule};
+
+    #[tokio::test]
+    async fn a_servers_key_is_made_once_and_is_its_own() {
+        let pool = connect_in_memory().await.expect("db");
+        let key = server_key(&pool, "chats").await.expect("key");
+        assert_eq!(key.len(), 32);
+        assert_eq!(server_key(&pool, "chats").await.expect("key"), key);
+        assert_ne!(server_key(&pool, "other").await.expect("key"), key);
+    }
 
     async fn columns(pool: &SqlitePool, table: &str) -> Vec<String> {
         sqlx::query_scalar::<_, String>("SELECT name FROM pragma_table_info(?1)")

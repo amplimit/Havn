@@ -558,6 +558,9 @@ export type McpServerConfig = {
   /** Values are text or `secret:<name>`. */
   headers?: Record<string, string>;
   auth?: McpAuth;
+  /** A stdio server given the owner's chats, its tools offered in their
+   *  own chats only (issue #429). */
+  chats?: boolean;
 };
 
 /** How one MCP server started, while the agent runs. */

@@ -760,7 +760,7 @@ async fn run(
     //     isolated from each other or from the runtime's own
     //     filesystem/syscall surface beyond what the union of policy
     //     paths grants. Per-server isolation is future work.
-    let mcp_servers = mcp::McpServers::start(&policy).await;
+    let mcp_servers = mcp::McpServers::start(&policy, &pool).await;
 
     // 4b. Build the BASE tool registry from the gateway-supplied policy.
     //    "Base" = no `subagent_spawn`. The parent registry adds it below
