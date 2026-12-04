@@ -581,25 +581,20 @@ async fn chats_answer(server: &str, db: &SqlitePool, request: &[u8]) -> serde_js
                 .get("limit")
                 .and_then(serde_json::Value::as_u64)
                 .map_or(CHATS_TURNS, |n| n.clamp(1, MAX_CHATS_TURNS));
+            // A page ends early once its texts reach MAX_CHATS_PAGE bytes,
+            // its first turn kept whatever its length: the server asks for
+            // the rest after its last.
             conversations::owner_chat_turns(
                 db,
                 chat,
                 text("after"),
                 u32::try_from(limit).unwrap_or(u32::MAX),
+                MAX_CHATS_PAGE,
             )
             .await
             .map(|turns| {
-                // A page ends early once its texts reach MAX_CHATS_PAGE
-                // bytes, its first turn kept whatever its length: the
-                // server asks for the rest after its last.
-                let mut bytes = 0;
                 let turns: Vec<serde_json::Value> = turns
                     .into_iter()
-                    .take_while(|t| {
-                        let first = bytes == 0;
-                        bytes += t.content.len().max(1);
-                        first || bytes <= MAX_CHATS_PAGE
-                    })
                     .map(|t| {
                         json!({"id": t.id, "time": t.created_at, "role": t.role, "text": t.content})
                     })

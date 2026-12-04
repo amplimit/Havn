@@ -863,26 +863,45 @@ pub struct OwnerChat {
 }
 
 /// The turns of chat `chat`, the person's and the agent's, after turn
-/// `after` (from the first when `None`), oldest first, at most `limit`;
-/// none when it is not one of [`owner_chats`].
+/// `after` (from the first when `None`), oldest first, at most `limit` and
+/// `max_bytes` of text, but for the first, whatever its length; none when
+/// it is not one of [`owner_chats`]. Only the turns given are read whole.
 pub async fn owner_chat_turns(
     pool: &SqlitePool,
     chat: &str,
     after: Option<&str>,
     limit: u32,
+    max_bytes: usize,
 ) -> Result<Vec<ChatTurn>> {
-    let rows: Vec<ChatTurnRow> = sqlx::query_as(
-        "SELECT c.id, c.channel_id AS chat, h.title, c.role, c.content, c.created_at \
-         FROM conversations c JOIN chats h ON h.id = c.channel_id \
+    const OF: &str = "FROM conversations c JOIN chats h ON h.id = c.channel_id \
          WHERE h.id = ?1 AND c.role IN ('user', 'assistant') \
          AND h.scope IN (SELECT scope FROM owner_scopes) \
          AND h.id NOT IN (SELECT chat_id FROM webhook_chats) \
-         AND (?2 IS NULL OR c.id > ?2) \
-         ORDER BY c.id LIMIT ?3",
-    )
+         AND (?2 IS NULL OR c.id > ?2)";
+    let sizes: Vec<(String, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT c.id, length(CAST(c.content AS BLOB)) {OF} ORDER BY c.id LIMIT ?3"
+    )))
     .bind(chat)
     .bind(after)
     .bind(limit)
+    .fetch_all(pool)
+    .await?;
+    let mut bytes = 0_usize;
+    let kept = sizes
+        .iter()
+        .enumerate()
+        .take_while(|(i, (_, size))| {
+            bytes = bytes.saturating_add(usize::try_from(*size).unwrap_or(usize::MAX));
+            *i == 0 || bytes <= max_bytes
+        })
+        .count();
+    let rows: Vec<ChatTurnRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT c.id, c.channel_id AS chat, h.title, c.role, c.content, c.created_at \
+         {OF} ORDER BY c.id LIMIT ?3"
+    )))
+    .bind(chat)
+    .bind(after)
+    .bind(u32::try_from(kept).unwrap_or(u32::MAX))
     .fetch_all(pool)
     .await?;
     rows.into_iter().map(ChatTurn::try_from).collect()
@@ -2394,18 +2413,35 @@ mod tests {
         assert_eq!(listed(&empty).turns, 0);
         assert_eq!(listed(&empty).last, None);
 
-        let first = owner_chat_turns(&pool, &web, None, 2).await.expect("turns");
+        let first = owner_chat_turns(&pool, &web, None, 2, usize::MAX)
+            .await
+            .expect("turns");
         let texts: Vec<&str> = first.iter().map(|t| t.content.as_str()).collect();
         assert_eq!(texts, ["where was the trip", "Lisbon"]);
-        let rest = owner_chat_turns(&pool, &web, Some(&first[1].id), 2)
+        let rest = owner_chat_turns(&pool, &web, Some(&first[1].id), 2, usize::MAX)
             .await
             .expect("turns");
         assert_eq!(rest.len(), 1);
         assert_eq!(rest[0].content, "which days");
         assert_eq!(rest[0].role, Role::User);
+        // At most so many bytes of text, but for the first turn.
+        let few = |max_bytes: usize| {
+            let pool = pool.clone();
+            let web = web.clone();
+            async move {
+                owner_chat_turns(&pool, &web, None, 10, max_bytes)
+                    .await
+                    .expect("turns")
+                    .len()
+            }
+        };
+        assert_eq!(few(1).await, 1, "the first turn, whatever its length");
+        let two = "where was the trip".len() + "Lisbon".len();
+        assert_eq!(few(two).await, 2);
+        assert_eq!(few(two - 1).await, 1);
         for chat in [&stranger, &group, &hook] {
             assert!(
-                owner_chat_turns(&pool, chat, None, 10)
+                owner_chat_turns(&pool, chat, None, 10, usize::MAX)
                     .await
                     .expect("turns")
                     .is_empty(),
