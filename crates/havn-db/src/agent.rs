@@ -73,15 +73,6 @@ mod tests {
     /// vectors in the columns 0005 and 0006 added, migrates and is read.
     #[tokio::test]
     async fn a_database_with_vectors_migrates_and_is_read() {
-        let before = tempfile::tempdir().expect("tempdir");
-        let all = Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations_agent");
-        for file in std::fs::read_dir(&all).expect("migrations") {
-            let path = file.expect("entry").path();
-            let name = path.file_name().expect("name").to_owned();
-            if name.to_string_lossy().as_ref() < "0025" {
-                std::fs::copy(&path, before.path().join(name)).expect("copy");
-            }
-        }
         let opts = SqliteConnectOptions::new()
             .in_memory(true)
             .foreign_keys(true);
@@ -90,10 +81,8 @@ mod tests {
             .connect_with(opts)
             .await
             .expect("pool");
-        sqlx::migrate::Migrator::new(before.path())
-            .await
-            .expect("migrator")
-            .run(&pool)
+        AGENT_MIGRATOR
+            .run_to(24, &pool)
             .await
             .expect("migrate to 0024");
 
@@ -123,11 +112,14 @@ mod tests {
         .execute(&pool)
         .await
         .expect("skill with vector");
-        assert!(
-            columns(&pool, "memory")
-                .await
-                .contains(&"embedding".to_string())
-        );
+        for table in ["memory", "skills_index"] {
+            assert!(
+                columns(&pool, table)
+                    .await
+                    .contains(&"embedding".to_string()),
+                "{table}"
+            );
+        }
 
         AGENT_MIGRATOR.run(&pool).await.expect("migrate to the end");
 
@@ -153,5 +145,47 @@ mod tests {
             .expect("skills search");
         assert_eq!(skills.len(), 1);
         assert_eq!(skills[0].name, "code-review");
+
+        // The tables were rewritten: their search indexes still follow what
+        // is written after, old words gone and new ones found.
+        memory::remember(
+            &pool,
+            NewEntry {
+                key: "user.editor",
+                value: "helix with default keys",
+                kind: Kind::Preference,
+                source: Source::UserTold,
+                ttl_days: None,
+                visibility: VisibilityRule::Keep,
+            },
+        )
+        .await
+        .expect("remember again");
+        let search = |q: &'static str| {
+            let pool = pool.clone();
+            async move {
+                memory::search(&pool, &escape_fts_query(q), &[], 10)
+                    .await
+                    .expect("memory search")
+            }
+        };
+        assert_eq!(search("helix").await.len(), 1);
+        assert!(search("keybindings").await.is_empty());
+        assert!(memory::forget(&pool, "user.editor").await.expect("forget"));
+        assert!(search("helix").await.is_empty());
+        sqlx::query("UPDATE skills_index SET body = 'run the linter' WHERE id = 's1'")
+            .execute(&pool)
+            .await
+            .expect("skill rewritten");
+        let skill = |q: &'static str| {
+            let pool = pool.clone();
+            async move {
+                skills_index::search(&pool, &escape_fts_query(q), 3)
+                    .await
+                    .expect("skills search")
+            }
+        };
+        assert_eq!(skill("linter").await.len(), 1);
+        assert!(skill("diff").await.is_empty());
     }
 }

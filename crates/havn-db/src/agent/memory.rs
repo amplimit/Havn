@@ -991,7 +991,10 @@ pub async fn search(
         .take(RECALL_BUMP_TOP_K)
         .map(|r| r.id.clone())
         .collect();
-    bump_recall(pool, &ids_to_bump).await?;
+    // A count not kept does not take the hits away.
+    if let Err(e) = bump_recall(pool, &ids_to_bump).await {
+        tracing::warn!(error = %e, "memory search: recall count not kept");
+    }
 
     Ok(rows.into_iter().map(Entry::from).collect())
 }
