@@ -366,12 +366,9 @@ unsafe fn fork_and_exec_runtime(
     }
 }
 
-/// Apply the agent's Landlock rules, or exit: an agent never runs without
-/// them unless the operator set HAVN_ALLOW_NO_LANDLOCK=1.
-#[cfg(target_os = "linux")]
 /// An anonymous file, open across exec, holding `rw` and `ro` as
 /// [`havn_spawner::filesystem_rules::LISTS_ENV`] says; its descriptor.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn lists_file(rw: &[PathBuf], ro: &[PathBuf]) -> std::io::Result<i32> {
     use std::io::{Seek as _, Write as _};
     use std::os::fd::{FromRawFd as _, IntoRawFd as _};
@@ -394,6 +391,9 @@ fn lists_file(rw: &[PathBuf], ro: &[PathBuf]) -> std::io::Result<i32> {
     Ok(file.into_raw_fd())
 }
 
+/// Apply the agent's Landlock rules, or exit: an agent never runs without
+/// them unless the operator set HAVN_ALLOW_NO_LANDLOCK=1.
+#[cfg(target_os = "linux")]
 fn apply_landlock_or_exit(rw: &[PathBuf], ro: &[PathBuf]) {
     use havn_spawner::filesystem_rules::{Enforcement, apply};
     let allow_without = std::env::var("HAVN_ALLOW_NO_LANDLOCK").as_deref() == Ok("1");

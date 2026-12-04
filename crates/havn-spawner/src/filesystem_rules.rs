@@ -82,14 +82,14 @@ pub fn allowlist(
 }
 
 /// Newline-separated, the transport format for [`RW_ENV`] / [`RO_ENV`].
-/// Paths that are not UTF-8 or contain a newline are dropped (they cannot
-/// be represented); a dropped path is denied, never widened.
+/// Paths that are empty, are not UTF-8 or contain a newline are dropped
+/// (they cannot be represented); a dropped path is denied, never widened.
 #[must_use]
 pub fn encode(paths: &[PathBuf]) -> String {
     paths
         .iter()
         .filter_map(|p| p.to_str())
-        .filter(|p| !p.contains('\n'))
+        .filter(|p| !p.is_empty() && !p.contains('\n'))
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -159,12 +159,15 @@ mod tests {
         let paths = vec![
             PathBuf::from("/a b"),
             PathBuf::from("/c\nd"),
+            PathBuf::new(),
             PathBuf::from("/e"),
         ];
         assert_eq!(
             decode(&encode(&paths)),
             vec![PathBuf::from("/a b"), PathBuf::from("/e")]
         );
+        // No blank line, which separates the two lists havn-init hands on.
+        assert!(!encode(&paths).contains("\n\n"));
         assert!(decode("").is_empty());
     }
 
