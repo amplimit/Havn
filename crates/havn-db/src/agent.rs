@@ -59,11 +59,11 @@ pub async fn connect<P: AsRef<Path>>(path: P) -> Result<SqlitePool> {
     // none is lost with the caller's runtime.
     for _ in 0..1000 {
         if pool.num_idle() >= CONNECTIONS as usize {
-            break;
+            return Ok(pool);
         }
         tokio::time::sleep(Duration::from_millis(1)).await;
     }
-    Ok(pool)
+    Err(DbError::Sqlx(sqlx::Error::PoolTimedOut))
 }
 
 /// In-memory pool for tests. Single connection so all queries see the same data.

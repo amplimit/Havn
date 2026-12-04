@@ -365,6 +365,8 @@ pub async fn backup(install: &Install, output: &Path) -> anyhow::Result<Manifest
                 };
                 let raw = scratch.0.join(format!("{id}.raw.db"));
                 let copy = scratch.0.join(format!("{id}.db"));
+                // `VACUUM INTO` writes only a file that is not there.
+                let _ = fs::remove_file(&copy);
                 let copied = match copy_agent_db(&held, &raw).await {
                     Ok(true) => snapshot(&raw, &copy).await.map(|()| true),
                     other => other,

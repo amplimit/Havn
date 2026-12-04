@@ -302,6 +302,10 @@ impl Ctx {
 fn main() -> anyhow::Result<()> {
     init_tracing();
     let args = Args::parse();
+    // As PID 1 (see `run`), a stop asked for while the database opens is
+    // kept, not dropped.
+    #[cfg(target_os = "linux")]
+    init::install_pid_one_handlers_if_needed();
 
     // 1. Open per-agent SQLite (creates file + runs migrations on first
     //    start), on this thread: the threads its connections run on, which
@@ -387,6 +391,26 @@ async fn run(
 ) -> anyhow::Result<()> {
     #[cfg(not(target_os = "linux"))]
     let () = confined;
+    // Confined, the runtime cannot open its database again: a connection
+    // lost would leave it short of them, then without any. It exits
+    // instead, and the gateway starts it again.
+    #[cfg(target_os = "linux")]
+    if confined.is_some() {
+        let watched = pool.clone();
+        tokio::spawn(async move {
+            let mut every = tokio::time::interval(std::time::Duration::from_secs(10));
+            loop {
+                every.tick().await;
+                if watched.size() < havn_db::agent::CONNECTIONS {
+                    tracing::error!(
+                        open = watched.size(),
+                        "a connection to the agent's database was lost; exiting to start again"
+                    );
+                    std::process::exit(1);
+                }
+            }
+        });
+    }
     // Spec §4.1: when launched inside a fresh PID namespace by
     // NamespaceSpawner, the runtime IS PID 1. Two PID-1 chores:
     //
@@ -401,10 +425,7 @@ async fn run(
     //
     // Both no-op when not PID 1 (e.g. SubprocessSpawner).
     #[cfg(target_os = "linux")]
-    {
-        init::install_pid_one_handlers_if_needed();
-        init::spawn_orphan_reaper_task();
-    }
+    init::spawn_orphan_reaper_task();
 
     info!(
         agent_id = %args.agent_id,

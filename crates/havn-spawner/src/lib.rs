@@ -140,7 +140,9 @@ const DATABASE_FILES: [&str; 4] = [
 ///
 /// A directory then takes the database's name in the workspace, which a
 /// release from before opens as its database: it refuses to start the
-/// agent instead of starting it with an empty one.
+/// agent instead of starting it with an empty one. (The agent can remove
+/// it: it keeps a release from before from an empty database, not from
+/// one the agent made.)
 pub fn move_database(workspace: &Path, database_dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(database_dir)?;
     #[cfg(unix)]
@@ -150,21 +152,29 @@ pub fn move_database(workspace: &Path, database_dir: &Path) -> std::io::Result<(
     }
     if std::fs::symlink_metadata(database_dir.join("agent.db")).is_err() {
         for name in DATABASE_FILES {
-            let from = workspace.join(name);
+            let (from, to) = (workspace.join(name), database_dir.join(name));
+            let part = database_dir.join(format!("{name}.part"));
             let Ok(meta) = std::fs::symlink_metadata(&from) else {
+                // A copy whose original was removed: the move of it was
+                // cut short.
+                if std::fs::symlink_metadata(&part).is_ok() {
+                    std::fs::rename(&part, &to)?;
+                }
                 continue;
             };
             if !meta.file_type().is_file() {
                 continue;
             }
-            let to = database_dir.join(name);
             if links(&meta) > 1 || std::fs::rename(&from, &to).is_err() {
-                let part = database_dir.join(format!("{name}.part"));
+                // Whole on disk before the original goes, and only then
+                // named as the database, so a move cut short leaves no
+                // copy in the workspace once the database is in place.
                 std::fs::copy(&from, &part)?;
                 same_owner(&part, &meta)?;
                 std::fs::File::open(&part)?.sync_all()?;
-                std::fs::rename(&part, &to)?;
                 std::fs::remove_file(&from)?;
+                std::fs::File::open(workspace)?.sync_all()?;
+                std::fs::rename(&part, &to)?;
             }
         }
         std::fs::File::open(database_dir)?.sync_all()?;
@@ -929,6 +939,23 @@ mod tests {
             std::fs::read_to_string(workspace.join("agent.db")).unwrap(),
             "planted"
         );
+    }
+
+    #[test]
+    fn a_copy_whose_original_went_becomes_the_database() {
+        let root = tempfile::tempdir().unwrap();
+        let (workspace, database) = (root.path().join("workspace"), root.path().join("db"));
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::create_dir_all(&database).unwrap();
+        // Cut short after the original was removed, before the copy was
+        // named.
+        std::fs::write(database.join("agent.db.part"), "main").unwrap();
+        move_database(&workspace, &database).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(database.join("agent.db")).unwrap(),
+            "main"
+        );
+        assert!(!database.join("agent.db.part").exists());
     }
 
     #[test]
