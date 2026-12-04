@@ -57,13 +57,17 @@ pub async fn connect<P: AsRef<Path>>(path: P) -> Result<SqlitePool> {
     drop(held);
     // Each goes back to the pool in a task of its own: wait for them, so
     // none is lost with the caller's runtime.
-    for _ in 0..1000 {
+    let until = tokio::time::Instant::now() + Duration::from_secs(30);
+    while tokio::time::Instant::now() < until {
         if pool.num_idle() >= CONNECTIONS as usize {
             return Ok(pool);
         }
         tokio::time::sleep(Duration::from_millis(1)).await;
     }
-    Err(DbError::Sqlx(sqlx::Error::PoolTimedOut))
+    Err(DbError::Sqlx(sqlx::Error::Protocol(format!(
+        "{} of the database's {CONNECTIONS} connections came back to its pool",
+        pool.num_idle()
+    ))))
 }
 
 /// In-memory pool for tests. Single connection so all queries see the same data.

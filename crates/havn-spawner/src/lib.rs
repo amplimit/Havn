@@ -172,6 +172,7 @@ pub fn move_database(workspace: &Path, database_dir: &Path) -> std::io::Result<(
                 std::fs::copy(&from, &part)?;
                 same_owner(&part, &meta)?;
                 std::fs::File::open(&part)?.sync_all()?;
+                std::fs::File::open(database_dir)?.sync_all()?;
                 std::fs::remove_file(&from)?;
                 std::fs::File::open(workspace)?.sync_all()?;
                 std::fs::rename(&part, &to)?;

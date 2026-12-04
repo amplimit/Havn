@@ -412,18 +412,15 @@ async fn run(
         });
     }
     // Spec §4.1: when launched inside a fresh PID namespace by
-    // NamespaceSpawner, the runtime IS PID 1. Two PID-1 chores:
-    //
-    // 1. Install SIGTERM/SIGINT/SIGHUP handlers (otherwise the kernel's
-    //    default-ignore disposition for PID 1 silently drops them, and
-    //    the spawner has to fall through to the cgroup.kill backstop).
-    // 2. Spawn the orphan reaper task — see `init::spawn_orphan_reaper_task`
-    //    docs for why this is a tokio task and not a sigaction handler
-    //    (synchronous waitpid races with tokio's pidfd path and breaks
-    //    `Command::output()` for any subprocess that itself spawns
-    //    children).
-    //
-    // Both no-op when not PID 1 (e.g. SubprocessSpawner).
+    // NamespaceSpawner, the runtime IS PID 1. Its SIGTERM/SIGINT/SIGHUP
+    // handlers are installed in `main`, before the database opens
+    // (otherwise the kernel's default-ignore disposition for PID 1
+    // silently drops them). Here, the orphan reaper task — see
+    // `init::spawn_orphan_reaper_task` docs for why this is a tokio task
+    // and not a sigaction handler (synchronous waitpid races with tokio's
+    // pidfd path and breaks `Command::output()` for any subprocess that
+    // itself spawns children). A no-op when not PID 1 (e.g.
+    // SubprocessSpawner).
     #[cfg(target_os = "linux")]
     init::spawn_orphan_reaper_task();
 
