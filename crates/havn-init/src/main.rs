@@ -327,10 +327,22 @@ unsafe fn fork_and_exec_runtime(
                 unsafe { libc::_exit(1) };
             }
             let mut command = std::process::Command::new(runtime_binary);
-            // The lists stay: the runtime gives its tools and MCP servers
-            // the same, without its database.
+            // The runtime confines its threads, tools and MCP servers to
+            // the same lists without its database: it reads them from a
+            // file only it gets, not from the environment they inherit.
+            let lists = match lists_file(rw, ro) {
+                Ok(fd) => fd,
+                Err(e) => {
+                    eprintln!("havn-init: handing the runtime its Landlock lists failed: {e}");
+                    // SAFETY: `_exit` is async-signal-safe.
+                    unsafe { libc::_exit(1) };
+                }
+            };
             command
                 .args(runtime_args)
+                .env_remove(havn_spawner::filesystem_rules::RW_ENV)
+                .env_remove(havn_spawner::filesystem_rules::RO_ENV)
+                .env(havn_spawner::filesystem_rules::LISTS_ENV, lists.to_string())
                 .env(havn_spawner::filesystem_rules::APPLIED_ENV, "1");
 
             // exec the runtime. We use `std::process::Command` here for
@@ -357,6 +369,31 @@ unsafe fn fork_and_exec_runtime(
 /// Apply the agent's Landlock rules, or exit: an agent never runs without
 /// them unless the operator set HAVN_ALLOW_NO_LANDLOCK=1.
 #[cfg(target_os = "linux")]
+/// An anonymous file, open across exec, holding `rw` and `ro` as
+/// [`havn_spawner::filesystem_rules::LISTS_ENV`] says; its descriptor.
+#[cfg(unix)]
+fn lists_file(rw: &[PathBuf], ro: &[PathBuf]) -> std::io::Result<i32> {
+    use std::io::{Seek as _, Write as _};
+    use std::os::fd::{FromRawFd as _, IntoRawFd as _};
+    let text = format!(
+        "{}\n\n{}",
+        havn_spawner::filesystem_rules::encode(rw),
+        havn_spawner::filesystem_rules::encode(ro)
+    );
+    // SAFETY: a NUL-terminated name and no flags: not close-on-exec.
+    let fd = unsafe { libc::syscall(libc::SYS_memfd_create, c"havn-landlock".as_ptr(), 0u32) };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let fd = i32::try_from(fd).map_err(std::io::Error::other)?;
+    // SAFETY: the kernel just returned this descriptor, which nothing else
+    // owns.
+    let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
+    file.write_all(text.as_bytes())?;
+    file.rewind()?;
+    Ok(file.into_raw_fd())
+}
+
 fn apply_landlock_or_exit(rw: &[PathBuf], ro: &[PathBuf]) {
     use havn_spawner::filesystem_rules::{Enforcement, apply};
     let allow_without = std::env::var("HAVN_ALLOW_NO_LANDLOCK").as_deref() == Ok("1");

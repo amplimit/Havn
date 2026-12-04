@@ -40,6 +40,10 @@ const SYSTEM_WRITE_PATHS: &[&str] = &["/tmp", "/dev/null"];
 pub const RW_ENV: &str = "HAVN_LANDLOCK_RW";
 pub const RO_ENV: &str = "HAVN_LANDLOCK_RO";
 pub const APPLIED_ENV: &str = "HAVN_LANDLOCK_APPLIED";
+/// The descriptor of an anonymous file in which `havn-init` hands the
+/// runtime the lists it applied ([`encode`] of each, a blank line between),
+/// so they are not in the environment its tools inherit.
+pub const LISTS_ENV: &str = "HAVN_LANDLOCK_LISTS";
 
 /// Paths the agent may write and paths it may only read and execute.
 /// `database` is the runtime's own: the runtime leaves it out of what its

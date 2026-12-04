@@ -300,6 +300,9 @@ impl Ctx {
 }
 
 fn main() -> anyhow::Result<()> {
+    // SAFETY: first thing, while this process has one thread.
+    #[cfg(target_os = "linux")]
+    let lists = unsafe { sandbox::take_lists() };
     init_tracing();
     let args = Args::parse();
     // As PID 1 (see `run`), a stop asked for while the database opens is
@@ -323,7 +326,7 @@ fn main() -> anyhow::Result<()> {
         .with_context(|| format!("opening agent.db at {}", agent_db_path.display()))?;
     info!(db = %agent_db_path.display(), "agent db ready");
     #[cfg(target_os = "linux")]
-    let confined = confine_threads(&args)?;
+    let confined = confine_threads(&args, lists)?;
     #[cfg(not(target_os = "linux"))]
     let confined = ();
     tokio::runtime::Builder::new_multi_thread()
@@ -341,23 +344,18 @@ fn main() -> anyhow::Result<()> {
 /// with too; `None` without `havn-init` (not isolated anyway) or without
 /// a database directory of its own (a gateway from before).
 #[cfg(target_os = "linux")]
-fn confine_threads(args: &Args) -> anyhow::Result<Option<std::os::fd::OwnedFd>> {
+fn confine_threads(
+    args: &Args,
+    lists: Option<(Vec<PathBuf>, Vec<PathBuf>)>,
+) -> anyhow::Result<Option<std::os::fd::OwnedFd>> {
     let applied = std::env::var("HAVN_LANDLOCK_APPLIED").as_deref() == Ok("1");
     let Some(database) = args.database.as_deref().filter(|_| applied) else {
         return Ok(None);
     };
-    let listed = |name: &str| {
-        std::env::var(name)
-            .map(|v| {
-                v.split('\n')
-                    .filter(|p| !p.is_empty())
-                    .map(PathBuf::from)
-                    .collect::<Vec<_>>()
-            })
-            .map_err(|_| anyhow!("{name} is not set (havn-init from another release?)"))
-    };
-    let rw = sandbox::without(listed("HAVN_LANDLOCK_RW")?, database);
-    let ro = sandbox::without(listed("HAVN_LANDLOCK_RO")?, database);
+    let (rw, ro) =
+        lists.ok_or_else(|| anyhow!("havn-init handed no Landlock lists (another release?)"))?;
+    let rw = sandbox::without(rw, database);
+    let ro = sandbox::without(ro, database);
     if let Some(wider) = rw.iter().chain(&ro).find(|p| database.starts_with(p)) {
         warn!(
             path = %wider.display(),

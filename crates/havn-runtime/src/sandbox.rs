@@ -406,6 +406,38 @@ struct PathBeneathAttr {
     parent_fd: i32,
 }
 
+/// Variable naming the descriptor of the file `havn-init` hands its
+/// Landlock lists in.
+const LISTS_ENV: &str = "HAVN_LANDLOCK_LISTS";
+
+/// The lists `havn-init` applied, paths written and paths read, from the
+/// file it handed them in, which is closed after, and the variable naming
+/// it removed: the runtime's tools do not get them. `None` without one.
+///
+/// # Safety
+///
+/// Changes the environment: call it while the process has one thread.
+pub unsafe fn take_lists() -> Option<(Vec<std::path::PathBuf>, Vec<std::path::PathBuf>)> {
+    use std::io::Read as _;
+    let fd: i32 = std::env::var(LISTS_ENV).ok()?.parse().ok()?;
+    // SAFETY: the caller has one thread, which nothing else reads the
+    // environment from meanwhile.
+    unsafe { std::env::remove_var(LISTS_ENV) };
+    // SAFETY: the descriptor havn-init left open for this process, owned
+    // by nothing else in it.
+    let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
+    let mut text = String::new();
+    file.read_to_string(&mut text).ok()?;
+    let (rw, ro) = text.split_once("\n\n")?;
+    let lines = |list: &str| {
+        list.split('\n')
+            .filter(|p| !p.is_empty())
+            .map(std::path::PathBuf::from)
+            .collect::<Vec<_>>()
+    };
+    Some((lines(rw), lines(ro)))
+}
+
 /// `paths` without `database` and what is under it.
 #[must_use]
 pub fn without(paths: Vec<std::path::PathBuf>, database: &Path) -> Vec<std::path::PathBuf> {
