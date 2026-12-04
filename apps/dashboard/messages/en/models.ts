@@ -85,8 +85,7 @@ const models = {
     noReasoning:
       "It answered without showing reasoning: it may not think as set, or keep its reasoning to itself. Answer: {reply}",
     refused: "The provider refused: {error}",
-    claudeCli:
-      "Claude Code CLI does not provide the model's reasoning: the level still sets how much it thinks, but chats show none of its thinking.",
+    claudeCli: "Claude Code CLI does not provide the model's reasoning, so chats show none.",
     claudeCliAnswered: "It answered. Claude Code CLI does not provide the reasoning, so none is shown. Answer: {reply}",
   },
   price: {
