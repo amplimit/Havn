@@ -611,6 +611,7 @@ function ThinkingEditor({
           )}
         </select>
       </label>
+      {speaks === "claude-cli" && <p className="text-xs">{t("thinking.claudeCli")}</p>}
       {(style === "effort" || style === "budget") && (
         <label className="flex flex-wrap items-center gap-2">
           {style === "effort" ? t("thinking.levels") : t("thinking.budgets")}
@@ -670,7 +671,10 @@ function ThinkingEditor({
         <p role="status" className="text-xs">
           {check.outcome === "reasoning" &&
             t("thinking.reasoning", { reasoning: check.reasoning ?? "", reply: check.reply ?? "" })}
-          {check.outcome === "no_reasoning" && t("thinking.noReasoning", { reply: check.reply ?? "" })}
+          {check.outcome === "no_reasoning" &&
+            t(speaks === "claude-cli" ? "thinking.claudeCliAnswered" : "thinking.noReasoning", {
+              reply: check.reply ?? "",
+            })}
           {check.outcome === "error" && t("thinking.refused", { error: check.error ?? "" })}
         </p>
       )}
