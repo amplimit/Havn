@@ -985,46 +985,139 @@ pub(crate) fn phrase_of(term: &str) -> String {
 
 /// Terms a search looks for at most: the rest of a long text, such as a
 /// message pasted whole, are left out.
-const MOST_TERMS: usize = 64;
+const MOST_TERMS: usize = 256;
 
-/// A search of a table with a trigram index for the terms of a query
-/// ([`query_terms`], any of them): terms of [`TRIGRAM_CHARS`] or more are
-/// matched in the index, shorter ones as substrings; rows with more of the
-/// terms first, then by how well the longer ones match. Its parts go into
-/// the query in the order they bind: [`Self::with`], then the table's
-/// `FROM` and [`Self::join`], [`Self::any`] in its `WHERE`, [`Self::order`]
-/// first in its `ORDER BY`.
+/// Characters a term has at most: a longer one, such as a block of base64,
+/// is no word anyone looks for, and its pattern would pass SQLite's limit
+/// for LIKE.
+const MOST_CHARS: usize = 200;
+
+/// Whether `c` is of a script written without spaces between words:
+/// Chinese characters, hiragana and katakana.
+fn unspaced(c: char) -> bool {
+    matches!(
+        u32::from(c),
+        0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x2FFFF
+    )
+}
+
+/// `word`, and when it has a run of more than two characters of a script
+/// written without spaces, each pair of characters in that run, and the
+/// word's other runs: 帮我整理出差的报销 is also 整理, 出差, 报销 and the
+/// pairs between them, Q3预算 is also Q3 and 预算.
+fn pieces(word: &str) -> Vec<String> {
+    let mut out = vec![word.to_string()];
+    let chars: Vec<char> = word.chars().collect();
+    let mut start = 0;
+    while start < chars.len() {
+        let kind = unspaced(chars[start]);
+        let end = chars[start..]
+            .iter()
+            .position(|&c| unspaced(c) != kind)
+            .map_or(chars.len(), |n| start + n);
+        let run = &chars[start..end];
+        if kind && run.len() > 2 {
+            out.extend(run.windows(2).map(|pair| pair.iter().collect::<String>()));
+        } else if run.len() < chars.len() {
+            let run: String = run.iter().collect();
+            let run = bare(&run);
+            if !run.is_empty() {
+                out.push(run.to_string());
+            }
+        }
+        start = end;
+    }
+    out
+}
+
+/// How a search looks for a term.
+enum Term {
+    /// In the trigram index, then as a substring: three characters or
+    /// more.
+    Indexed(String),
+    /// As a substring: a shorter term of other scripts, such as 出差.
+    Inside(String),
+    /// As a whole word: a Latin word or number under three characters,
+    /// such as CI or 12, which is inside too many others.
+    Word(String),
+}
+
+impl Term {
+    fn of(term: String) -> Self {
+        if term.chars().count() >= TRIGRAM_CHARS {
+            Self::Indexed(term)
+        } else if term.chars().all(|c| c.is_ascii_alphanumeric()) {
+            Self::Word(term.to_ascii_lowercase())
+        } else {
+            Self::Inside(term)
+        }
+    }
+
+    /// Whether a row has the term in any of `columns`.
+    fn has(&self, columns: &[&str]) -> String {
+        let each: Vec<String> = columns
+            .iter()
+            .map(|c| match self {
+                Self::Indexed(_) | Self::Inside(_) => format!("{c} LIKE ? ESCAPE '\\'"),
+                Self::Word(_) => format!("(' ' || lower({c}) || ' ') GLOB ?"),
+            })
+            .collect();
+        format!("({})", each.join(" OR "))
+    }
+
+    /// What [`Self::has`] binds, for `columns` columns.
+    fn binds(&self, columns: usize) -> impl Iterator<Item = String> {
+        let pattern = match self {
+            Self::Indexed(t) | Self::Inside(t) => like_of(t),
+            // Only ASCII letters and digits: nothing in it is special to GLOB.
+            Self::Word(t) => format!("*[^a-z0-9]{t}[^a-z0-9]*"),
+        };
+        std::iter::repeat_n(pattern, columns)
+    }
+}
+
+/// A search of a table with a trigram index for any of the words of a
+/// query, leaving out the little words a question is phrased with: terms
+/// of [`TRIGRAM_CHARS`] or more are matched in the index, shorter ones as
+/// substrings, or as whole words for Latin words and numbers. A word of a
+/// script written without spaces is also looked for by its pairs of
+/// characters ([`pieces`]), as such a sentence is one word. Rows with more
+/// of the terms first, then by how well the longer ones match. Its parts
+/// go into the query in the order they bind: [`Self::with`], then the
+/// table's `FROM` and [`Self::join`], [`Self::any`] in its `WHERE`,
+/// [`Self::order`] first in its `ORDER BY`.
 pub(crate) struct Keywords {
-    long: Vec<String>,
-    short: Vec<String>,
-    joined: &'static str,
+    terms: Vec<Term>,
 }
 
 impl Keywords {
-    /// The terms of `query`; none when it has none.
+    /// The terms of `query`; none when it has none but little words.
     pub(crate) fn of(query: &str) -> Option<Self> {
-        let (words, how) = query_terms(query, Terms::Any);
         let mut seen = std::collections::HashSet::new();
-        let (long, short): (Vec<String>, Vec<String>) = words
-            .into_iter()
-            .filter(|w| seen.insert(w.to_lowercase()))
+        let terms: Vec<Term> = query
+            .split_whitespace()
+            .map(|w| stem(bare(w)))
+            .flat_map(|w| pieces(&w))
+            .filter(|t| !t.is_empty() && t.chars().count() <= MOST_CHARS)
+            .filter(|t| !little(&t.to_lowercase()))
+            .filter(|t| seen.insert(t.to_lowercase()))
             .take(MOST_TERMS)
-            .partition(|t| t.chars().count() >= TRIGRAM_CHARS);
-        if long.is_empty() && short.is_empty() {
-            return None;
-        }
-        let joined = if how == Terms::All { " AND " } else { " OR " };
-        Some(Self {
-            long,
-            short,
-            joined,
+            .map(Term::of)
+            .collect();
+        (!terms.is_empty()).then_some(Self { terms })
+    }
+
+    fn indexed(&self) -> impl Iterator<Item = &str> {
+        self.terms.iter().filter_map(|t| match t {
+            Term::Indexed(t) => Some(t.as_str()),
+            Term::Inside(_) | Term::Word(_) => None,
         })
     }
 
     /// The rows of index `fts` with the longer terms, before the `SELECT`;
     /// binds [`Self::matched`].
     pub(crate) fn with(&self, fts: &str) -> String {
-        if self.long.is_empty() {
+        if self.indexed().next().is_none() {
             return String::new();
         }
         // Materialized: flattened into the join, the index would be
@@ -1034,34 +1127,35 @@ impl Keywords {
 
     /// The join of those rows to the table's, as `alias`.
     pub(crate) fn join(&self, alias: &str) -> String {
-        if self.long.is_empty() {
+        if self.indexed().next().is_none() {
             return String::new();
         }
         format!("LEFT JOIN found ON found.rowid = {alias}.rowid ")
     }
 
-    /// Whether a row has the terms, any or all of them as the query says,
-    /// in any of `columns`; binds [`Self::any_binds`].
+    /// Whether a row has any of the terms in any of `columns`; binds
+    /// [`Self::any_binds`].
     pub(crate) fn any(&self, columns: &[&str]) -> String {
-        let has = Self::has(columns);
-        let mut any: Vec<&str> = Vec::new();
-        if !self.long.is_empty() {
-            any.push("found.rowid IS NOT NULL");
+        let mut any: Vec<String> = Vec::new();
+        if self.indexed().next().is_some() {
+            any.push("found.rowid IS NOT NULL".into());
         }
-        any.extend(self.short.iter().map(|_| has.as_str()));
-        format!("({})", any.join(self.joined))
+        any.extend(
+            self.terms
+                .iter()
+                .filter(|t| !matches!(t, Term::Indexed(_)))
+                .map(|t| t.has(columns)),
+        );
+        format!("({})", any.join(" OR "))
     }
 
     /// The order by how many of the terms a row has in `columns`, then how
     /// well the longer ones match, ending in a comma; binds
     /// [`Self::order_binds`].
     pub(crate) fn order(&self, columns: &[&str]) -> String {
-        let has = Self::has(columns);
-        let hits: Vec<&str> = (0..self.long.len() + self.short.len())
-            .map(|_| has.as_str())
-            .collect();
+        let hits: Vec<String> = self.terms.iter().map(|t| t.has(columns)).collect();
         let mut order = format!("({}) DESC, ", hits.join(" + "));
-        if !self.long.is_empty() {
+        if self.indexed().next().is_some() {
             order.push_str("COALESCE(found.rank, 0), ");
         }
         order
@@ -1069,37 +1163,22 @@ impl Keywords {
 
     /// The index's query, when there are longer terms.
     pub(crate) fn matched(&self) -> Option<String> {
-        (!self.long.is_empty()).then(|| {
-            let phrases: Vec<String> = self.long.iter().map(|t| phrase_of(t)).collect();
-            phrases.join(self.joined)
-        })
+        let phrases: Vec<String> = self.indexed().map(phrase_of).collect();
+        (!phrases.is_empty()).then(|| phrases.join(" OR "))
     }
 
     /// What [`Self::any`] binds, for `columns` columns.
     pub(crate) fn any_binds(&self, columns: usize) -> Vec<String> {
-        Self::likes(&self.short, columns)
+        self.terms
+            .iter()
+            .filter(|t| !matches!(t, Term::Indexed(_)))
+            .flat_map(|t| t.binds(columns))
+            .collect()
     }
 
     /// What [`Self::order`] binds, for `columns` columns.
     pub(crate) fn order_binds(&self, columns: usize) -> Vec<String> {
-        let mut binds = Self::likes(&self.long, columns);
-        binds.extend(Self::likes(&self.short, columns));
-        binds
-    }
-
-    fn has(columns: &[&str]) -> String {
-        let each: Vec<String> = columns
-            .iter()
-            .map(|c| format!("{c} LIKE ? ESCAPE '\\'"))
-            .collect();
-        format!("({})", each.join(" OR "))
-    }
-
-    fn likes(terms: &[String], columns: usize) -> Vec<String> {
-        terms
-            .iter()
-            .flat_map(|t| std::iter::repeat_n(like_of(t), columns))
-            .collect()
+        self.terms.iter().flat_map(|t| t.binds(columns)).collect()
     }
 }
 

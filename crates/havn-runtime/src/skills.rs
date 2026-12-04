@@ -467,8 +467,8 @@ body
         ];
         index_into(&skills, &pool).await.expect("index");
 
-        // OR semantics: queries with chatty filler ("the") match both rows on
-        // the common word, but rank must surface the keyword-match first.
+        // Any of the words, the little ones ("the") left out: the row with
+        // the keyword comes first.
         let hits = relevant_for(&pool, "review the PR", 3)
             .await
             .expect("search");

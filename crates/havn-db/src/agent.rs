@@ -151,12 +151,46 @@ mod tests {
                 .len(),
             1
         );
-        assert!(
-            memory::search(&pool, "上海浦东", &[], 10)
-                .await
-                .expect("old words")
-                .is_empty()
-        );
+
+        // Each trigger keeps its index: rows in the index itself, not
+        // through the search, which leaves archived facts out.
+        let rows = |sql: &'static str, words: &'static str| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, i64>(sql)
+                    .bind(format!("\"{words}\""))
+                    .fetch_one(&pool)
+                    .await
+                    .expect("index")
+            }
+        };
+        const MEMORY: &str = "SELECT count(*) FROM memory_fts WHERE memory_fts MATCH ?1";
+        const SKILLS: &str = "SELECT count(*) FROM skills_fts WHERE skills_fts MATCH ?1";
+        assert_eq!(rows(MEMORY, "深圳南山").await, 1);
+        sqlx::query(
+            "UPDATE memory SET value = '我搬到了广州天河' WHERE value = '我搬到了深圳南山'",
+        )
+        .execute(&pool)
+        .await
+        .expect("update");
+        assert_eq!(rows(MEMORY, "深圳南山").await, 0);
+        assert_eq!(rows(MEMORY, "广州天河").await, 1);
+        sqlx::query("DELETE FROM memory WHERE value = '我搬到了广州天河'")
+            .execute(&pool)
+            .await
+            .expect("delete");
+        assert_eq!(rows(MEMORY, "广州天河").await, 0);
+        sqlx::query("UPDATE skills_index SET description = '预订机票和酒店' WHERE id = 's1'")
+            .execute(&pool)
+            .await
+            .expect("update skill");
+        assert_eq!(rows(SKILLS, "出差报销").await, 0);
+        assert_eq!(rows(SKILLS, "预订机票").await, 1);
+        sqlx::query("DELETE FROM skills_index WHERE id = 's1'")
+            .execute(&pool)
+            .await
+            .expect("delete skill");
+        assert_eq!(rows(SKILLS, "预订机票").await, 0);
     }
 
     /// An agent database from before keyword search only (issue #428), with

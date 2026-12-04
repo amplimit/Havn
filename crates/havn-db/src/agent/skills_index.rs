@@ -326,7 +326,52 @@ mod tests {
         };
         assert_eq!(names("报销").await, ["expense-report"]);
         assert_eq!(names("出差 酒店").await, ["trip-plan", "expense-report"]);
-        assert_eq!(names("出差报销").await, ["expense-report"]);
+        assert_eq!(names("出差报销").await, ["expense-report", "trip-plan"]);
         assert!(names("机票").await.is_empty());
+        // A message as it is written, with no spaces: by its pairs of
+        // characters, the skill with more of them first.
+        assert_eq!(
+            names("帮我整理这次出差的报销").await,
+            ["expense-report", "trip-plan"]
+        );
+        assert_eq!(names("订一下出差的酒店").await[0], "trip-plan");
+    }
+
+    /// A short Latin word is looked for as a whole word: "ok" is not
+    /// inside "look", and "CI" is kept in a longer message.
+    #[tokio::test]
+    async fn search_looks_for_a_short_latin_word_as_a_word() {
+        let pool = connect_in_memory().await.expect("connect");
+        for (id, name, body) in [
+            ("s1", "code-review", "Look at the diff and book the notes"),
+            ("s2", "ci-fix", "When the CI fails, read its log"),
+            ("s3", "deploy", "用CI部署到生产"),
+        ] {
+            sqlx::query(
+                "INSERT INTO skills_index (id, name, description, body) VALUES (?1, ?2, 'd', ?3)",
+            )
+            .bind(id)
+            .bind(name)
+            .bind(body)
+            .execute(&pool)
+            .await
+            .expect("insert");
+        }
+        let names = |q: String| {
+            let pool = pool.clone();
+            async move {
+                let found = search(&pool, &q, 5).await.expect("search");
+                found.into_iter().map(|s| s.name).collect::<Vec<_>>()
+            }
+        };
+        assert!(names("ok".into()).await.is_empty());
+        let ci = names("please fix the CI".into()).await;
+        assert_eq!(ci.len(), 2, "{ci:?}");
+        assert!(ci.contains(&"ci-fix".to_string()) && ci.contains(&"deploy".to_string()));
+        assert!(names("what is the".into()).await.is_empty());
+        // A block with no spaces, such as base64, is no term; the rest of
+        // the message still is.
+        let pasted = format!("diff {}", "QUJD".repeat(20_000));
+        assert_eq!(names(pasted).await, ["code-review"]);
     }
 }
