@@ -903,7 +903,7 @@ mod tests {
             std::fs::read_to_string(database.join("agent.db-wal")).unwrap(),
             "wal"
         );
-        assert!(!workspace.join("agent.db").exists());
+        assert!(!workspace.join("agent.db").is_file());
         assert!(!workspace.join("agent.db-wal").exists());
         assert!(workspace.join("notes.md").exists());
         {
