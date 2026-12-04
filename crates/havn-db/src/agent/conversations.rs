@@ -2348,7 +2348,9 @@ mod tests {
             .await
             .expect("chat");
         let stranger = chat_for(&pool, "tg:bob", None, "bob").await.expect("chat");
-        let group = chat_for(&pool, "tg:group", None, "group").await.expect("chat");
+        let group = chat_for(&pool, "tg:group", None, "group")
+            .await
+            .expect("chat");
         let hook = webhook_chat(&pool, "web", "w1", "Webhook: alerts")
             .await
             .expect("chat");
@@ -2383,7 +2385,11 @@ mod tests {
         owners.sort_unstable();
         assert_eq!(ids, owners, "{chats:?}");
         let listed = |id: &str| chats.iter().find(|c| c.id == id).expect("listed").clone();
-        assert_eq!(listed(&web).turns, 3, "the tool's result is not a turn of theirs");
+        assert_eq!(
+            listed(&web).turns,
+            3,
+            "the tool's result is not a turn of theirs"
+        );
         assert_eq!(listed(&web).last.as_deref(), Some(said[2].as_str()));
         assert_eq!(listed(&empty).turns, 0);
         assert_eq!(listed(&empty).last, None);

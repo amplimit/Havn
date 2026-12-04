@@ -545,7 +545,8 @@ async fn answer_chats(
             return Ok(());
         }
         if line.len() > MAX_CHATS_REQUEST {
-            let answer = json!({"error": format!("a request is at most {MAX_CHATS_REQUEST} bytes")});
+            let answer =
+                json!({"error": format!("a request is at most {MAX_CHATS_REQUEST} bytes")});
             write.write_all(format!("{answer}\n").as_bytes()).await?;
             return Ok(());
         }
@@ -705,7 +706,9 @@ mod tests {
     async fn chats_of_two() -> (SqlitePool, String, String) {
         use havn_db::agent::conversations::{self, Role};
         let db = havn_db::agent::connect_in_memory().await.expect("db");
-        conversations::note_owner_scope(&db, "web").await.expect("owner");
+        conversations::note_owner_scope(&db, "web")
+            .await
+            .expect("owner");
         let owners = conversations::chat_for(&db, "web", None, "trip")
             .await
             .expect("chat");
@@ -745,7 +748,11 @@ mod tests {
         let rest = ask(json!({"op": "turns", "chat": owners, "after": turns[0]["id"]})).await;
         assert_eq!(rest["turns"][0]["text"], "Lisbon");
         let theirs = ask(json!({"op": "turns", "chat": strangers})).await;
-        assert_eq!(theirs, json!({"turns": []}), "a stranger's chat is not given");
+        assert_eq!(
+            theirs,
+            json!({"turns": []}),
+            "a stranger's chat is not given"
+        );
 
         let key = ask(json!({"op": "key"})).await;
         let key = key["key"].as_str().expect("key").to_string();
@@ -771,7 +778,10 @@ mod tests {
         for end in [&ours, &theirs] {
             // SAFETY: reads the flags of a descriptor the test holds open.
             let flags = unsafe { libc::fcntl(end.as_raw_fd(), libc::F_GETFD) };
-            assert!(flags & libc::FD_CLOEXEC != 0, "an end is not closed on exec");
+            assert!(
+                flags & libc::FD_CLOEXEC != 0,
+                "an end is not closed on exec"
+            );
         }
         let child = command.spawn().expect("spawn");
         drop(theirs);
@@ -780,8 +790,7 @@ mod tests {
             .await
             .expect("in time")
             .expect("output");
-        let answer: serde_json::Value =
-            serde_json::from_slice(&out.stdout).expect("a JSON answer");
+        let answer: serde_json::Value = serde_json::from_slice(&out.stdout).expect("a JSON answer");
         assert_eq!(answer["chats"][0]["id"], owners.as_str(), "{answer}");
     }
 

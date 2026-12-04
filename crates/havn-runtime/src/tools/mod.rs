@@ -318,7 +318,8 @@ impl ToolRegistry {
     fn of_chats_server(&self, tool_name: &str) -> bool {
         self.policy.mcp_servers.iter().any(|(server, cfg)| {
             cfg.chats
-                && tool_name.starts_with(&crate::mcp::tool::McpToolHandle::registry_name(server, ""))
+                && tool_name
+                    .starts_with(&crate::mcp::tool::McpToolHandle::registry_name(server, ""))
         })
     }
 
@@ -648,7 +649,9 @@ fn answers_owner_alone(context: &str) -> bool {
     !matches!(
         context,
         context::CRON | context::HEARTBEAT | context::AGENT_QUERY
-    ) && gateway::FROM_OWNER.try_with(|owner| *owner).unwrap_or(false)
+    ) && gateway::FROM_OWNER
+        .try_with(|owner| *owner)
+        .unwrap_or(false)
         && !gateway::IN_GROUP.try_with(|group| *group).unwrap_or(false)
 }
 
@@ -1074,9 +1077,8 @@ mod tests {
         let reg = registry(policy);
         let offered = |owner: bool, group: bool, context: &'static str| {
             gateway::FROM_OWNER.sync_scope(owner, || {
-                gateway::IN_GROUP.sync_scope(group, || {
-                    !reg.disabled_in(context, "mcp__chats__search")
-                })
+                gateway::IN_GROUP
+                    .sync_scope(group, || !reg.disabled_in(context, "mcp__chats__search"))
             })
         };
         assert!(offered(true, false, context::WEBCHAT));
