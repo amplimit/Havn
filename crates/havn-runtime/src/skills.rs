@@ -292,8 +292,7 @@ pub async fn relevant_for(
         return Ok(Vec::new());
     }
 
-    let query = havn_db::agent::conversations::escape_fts_query(user_text);
-    let found = match havn_db::agent::skills_index::search(pool, &query, limit).await {
+    let found = match havn_db::agent::skills_index::search(pool, user_text, limit).await {
         Ok(r) => r,
         Err(e) => {
             warn!(error = %e, "skills search failed");

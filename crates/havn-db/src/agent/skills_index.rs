@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 
 use crate::Result;
+use crate::agent::conversations::Keywords;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Source {
@@ -117,21 +118,37 @@ pub async fn list_archived(pool: &SqlitePool, limit: u32) -> Result<Vec<Curatabl
 // Keyword retrieval — FTS5 + use count (spec §13).                 //
 // ---------------------------------------------------------------- //
 
-/// Active skills matching `query` in the FTS5 index, best match first,
-/// at most `limit`. Caller is responsible for pre-escaping the query
-/// (`havn_db::agent::conversations::escape_fts_query`).
+/// Active skills with the terms of `query`
+/// ([`query_terms`](crate::agent::conversations::query_terms), any of
+/// them) in their name, description or body, those with more of the terms
+/// first, then by how well the longer ones match, at most `limit`.
 pub async fn search(pool: &SqlitePool, query: &str, limit: u32) -> Result<Vec<CuratableSkill>> {
-    let rows: Vec<Row> = sqlx::query_as::<_, Row>(
-        "SELECT s.id, s.name, s.description, s.body, s.source, s.pinned, s.last_used_at, \
+    let Some(terms) = Keywords::of(query) else {
+        return Ok(Vec::new());
+    };
+    const COLUMNS: [&str; 3] = ["s.name", "s.description", "s.body"];
+    let sql = format!(
+        "{}SELECT s.id, s.name, s.description, s.body, s.source, s.pinned, s.last_used_at, \
                 s.use_count \
-         FROM skills_fts f JOIN skills_index s ON s.rowid = f.rowid \
-         WHERE skills_fts MATCH ?1 AND s.archived_at IS NULL \
-         ORDER BY rank LIMIT ?2",
-    )
-    .bind(query)
-    .bind(limit)
-    .fetch_all(pool)
-    .await?;
+         FROM skills_index s {}WHERE s.archived_at IS NULL AND {} \
+         ORDER BY {}s.name LIMIT ?",
+        terms.with("skills_fts"),
+        terms.join("s"),
+        terms.any(&COLUMNS),
+        terms.order(&COLUMNS),
+    );
+    let mut q = sqlx::query_as::<_, Row>(sqlx::AssertSqlSafe(sql));
+    if let Some(matched) = terms.matched() {
+        q = q.bind(matched);
+    }
+    for like in terms
+        .any_binds(COLUMNS.len())
+        .into_iter()
+        .chain(terms.order_binds(COLUMNS.len()))
+    {
+        q = q.bind(like);
+    }
+    let rows: Vec<Row> = q.bind(limit).fetch_all(pool).await?;
     Ok(rows.into_iter().map(CuratableSkill::from).collect())
 }
 
@@ -276,5 +293,40 @@ mod tests {
         assert!(set_pinned(&pool, "k", false).await.expect("unpin"));
         let curatable = list_curatable(&pool, 50).await.expect("list");
         assert!(curatable.iter().any(|s| s.name == "k"));
+    }
+
+    /// A skill is found by a word inside its Chinese description (issue
+    /// #431), the one with more of the words first, archived ones never.
+    #[tokio::test]
+    async fn search_finds_a_word_inside_a_chinese_description() {
+        let pool = connect_in_memory().await.expect("connect");
+        for (id, name, description, archived) in [
+            ("s1", "expense-report", "整理出差报销单据", false),
+            ("s2", "trip-plan", "安排出差的行程和酒店", false),
+            ("s3", "old-trip", "出差申请", true),
+        ] {
+            sqlx::query(
+                "INSERT INTO skills_index (id, name, description, body, archived_at) \
+                 VALUES (?1, ?2, ?3, 'steps', CASE WHEN ?4 THEN 'now' END)",
+            )
+            .bind(id)
+            .bind(name)
+            .bind(description)
+            .bind(archived)
+            .execute(&pool)
+            .await
+            .expect("insert");
+        }
+        let names = |q: &'static str| {
+            let pool = pool.clone();
+            async move {
+                let found = search(&pool, q, 5).await.expect("search");
+                found.into_iter().map(|s| s.name).collect::<Vec<_>>()
+            }
+        };
+        assert_eq!(names("报销").await, ["expense-report"]);
+        assert_eq!(names("出差 酒店").await, ["trip-plan", "expense-report"]);
+        assert_eq!(names("出差报销").await, ["expense-report"]);
+        assert!(names("机票").await.is_empty());
     }
 }

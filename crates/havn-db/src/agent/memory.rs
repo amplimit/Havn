@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 use uuid::Uuid;
 
+use crate::agent::conversations::Keywords;
 use crate::{DbError, Result};
 
 /// What flavour of fact a memory row holds. Spec §9.4 — see the docstring
@@ -933,59 +934,60 @@ pub async fn delete(pool: &SqlitePool, key: &str) -> Result<bool> {
 /// rows are still surfaced to the LLM, just don't count for aging.
 const RECALL_BUMP_TOP_K: usize = 3;
 
-/// FTS5 search over keys + values, restricted to active (non-archived)
-/// rows. `kinds` filters by [`Kind`] when non-empty.
+/// The active (not archived) facts with the terms of `query`
+/// ([`query_terms`](crate::agent::conversations::query_terms), any of
+/// them) in their key or value, those with more of the terms first, then
+/// by how well the longer ones match, then the newest; of `kinds` when not
+/// empty; at most `limit`.
 ///
 /// Bumps `recall_count` + `last_recalled_at` only on the top
-/// `RECALL_BUMP_TOP_K` rows by BM25 rank (i.e. the actually-good
-/// hits). Pollution by generic queries is the audit-found failure mode
-/// this guards against.
+/// `RECALL_BUMP_TOP_K` rows (i.e. the actually-good hits). Pollution by
+/// generic queries is the audit-found failure mode this guards against.
 pub async fn search(
     pool: &SqlitePool,
     query: &str,
     kinds: &[Kind],
     limit: u32,
 ) -> Result<Vec<Entry>> {
-    // ORDER BY rank in SQL puts best matches first. We don't need the
-    // rank value back in Rust because the cap is positional (top-K).
-    let rows: Vec<EntryRow> = if kinds.is_empty() {
-        sqlx::query_as::<_, EntryRow>(
-            "SELECT m.id, m.key, m.value, m.kind, m.source, m.ttl_days, m.archived_at, \
-                    m.created_at, m.updated_at, m.recall_count, m.last_recalled_at, m.supersedes_id, m.visibility, \
-                    m.suggested_public \
-             FROM memory_fts f JOIN memory m ON m.rowid = f.rowid \
-             WHERE memory_fts MATCH ?1 AND m.archived_at IS NULL \
-             ORDER BY rank LIMIT ?2",
-        )
-        .bind(query)
-        .bind(limit)
-        .fetch_all(pool)
-        .await?
-    } else {
-        let placeholders = (0..kinds.len())
-            .map(|i| format!("?{}", i + 3))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let sql = format!(
-            "SELECT m.id, m.key, m.value, m.kind, m.source, m.ttl_days, m.archived_at, \
-                    m.created_at, m.updated_at, m.recall_count, m.last_recalled_at, m.supersedes_id, m.visibility, \
-                    m.suggested_public \
-             FROM memory_fts f JOIN memory m ON m.rowid = f.rowid \
-             WHERE memory_fts MATCH ?1 AND m.archived_at IS NULL AND m.kind IN ({placeholders}) \
-             ORDER BY rank LIMIT ?2"
-        );
-        let mut q = sqlx::query_as::<_, EntryRow>(sqlx::AssertSqlSafe(sql))
-            .bind(query)
-            .bind(limit);
-        for k in kinds {
-            q = q.bind(k.as_str());
-        }
-        q.fetch_all(pool).await?
+    let Some(terms) = Keywords::of(query) else {
+        return Ok(Vec::new());
     };
+    const COLUMNS: [&str; 2] = ["m.key", "m.value"];
+    let of_kinds = if kinds.is_empty() {
+        String::new()
+    } else {
+        format!("AND m.kind IN ({}) ", vec!["?"; kinds.len()].join(", "))
+    };
+    let sql = format!(
+        "{}SELECT m.id, m.key, m.value, m.kind, m.source, m.ttl_days, m.archived_at, \
+                m.created_at, m.updated_at, m.recall_count, m.last_recalled_at, m.supersedes_id, \
+                m.visibility, m.suggested_public \
+         FROM memory m {}WHERE m.archived_at IS NULL {of_kinds}AND {} \
+         ORDER BY {}m.updated_at DESC, m.rowid DESC LIMIT ?",
+        terms.with("memory_fts"),
+        terms.join("m"),
+        terms.any(&COLUMNS),
+        terms.order(&COLUMNS),
+    );
+    let mut q = sqlx::query_as::<_, EntryRow>(sqlx::AssertSqlSafe(sql));
+    if let Some(matched) = terms.matched() {
+        q = q.bind(matched);
+    }
+    for k in kinds {
+        q = q.bind(k.as_str());
+    }
+    for like in terms
+        .any_binds(COLUMNS.len())
+        .into_iter()
+        .chain(terms.order_binds(COLUMNS.len()))
+    {
+        q = q.bind(like);
+    }
+    let rows: Vec<EntryRow> = q.bind(limit).fetch_all(pool).await?;
 
-    // Bump only the strongest hits. Rows are already ordered by rank
-    // ascending (best first), so take the top K. Guards against
-    // generic-query pollution per the audit.
+    // Bump only the strongest hits. Rows are already ordered best
+    // first, so take the top K. Guards against generic-query pollution
+    // per the audit.
     let ids_to_bump: Vec<String> = rows
         .iter()
         .take(RECALL_BUMP_TOP_K)
@@ -1241,7 +1243,6 @@ mod tests {
     use super::*;
 
     use crate::agent::connect_in_memory;
-    use crate::agent::conversations::escape_fts_query;
 
     fn ev<'a>(key: &'a str, value: &'a str) -> NewEntry<'a> {
         NewEntry {
@@ -1729,8 +1730,8 @@ mod tests {
             .await
             .expect("u2");
         forget(&pool, "k1").await.expect("forget");
-        let q = escape_fts_query("user");
-        let hits = search(&pool, &q, &[], 5).await.expect("search");
+        let q = "user";
+        let hits = search(&pool, q, &[], 5).await.expect("search");
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].key, "k2");
     }
@@ -1764,10 +1765,76 @@ mod tests {
         )
         .await
         .expect("u2");
-        let q = escape_fts_query("user");
-        let prefs_only = search(&pool, &q, &[Kind::Preference], 5).await.expect("s");
+        let q = "user";
+        let prefs_only = search(&pool, q, &[Kind::Preference], 5).await.expect("s");
         assert_eq!(prefs_only.len(), 1);
         assert_eq!(prefs_only[0].kind, Kind::Preference);
+    }
+
+    /// A word inside Chinese or Japanese text is found (issue #431): by
+    /// the index from three characters, as a substring under that.
+    #[tokio::test]
+    async fn search_finds_a_word_inside_chinese_or_japanese_text() {
+        let pool = connect_in_memory().await.expect("connect");
+        for (key, value) in [
+            ("home", "我住在上海浦东"),
+            ("trip", "下周去北京出差"),
+            ("lunch", "東京で寿司を食べた"),
+            ("city", "the user lives in Tokyo"),
+        ] {
+            remember(&pool, ev(key, value)).await.expect("remember");
+        }
+        let keys = |q: &'static str| {
+            let pool = pool.clone();
+            async move {
+                let hits = search(&pool, q, &[], 10).await.expect("search");
+                hits.into_iter().map(|e| e.key).collect::<Vec<_>>()
+            }
+        };
+        assert_eq!(keys("上海").await, ["home"]);
+        assert_eq!(keys("上海浦东").await, ["home"]);
+        assert_eq!(keys("出差").await, ["trip"]);
+        assert_eq!(keys("寿司").await, ["lunch"]);
+        assert_eq!(keys("東京で").await, ["lunch"]);
+        assert_eq!(keys("tokyo").await, ["city"]);
+        assert!(keys("广州").await.is_empty());
+    }
+
+    /// A fact with more of the words asked for comes first, and kinds
+    /// still filter when the words are both short and long.
+    #[tokio::test]
+    async fn search_puts_more_of_the_words_first_and_keeps_kinds() {
+        let pool = connect_in_memory().await.expect("connect");
+        remember(&pool, ev("winter", "北京的冬天很冷"))
+            .await
+            .expect("u1");
+        remember(&pool, ev("trip", "下周去北京出差, flight to Beijing"))
+            .await
+            .expect("u2");
+        remember(
+            &pool,
+            NewEntry {
+                key: "rule",
+                value: "出差 always by train, never to Beijing by air",
+                kind: Kind::Preference,
+                source: Source::UserTold,
+                ttl_days: None,
+                visibility: VisibilityRule::Keep,
+            },
+        )
+        .await
+        .expect("u3");
+        let hits = search(&pool, "北京 出差 flight", &[], 10)
+            .await
+            .expect("search");
+        let keys: Vec<&str> = hits.iter().map(|e| e.key.as_str()).collect();
+        assert_eq!(keys[0], "trip");
+        assert_eq!(keys.len(), 3);
+        let events = search(&pool, "出差 Beijing", &[Kind::Event], 10)
+            .await
+            .expect("search");
+        let keys: Vec<&str> = events.iter().map(|e| e.key.as_str()).collect();
+        assert_eq!(keys, ["trip"]);
     }
 
     #[tokio::test]
@@ -1893,12 +1960,12 @@ mod tests {
         remember(&pool, ev("k", "the user prefers tea"))
             .await
             .expect("u1");
-        let q = escape_fts_query("tea");
-        let _hits = search(&pool, &q, &[], 10).await.expect("search");
+        let q = "tea";
+        let _hits = search(&pool, q, &[], 10).await.expect("search");
         let row = get(&pool, "k").await.expect("get").unwrap();
         assert_eq!(row.recall_count, 1);
         assert!(row.last_recalled_at.is_some());
-        let _hits = search(&pool, &q, &[], 10).await.expect("search again");
+        let _hits = search(&pool, q, &[], 10).await.expect("search again");
         let row = get(&pool, "k").await.expect("get").unwrap();
         assert_eq!(row.recall_count, 2);
     }
@@ -1971,8 +2038,8 @@ mod tests {
             .await
             .expect("remember");
         }
-        let q = escape_fts_query("user");
-        let hits = search(&pool, &q, &[], 10).await.expect("search");
+        let q = "user";
+        let hits = search(&pool, q, &[], 10).await.expect("search");
         assert_eq!(hits.len(), 10, "search still returns all 10");
 
         // But only the top RECALL_BUMP_TOP_K should have been bumped.
@@ -2018,8 +2085,8 @@ mod tests {
         .await
         .expect("backdate");
         // But the agent recalled it now — last_recalled_at = now.
-        let q = escape_fts_query("release");
-        let hits = search(&pool, &q, &[], 5).await.expect("search");
+        let q = "release";
+        let hits = search(&pool, q, &[], 5).await.expect("search");
         assert_eq!(hits.len(), 1);
 
         let archived = age_expired(&pool).await.expect("age");

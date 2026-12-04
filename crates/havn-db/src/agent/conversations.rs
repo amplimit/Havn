@@ -983,6 +983,126 @@ pub(crate) fn phrase_of(term: &str) -> String {
     format!("\"{}\"", term.replace('"', "\"\""))
 }
 
+/// Terms a search looks for at most: the rest of a long text, such as a
+/// message pasted whole, are left out.
+const MOST_TERMS: usize = 64;
+
+/// A search of a table with a trigram index for the terms of a query
+/// ([`query_terms`], any of them): terms of [`TRIGRAM_CHARS`] or more are
+/// matched in the index, shorter ones as substrings; rows with more of the
+/// terms first, then by how well the longer ones match. Its parts go into
+/// the query in the order they bind: [`Self::with`], then the table's
+/// `FROM` and [`Self::join`], [`Self::any`] in its `WHERE`, [`Self::order`]
+/// first in its `ORDER BY`.
+pub(crate) struct Keywords {
+    long: Vec<String>,
+    short: Vec<String>,
+    joined: &'static str,
+}
+
+impl Keywords {
+    /// The terms of `query`; none when it has none.
+    pub(crate) fn of(query: &str) -> Option<Self> {
+        let (words, how) = query_terms(query, Terms::Any);
+        let mut seen = std::collections::HashSet::new();
+        let (long, short): (Vec<String>, Vec<String>) = words
+            .into_iter()
+            .filter(|w| seen.insert(w.to_lowercase()))
+            .take(MOST_TERMS)
+            .partition(|t| t.chars().count() >= TRIGRAM_CHARS);
+        if long.is_empty() && short.is_empty() {
+            return None;
+        }
+        let joined = if how == Terms::All { " AND " } else { " OR " };
+        Some(Self {
+            long,
+            short,
+            joined,
+        })
+    }
+
+    /// The rows of index `fts` with the longer terms, before the `SELECT`;
+    /// binds [`Self::matched`].
+    pub(crate) fn with(&self, fts: &str) -> String {
+        if self.long.is_empty() {
+            return String::new();
+        }
+        // Materialized: flattened into the join, the index would be
+        // matched again for every row of the table.
+        format!("WITH found AS MATERIALIZED (SELECT rowid, rank FROM {fts} WHERE {fts} MATCH ?) ")
+    }
+
+    /// The join of those rows to the table's, as `alias`.
+    pub(crate) fn join(&self, alias: &str) -> String {
+        if self.long.is_empty() {
+            return String::new();
+        }
+        format!("LEFT JOIN found ON found.rowid = {alias}.rowid ")
+    }
+
+    /// Whether a row has the terms, any or all of them as the query says,
+    /// in any of `columns`; binds [`Self::any_binds`].
+    pub(crate) fn any(&self, columns: &[&str]) -> String {
+        let has = Self::has(columns);
+        let mut any: Vec<&str> = Vec::new();
+        if !self.long.is_empty() {
+            any.push("found.rowid IS NOT NULL");
+        }
+        any.extend(self.short.iter().map(|_| has.as_str()));
+        format!("({})", any.join(self.joined))
+    }
+
+    /// The order by how many of the terms a row has in `columns`, then how
+    /// well the longer ones match, ending in a comma; binds
+    /// [`Self::order_binds`].
+    pub(crate) fn order(&self, columns: &[&str]) -> String {
+        let has = Self::has(columns);
+        let hits: Vec<&str> = (0..self.long.len() + self.short.len())
+            .map(|_| has.as_str())
+            .collect();
+        let mut order = format!("({}) DESC, ", hits.join(" + "));
+        if !self.long.is_empty() {
+            order.push_str("COALESCE(found.rank, 0), ");
+        }
+        order
+    }
+
+    /// The index's query, when there are longer terms.
+    pub(crate) fn matched(&self) -> Option<String> {
+        (!self.long.is_empty()).then(|| {
+            let phrases: Vec<String> = self.long.iter().map(|t| phrase_of(t)).collect();
+            phrases.join(self.joined)
+        })
+    }
+
+    /// What [`Self::any`] binds, for `columns` columns.
+    pub(crate) fn any_binds(&self, columns: usize) -> Vec<String> {
+        Self::likes(&self.short, columns)
+    }
+
+    /// What [`Self::order`] binds, for `columns` columns.
+    pub(crate) fn order_binds(&self, columns: usize) -> Vec<String> {
+        let mut binds = Self::likes(&self.long, columns);
+        binds.extend(Self::likes(&self.short, columns));
+        binds
+    }
+
+    fn has(columns: &[&str]) -> String {
+        let each: Vec<String> = columns
+            .iter()
+            .map(|c| format!("{c} LIKE ? ESCAPE '\\'"))
+            .collect();
+        format!("({})", each.join(" OR "))
+    }
+
+    fn likes(terms: &[String], columns: usize) -> Vec<String> {
+        terms
+            .iter()
+            .flat_map(|t| std::iter::repeat_n(like_of(t), columns))
+            .collect()
+    }
+}
+
 /// The user and assistant turns of `scope`'s chats (with `owner`, of
 /// every scope the owner writes from) that have the terms of `query`
 /// ([`query_terms`]) as `terms` says, at most `limit`. With every term:
@@ -1659,25 +1779,6 @@ pub async fn save_summary(
     .execute(pool)
     .await?;
     Ok(res.rows_affected() > 0)
-}
-
-/// Wrap a free-form user query so it can be passed to FTS5 MATCH safely.
-///
-/// Treats every whitespace-separated word as a literal phrase; quotes are
-/// escaped. Tokens are joined with `OR` rather than the FTS5 default `AND`
-/// so that retrieval returns rows where *any* term matches — the relevance
-/// `rank` ordering is what surfaces the best hit. AND-style "all terms must
-/// match" semantics are too strict for free-form prompts which often mix a
-/// few keyword-like words with chatty filler.
-pub fn escape_fts_query(input: &str) -> String {
-    let phrases: Vec<String> = input
-        .split_whitespace()
-        .map(|tok| {
-            let escaped = tok.replace('"', "\"\"");
-            format!("\"{escaped}\"")
-        })
-        .collect();
-    phrases.join(" OR ")
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -3241,18 +3342,5 @@ mod tests {
                 .expect("around")
                 .is_none()
         );
-    }
-
-    #[test]
-    fn escape_fts_query_handles_quotes() {
-        assert_eq!(
-            escape_fts_query("hello \"world\""),
-            "\"hello\" OR \"\"\"world\"\"\""
-        );
-    }
-
-    #[test]
-    fn escape_fts_query_single_token_has_no_or() {
-        assert_eq!(escape_fts_query("only"), "\"only\"");
     }
 }

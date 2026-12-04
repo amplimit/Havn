@@ -58,7 +58,6 @@ mod tests {
 
     use super::*;
 
-    use crate::agent::conversations::escape_fts_query;
     use crate::agent::memory::{Kind, NewEntry, Source, VisibilityRule};
 
     async fn columns(pool: &SqlitePool, table: &str) -> Vec<String> {
@@ -69,10 +68,8 @@ mod tests {
             .expect("table info")
     }
 
-    /// An agent database from before keyword search only (issue #428), with
-    /// vectors in the columns 0005 and 0006 added, migrates and is read.
-    #[tokio::test]
-    async fn a_database_with_vectors_migrates_and_is_read() {
+    /// An agent database in memory, migrated up to `version`.
+    async fn migrated_to(version: i64) -> SqlitePool {
         let opts = SqliteConnectOptions::new()
             .in_memory(true)
             .foreign_keys(true);
@@ -82,9 +79,91 @@ mod tests {
             .await
             .expect("pool");
         AGENT_MIGRATOR
-            .run_to(24, &pool)
+            .run_to(version, &pool)
             .await
-            .expect("migrate to 0024");
+            .expect("migrate");
+        pool
+    }
+
+    /// An agent database from before memory and skills were indexed by
+    /// trigram (issue #431) migrates, its indexes rebuilt from what they
+    /// had: a word inside Chinese text is found, and what is written after
+    /// is indexed the same way.
+    #[tokio::test]
+    async fn a_database_from_before_trigrams_finds_words_inside_chinese() {
+        let pool = migrated_to(25).await;
+        memory::remember(
+            &pool,
+            NewEntry {
+                key: "user.home",
+                value: "我住在上海浦东",
+                kind: Kind::Identity,
+                source: Source::UserTold,
+                ttl_days: None,
+                visibility: VisibilityRule::Keep,
+            },
+        )
+        .await
+        .expect("remember");
+        sqlx::query(
+            "INSERT INTO skills_index (id, name, description, body) \
+             VALUES ('s1', 'expense-report', '整理出差报销单据', 'steps')",
+        )
+        .execute(&pool)
+        .await
+        .expect("skill");
+
+        AGENT_MIGRATOR.run(&pool).await.expect("migrate to the end");
+
+        let found = memory::search(&pool, "浦东", &[], 10)
+            .await
+            .expect("memory search");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].key, "user.home");
+        assert_eq!(
+            memory::search(&pool, "上海浦东", &[], 10)
+                .await
+                .expect("memory search by index")
+                .len(),
+            1
+        );
+        let skills = skills_index::search(&pool, "出差报销", 3)
+            .await
+            .expect("skills search");
+        assert_eq!(skills.len(), 1);
+        memory::remember(
+            &pool,
+            NewEntry {
+                key: "user.home",
+                value: "我搬到了深圳南山",
+                kind: Kind::Identity,
+                source: Source::UserTold,
+                ttl_days: None,
+                visibility: VisibilityRule::Keep,
+            },
+        )
+        .await
+        .expect("remember again");
+        assert_eq!(
+            memory::search(&pool, "深圳南山", &[], 10)
+                .await
+                .expect("new words")
+                .len(),
+            1
+        );
+        assert!(
+            memory::search(&pool, "上海浦东", &[], 10)
+                .await
+                .expect("old words")
+                .is_empty()
+        );
+    }
+
+    /// An agent database from before keyword search only (issue #428), with
+    /// vectors in the columns 0005 and 0006 added, migrates and is read.
+    #[tokio::test]
+    async fn a_database_with_vectors_migrates_and_is_read() {
+        let pool = migrated_to(24).await;
 
         memory::remember(
             &pool,
@@ -135,12 +214,12 @@ mod tests {
             .expect("get")
             .expect("entry kept");
         assert_eq!(entry.value, "vim with custom keybindings");
-        let found = memory::search(&pool, &escape_fts_query("editor keybindings"), &[], 10)
+        let found = memory::search(&pool, "editor keybindings", &[], 10)
             .await
             .expect("memory search");
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].key, "user.editor");
-        let skills = skills_index::search(&pool, &escape_fts_query("review"), 3)
+        let skills = skills_index::search(&pool, "review", 3)
             .await
             .expect("skills search");
         assert_eq!(skills.len(), 1);
@@ -164,7 +243,7 @@ mod tests {
         let search = |q: &'static str| {
             let pool = pool.clone();
             async move {
-                memory::search(&pool, &escape_fts_query(q), &[], 10)
+                memory::search(&pool, q, &[], 10)
                     .await
                     .expect("memory search")
             }
@@ -180,7 +259,7 @@ mod tests {
         let skill = |q: &'static str| {
             let pool = pool.clone();
             async move {
-                skills_index::search(&pool, &escape_fts_query(q), 3)
+                skills_index::search(&pool, q, 3)
                     .await
                     .expect("skills search")
             }
