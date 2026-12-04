@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 use uuid::Uuid;
 
-use crate::agent::conversations::{self, Terms};
+use crate::agent::conversations::Keywords;
 use crate::{DbError, Result};
 
 /// Characters of a slug, at most.
@@ -475,59 +475,35 @@ pub async fn missing(pool: &SqlitePool, slugs: &[String]) -> Result<Vec<String>>
     Ok(out)
 }
 
-/// The pages with the terms of `query` ([`conversations::query_terms`],
-/// any of them) in their title, summary or body, those with more of the
-/// terms first, then by how well the longer ones match, at most `limit`.
+/// The pages with the terms of `query`
+/// ([`query_terms`](crate::agent::conversations::query_terms), any of
+/// them) in their title, summary or body, those with more of the terms
+/// first, then by how well the longer ones match, then the newest, at most
+/// `limit`.
 pub async fn search(pool: &SqlitePool, query: &str, limit: u32) -> Result<Vec<PageHead>> {
-    let (words, how) = conversations::query_terms(query, Terms::Any);
-    let (long, short): (Vec<&str>, Vec<&str>) = words
-        .iter()
-        .map(String::as_str)
-        .partition(|t| t.chars().count() >= conversations::TRIGRAM_CHARS);
-    if long.is_empty() && short.is_empty() {
+    let Some(terms) = Keywords::of(query, 1) else {
         return Ok(Vec::new());
-    }
-    let joined = if how == Terms::All { " AND " } else { " OR " };
+    };
     // Each column on its own: no text of the whole page is built.
-    const HAS: &str = "(p.title LIKE ? ESCAPE '\\' OR p.summary LIKE ? ESCAPE '\\' \
-                       OR p.body LIKE ? ESCAPE '\\')";
-    let mut sql = String::new();
-    if !long.is_empty() {
-        sql.push_str(
-            "WITH m AS MATERIALIZED (SELECT rowid, rank FROM memory_pages_fts \
-             WHERE memory_pages_fts MATCH ?) ",
-        );
-    }
-    sql.push_str(
-        "SELECT p.slug, p.title, p.summary, p.domain, p.updated_at, length(p.body) AS chars \
-         FROM memory_pages p ",
+    const COLUMNS: [&str; 3] = ["p.title", "p.summary", "p.body"];
+    let sql = format!(
+        "{}SELECT p.slug, p.title, p.summary, p.domain, p.updated_at, length(p.body) AS chars \
+         FROM memory_pages p {}WHERE {} ORDER BY {}p.updated_at DESC LIMIT ?",
+        terms.with("memory_pages_fts"),
+        terms.join("p"),
+        terms.any(&COLUMNS),
+        terms.order(&COLUMNS),
     );
-    if !long.is_empty() {
-        sql.push_str("LEFT JOIN m ON m.rowid = p.rowid ");
-    }
-    let mut any: Vec<&str> = Vec::new();
-    if !long.is_empty() {
-        any.push("m.rowid IS NOT NULL");
-    }
-    any.extend(short.iter().map(|_| HAS));
-    sql.push_str("WHERE ");
-    sql.push_str(&any.join(joined));
-    let hits: Vec<&str> = (0..long.len() + short.len()).map(|_| HAS).collect();
-    sql.push_str(" ORDER BY (");
-    sql.push_str(&hits.join(" + "));
-    sql.push_str(") DESC, ");
-    if !long.is_empty() {
-        sql.push_str("COALESCE(m.rank, 0), ");
-    }
-    sql.push_str("p.updated_at DESC LIMIT ?");
     let mut q = sqlx::query_as::<_, PageHead>(sqlx::AssertSqlSafe(sql));
-    if !long.is_empty() {
-        let phrases: Vec<String> = long.iter().map(|t| conversations::phrase_of(t)).collect();
-        q = q.bind(phrases.join(joined));
+    if let Some(matched) = terms.matched() {
+        q = q.bind(matched);
     }
-    for term in short.iter().chain(long.iter().chain(short.iter())) {
-        let like = conversations::like_of(term);
-        q = q.bind(like.clone()).bind(like.clone()).bind(like);
+    for like in terms
+        .any_binds(COLUMNS.len())
+        .into_iter()
+        .chain(terms.order_binds(COLUMNS.len()))
+    {
+        q = q.bind(like);
     }
     Ok(q.bind(limit).fetch_all(pool).await?)
 }
@@ -597,6 +573,7 @@ mod tests {
 
     use super::*;
     use crate::agent::connect_in_memory;
+    use crate::agent::conversations;
 
     fn page<'a>(slug: &'a str, body: &'a str) -> NewPage<'a> {
         NewPage {

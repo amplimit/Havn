@@ -849,14 +849,119 @@ pub async fn note_owner_scope(pool: &SqlitePool, scope: &str) -> Result<()> {
 /// is about: a word a question is phrased with, in English or Chinese.
 fn little(word: &str) -> bool {
     const LITTLE: &[&str] = &[
-        "a", "about", "all", "an", "and", "any", "are", "as", "at", "be", "been", "but", "by",
-        "can", "could", "did", "do", "does", "for", "from", "had", "has", "have", "how", "i", "in",
-        "is", "it", "its", "me", "my", "now", "of", "on", "or", "our", "should", "so", "that",
-        "the", "their", "there", "these", "this", "those", "to", "was", "we", "were", "what",
-        "when", "where", "which", "who", "why", "will", "with", "would", "you", "your", "的", "了",
-        "在", "是", "我", "你", "他", "她", "它", "我们", "你们", "吗", "呢", "吧", "啊", "哪",
-        "哪里", "哪儿", "什么", "怎么", "怎样", "这", "那", "和", "与", "或", "有", "没", "不",
-        "也", "都", "就", "要", "会", "能", "请", "一下",
+        "a",
+        "about",
+        "all",
+        "an",
+        "and",
+        "any",
+        "are",
+        "as",
+        "at",
+        "be",
+        "been",
+        "but",
+        "by",
+        "can",
+        "could",
+        "did",
+        "do",
+        "does",
+        "for",
+        "from",
+        "had",
+        "has",
+        "have",
+        "how",
+        "i",
+        "in",
+        "is",
+        "it",
+        "its",
+        "me",
+        "my",
+        "now",
+        "of",
+        "on",
+        "or",
+        "our",
+        "should",
+        "so",
+        "that",
+        "the",
+        "their",
+        "there",
+        "these",
+        "this",
+        "those",
+        "to",
+        "was",
+        "we",
+        "were",
+        "what",
+        "when",
+        "where",
+        "which",
+        "who",
+        "why",
+        "will",
+        "with",
+        "would",
+        "you",
+        "your",
+        "的",
+        "了",
+        "在",
+        "是",
+        "我",
+        "你",
+        "他",
+        "她",
+        "它",
+        "我们",
+        "你们",
+        "吗",
+        "呢",
+        "吧",
+        "啊",
+        "哪",
+        "哪里",
+        "哪儿",
+        "什么",
+        "怎么",
+        "怎样",
+        "这",
+        "那",
+        "和",
+        "与",
+        "或",
+        "有",
+        "没",
+        "不",
+        "也",
+        "都",
+        "就",
+        "要",
+        "会",
+        "能",
+        "请",
+        "一下",
+        "好",
+        "嗯",
+        "哦",
+        "对",
+        "帮我",
+        "可以",
+        "需要",
+        "这个",
+        "那个",
+        "一个",
+        "一些",
+        "请问",
+        "如何",
+        "为什么",
+        "我想",
+        "看看",
     ];
     LITTLE.contains(&word)
 }
@@ -981,6 +1086,295 @@ pub(crate) fn like_of(term: &str) -> String {
 
 pub(crate) fn phrase_of(term: &str) -> String {
     format!("\"{}\"", term.replace('"', "\"\""))
+}
+
+/// Terms a search looks for at most: the rest of a long text, such as a
+/// message pasted whole, are left out.
+const MOST_TERMS: usize = 128;
+
+/// Characters a term has at most: a longer one, such as a block of base64,
+/// is no word anyone looks for, and its pattern would pass SQLite's limit
+/// for LIKE.
+const MOST_CHARS: usize = 200;
+
+/// The scripts a word is cut at: those written without spaces between
+/// words, and the rest.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Script {
+    Han,
+    Katakana,
+    /// Mostly endings and particles (です, ます, を): a word's other runs
+    /// are cut at them, and they are not looked for themselves.
+    Hiragana,
+    Other,
+}
+
+fn script(c: char) -> Script {
+    match u32::from(c) {
+        0x3040..=0x309F => Script::Hiragana,
+        // The middle dot between the words of a name: ド・レ.
+        0x30FB => Script::Other,
+        0x30A0..=0x30FF => Script::Katakana,
+        0x3005
+        | 0x3007
+        | 0x3400..=0x4DBF
+        | 0x4E00..=0x9FFF
+        | 0xF900..=0xFAFF
+        | 0x20000..=0x2FFFF => Script::Han,
+        _ => Script::Other,
+    }
+}
+
+/// Whether `c` is a Chinese character that mostly joins or ends words (的,
+/// 了, 到): a pair with one, such as 天的 or 送到, is no word.
+fn particle(c: char) -> bool {
+    "的了是在和到把被吗呢吧啊也就都还又给让从与或着过很".contains(c)
+}
+
+/// The terms `word` is looked for by, and its runs of Chinese characters
+/// or katakana longer than two, each as its pairs of characters: a
+/// sentence written without spaces is one word. The terms are the word,
+/// and when it is of more than one script, its runs of two characters or
+/// more of Chinese or katakana and its other runs: 帮我整理出差的报销 is
+/// that and the pairs 帮我, 我整, 整理 and so on; 東京で寿司 is also 東京
+/// and 寿司; Q3预算表 is also Q3, 预算表, and the pairs 预算 and 算表.
+fn pieces(word: &str) -> (Vec<String>, Vec<Vec<String>>) {
+    let mut words = vec![word.to_string()];
+    let mut pairs = Vec::new();
+    let chars: Vec<char> = word.chars().collect();
+    let mut start = 0;
+    while start < chars.len() {
+        let kind = script(chars[start]);
+        let end = chars[start..]
+            .iter()
+            .position(|&c| script(c) != kind)
+            .map_or(chars.len(), |n| start + n);
+        let run = &chars[start..end];
+        let whole = run.len() == chars.len();
+        match kind {
+            Script::Han | Script::Katakana => {
+                if run.len() > 2 {
+                    pairs.push(
+                        run.windows(2)
+                            .filter(|pair| !pair.iter().any(|&c| particle(c)))
+                            .map(|pair| pair.iter().collect())
+                            .collect(),
+                    );
+                }
+                // One character alone (用 in 用Go写) is inside too many words.
+                if run.len() > 1 && !whole {
+                    words.push(run.iter().collect());
+                }
+            }
+            Script::Hiragana => {}
+            Script::Other => {
+                if !whole {
+                    let run: String = run.iter().collect();
+                    let run = bare(&run);
+                    if !run.is_empty() {
+                        words.push(run.to_string());
+                    }
+                }
+            }
+        }
+        start = end;
+    }
+    (words, pairs)
+}
+
+/// How a search looks for a term.
+enum Term {
+    /// In the trigram index, then as a substring: three characters or
+    /// more.
+    Indexed(String),
+    /// As a substring: a shorter term of other scripts, such as 出差.
+    Inside(String),
+    /// As a whole word: a Latin word or number under three characters,
+    /// such as CI or 12, which is inside too many others.
+    Word(String),
+}
+
+impl Term {
+    fn of(term: String) -> Self {
+        if term.chars().count() >= TRIGRAM_CHARS {
+            Self::Indexed(term)
+        } else if term.chars().all(|c| c.is_ascii_alphanumeric()) {
+            Self::Word(term.to_ascii_lowercase())
+        } else {
+            Self::Inside(term)
+        }
+    }
+
+    /// Whether a row has the term in any of `columns`.
+    fn has(&self, columns: &[&str]) -> String {
+        let each: Vec<String> = columns
+            .iter()
+            .map(|c| match self {
+                Self::Indexed(_) | Self::Inside(_) => format!("{c} LIKE ? ESCAPE '\\'"),
+                Self::Word(_) => format!("(' ' || lower({c}) || ' ') GLOB ?"),
+            })
+            .collect();
+        format!("({})", each.join(" OR "))
+    }
+
+    /// What [`Self::has`] binds, for `columns` columns.
+    fn binds(&self, columns: usize) -> impl Iterator<Item = String> {
+        let pattern = match self {
+            Self::Indexed(t) | Self::Inside(t) => like_of(t),
+            // Only ASCII letters and digits: nothing in it is special to GLOB.
+            Self::Word(t) => format!("*[^a-z0-9]{t}[^a-z0-9]*"),
+        };
+        std::iter::repeat_n(pattern, columns)
+    }
+}
+
+/// A search of a table with a trigram index for any of the words of a
+/// query, leaving out the little words a question is phrased with: terms
+/// of [`TRIGRAM_CHARS`] or more are matched in the index, shorter ones as
+/// substrings, or as whole words for Latin words and numbers. A run of
+/// Chinese or katakana is also looked for by its pairs of characters
+/// ([`pieces`]), those with a particle left out: a row is found by as many
+/// of one run's pairs as the search asks for. Rows with more of the terms and pairs
+/// first, then by how well the longer terms match. Its parts go into the
+/// query in the order they bind: [`Self::with`], then the table's `FROM`
+/// and [`Self::join`], [`Self::any`] in its `WHERE`, [`Self::order`] first
+/// in its `ORDER BY`.
+pub(crate) struct Keywords {
+    terms: Vec<Term>,
+    pairs: Vec<Vec<Term>>,
+    least: usize,
+}
+
+impl Keywords {
+    /// The terms of `query`; none when it has none but little words. A
+    /// row is found by `least_pairs` of one run's pairs: one when what is
+    /// found is read through, such as a search an agent asks for; two when
+    /// it is used as it is, such as the skills put before a message, as one
+    /// pair alone (今天) says little.
+    pub(crate) fn of(query: &str, least_pairs: usize) -> Option<Self> {
+        let words: Vec<(Vec<String>, Vec<Vec<String>>)> = query
+            .split_whitespace()
+            .map(|w| pieces(&stem(bare(w))))
+            .collect();
+        let usable = |t: &String| {
+            !t.is_empty() && t.chars().count() <= MOST_CHARS && !little(&t.to_lowercase())
+        };
+        let mut room = MOST_TERMS;
+        // The words first: one written on its own is looked for as such,
+        // though it is a pair of another word too.
+        let mut seen = std::collections::HashSet::new();
+        let mut terms = Vec::new();
+        for t in words.iter().flat_map(|(w, _)| w) {
+            if room > 0 && usable(t) && seen.insert(t.to_lowercase()) {
+                terms.push(Term::of(t.clone()));
+                room -= 1;
+            }
+        }
+        let mut pairs = Vec::new();
+        for run in words.into_iter().flat_map(|(_, runs)| runs) {
+            // Each run its own: a pair of the run before is still one of
+            // this run's two.
+            let mut seen = std::collections::HashSet::new();
+            let run: Vec<Term> = run
+                .into_iter()
+                .filter(|t| usable(t) && seen.insert(t.clone()))
+                .take(room)
+                .map(Term::of)
+                .collect();
+            if run.len() >= least_pairs.max(1) {
+                room -= run.len();
+                pairs.push(run);
+            }
+        }
+        (!terms.is_empty() || !pairs.is_empty()).then_some(Self {
+            terms,
+            pairs,
+            least: least_pairs.max(1),
+        })
+    }
+
+    fn indexed(&self) -> impl Iterator<Item = &str> {
+        self.terms.iter().filter_map(|t| match t {
+            Term::Indexed(t) => Some(t.as_str()),
+            Term::Inside(_) | Term::Word(_) => None,
+        })
+    }
+
+    /// The rows of index `fts` with the longer terms, before the `SELECT`;
+    /// binds [`Self::matched`].
+    pub(crate) fn with(&self, fts: &str) -> String {
+        if self.indexed().next().is_none() {
+            return String::new();
+        }
+        // Materialized: flattened into the join, the index would be
+        // matched again for every row of the table.
+        format!("WITH found AS MATERIALIZED (SELECT rowid, rank FROM {fts} WHERE {fts} MATCH ?) ")
+    }
+
+    /// The join of those rows to the table's, as `alias`.
+    pub(crate) fn join(&self, alias: &str) -> String {
+        if self.indexed().next().is_none() {
+            return String::new();
+        }
+        format!("LEFT JOIN found ON found.rowid = {alias}.rowid ")
+    }
+
+    /// Whether a row has any of the terms, or enough pairs of one run, in
+    /// any of `columns`; binds [`Self::any_binds`].
+    pub(crate) fn any(&self, columns: &[&str]) -> String {
+        let mut any: Vec<String> = Vec::new();
+        if self.indexed().next().is_some() {
+            any.push("found.rowid IS NOT NULL".into());
+        }
+        any.extend(
+            self.terms
+                .iter()
+                .filter(|t| !matches!(t, Term::Indexed(_)))
+                .map(|t| t.has(columns)),
+        );
+        for run in &self.pairs {
+            let has: Vec<String> = run.iter().map(|t| t.has(columns)).collect();
+            any.push(format!("({}) >= {}", has.join(" + "), self.least));
+        }
+        format!("({})", any.join(" OR "))
+    }
+
+    /// The order by how many of the terms a row has in `columns`, then how
+    /// well the longer ones match, ending in a comma; binds
+    /// [`Self::order_binds`].
+    pub(crate) fn order(&self, columns: &[&str]) -> String {
+        let hits: Vec<String> = self.all().map(|t| t.has(columns)).collect();
+        let mut order = format!("({}) DESC, ", hits.join(" + "));
+        if self.indexed().next().is_some() {
+            order.push_str("COALESCE(found.rank, 0), ");
+        }
+        order
+    }
+
+    /// The index's query, when there are longer terms.
+    pub(crate) fn matched(&self) -> Option<String> {
+        let phrases: Vec<String> = self.indexed().map(phrase_of).collect();
+        (!phrases.is_empty()).then(|| phrases.join(" OR "))
+    }
+
+    /// What [`Self::any`] binds, for `columns` columns.
+    pub(crate) fn any_binds(&self, columns: usize) -> Vec<String> {
+        self.terms
+            .iter()
+            .filter(|t| !matches!(t, Term::Indexed(_)))
+            .chain(self.pairs.iter().flatten())
+            .flat_map(|t| t.binds(columns))
+            .collect()
+    }
+
+    /// What [`Self::order`] binds, for `columns` columns.
+    pub(crate) fn order_binds(&self, columns: usize) -> Vec<String> {
+        self.all().flat_map(|t| t.binds(columns)).collect()
+    }
+
+    fn all(&self) -> impl Iterator<Item = &Term> {
+        self.terms.iter().chain(self.pairs.iter().flatten())
+    }
 }
 
 /// The user and assistant turns of `scope`'s chats (with `owner`, of
@@ -1659,25 +2053,6 @@ pub async fn save_summary(
     .execute(pool)
     .await?;
     Ok(res.rows_affected() > 0)
-}
-
-/// Wrap a free-form user query so it can be passed to FTS5 MATCH safely.
-///
-/// Treats every whitespace-separated word as a literal phrase; quotes are
-/// escaped. Tokens are joined with `OR` rather than the FTS5 default `AND`
-/// so that retrieval returns rows where *any* term matches — the relevance
-/// `rank` ordering is what surfaces the best hit. AND-style "all terms must
-/// match" semantics are too strict for free-form prompts which often mix a
-/// few keyword-like words with chatty filler.
-pub fn escape_fts_query(input: &str) -> String {
-    let phrases: Vec<String> = input
-        .split_whitespace()
-        .map(|tok| {
-            let escaped = tok.replace('"', "\"\"");
-            format!("\"{escaped}\"")
-        })
-        .collect();
-    phrases.join(" OR ")
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -3241,18 +3616,5 @@ mod tests {
                 .expect("around")
                 .is_none()
         );
-    }
-
-    #[test]
-    fn escape_fts_query_handles_quotes() {
-        assert_eq!(
-            escape_fts_query("hello \"world\""),
-            "\"hello\" OR \"\"\"world\"\"\""
-        );
-    }
-
-    #[test]
-    fn escape_fts_query_single_token_has_no_or() {
-        assert_eq!(escape_fts_query("only"), "\"only\"");
     }
 }

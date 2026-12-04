@@ -408,14 +408,8 @@ impl Tool for MemorySearchTool {
                     .collect()
             })
             .unwrap_or_default();
-        // Keyword search: FTS5 over keys and values, best match first.
-        let memory_hits = match memory::search(
-            &ctx.agent_db,
-            &conversations::escape_fts_query(raw_query),
-            &kinds,
-            SEARCH_LIMIT,
-        )
-        .await
+        // Keyword search over keys and values, best match first.
+        let memory_hits = match memory::search(&ctx.agent_db, raw_query, &kinds, SEARCH_LIMIT).await
         {
             Ok(hits) => hits,
             Err(e) => return ToolResult::Error(format!("memory search failed: {e}")),

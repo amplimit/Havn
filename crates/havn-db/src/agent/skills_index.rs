@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 
 use crate::Result;
+use crate::agent::conversations::Keywords;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Source {
@@ -117,21 +118,37 @@ pub async fn list_archived(pool: &SqlitePool, limit: u32) -> Result<Vec<Curatabl
 // Keyword retrieval — FTS5 + use count (spec §13).                 //
 // ---------------------------------------------------------------- //
 
-/// Active skills matching `query` in the FTS5 index, best match first,
-/// at most `limit`. Caller is responsible for pre-escaping the query
-/// (`havn_db::agent::conversations::escape_fts_query`).
+/// Active skills with the terms of `query`
+/// ([`query_terms`](crate::agent::conversations::query_terms), any of
+/// them) in their name, description or body, those with more of the terms
+/// first, then by how well the longer ones match, at most `limit`.
 pub async fn search(pool: &SqlitePool, query: &str, limit: u32) -> Result<Vec<CuratableSkill>> {
-    let rows: Vec<Row> = sqlx::query_as::<_, Row>(
-        "SELECT s.id, s.name, s.description, s.body, s.source, s.pinned, s.last_used_at, \
+    let Some(terms) = Keywords::of(query, 2) else {
+        return Ok(Vec::new());
+    };
+    const COLUMNS: [&str; 3] = ["s.name", "s.description", "s.body"];
+    let sql = format!(
+        "{}SELECT s.id, s.name, s.description, s.body, s.source, s.pinned, s.last_used_at, \
                 s.use_count \
-         FROM skills_fts f JOIN skills_index s ON s.rowid = f.rowid \
-         WHERE skills_fts MATCH ?1 AND s.archived_at IS NULL \
-         ORDER BY rank LIMIT ?2",
-    )
-    .bind(query)
-    .bind(limit)
-    .fetch_all(pool)
-    .await?;
+         FROM skills_index s {}WHERE s.archived_at IS NULL AND {} \
+         ORDER BY {}s.name LIMIT ?",
+        terms.with("skills_fts"),
+        terms.join("s"),
+        terms.any(&COLUMNS),
+        terms.order(&COLUMNS),
+    );
+    let mut q = sqlx::query_as::<_, Row>(sqlx::AssertSqlSafe(sql));
+    if let Some(matched) = terms.matched() {
+        q = q.bind(matched);
+    }
+    for like in terms
+        .any_binds(COLUMNS.len())
+        .into_iter()
+        .chain(terms.order_binds(COLUMNS.len()))
+    {
+        q = q.bind(like);
+    }
+    let rows: Vec<Row> = q.bind(limit).fetch_all(pool).await?;
     Ok(rows.into_iter().map(CuratableSkill::from).collect())
 }
 
@@ -276,5 +293,114 @@ mod tests {
         assert!(set_pinned(&pool, "k", false).await.expect("unpin"));
         let curatable = list_curatable(&pool, 50).await.expect("list");
         assert!(curatable.iter().any(|s| s.name == "k"));
+    }
+
+    /// A skill is found by a word inside its Chinese description (issue
+    /// #431), the one with more of the words first, archived ones never.
+    #[tokio::test]
+    async fn search_finds_a_word_inside_a_chinese_description() {
+        let pool = connect_in_memory().await.expect("connect");
+        for (id, name, description, archived) in [
+            ("s1", "expense-report", "整理出差报销单据", false),
+            ("s2", "trip-plan", "安排出差的行程和酒店", false),
+            ("s3", "old-trip", "出差申请", true),
+            ("s4", "daily", "整理今天的日报", false),
+            ("s5", "users", "用户管理和权限", false),
+            ("s6", "translate", "翻訳して保存します", false),
+            ("s7", "go-script", "Go 项目的脚本模板", false),
+        ] {
+            sqlx::query(
+                "INSERT INTO skills_index (id, name, description, body, archived_at) \
+                 VALUES (?1, ?2, ?3, 'steps', CASE WHEN ?4 THEN 'now' END)",
+            )
+            .bind(id)
+            .bind(name)
+            .bind(description)
+            .bind(archived)
+            .execute(&pool)
+            .await
+            .expect("insert");
+        }
+        let names = |q: &'static str| {
+            let pool = pool.clone();
+            async move {
+                let found = search(&pool, q, 5).await.expect("search");
+                found.into_iter().map(|s| s.name).collect::<Vec<_>>()
+            }
+        };
+        assert_eq!(names("报销").await, ["expense-report"]);
+        assert_eq!(names("出差 酒店").await, ["trip-plan", "expense-report"]);
+        // 出差报销 by its pairs: 出差 and 报销; trip-plan has only 出差.
+        assert_eq!(names("出差报销").await, ["expense-report"]);
+        assert!(names("机票").await.is_empty());
+        // A message as it is written, with no spaces: by two of its pairs
+        // of characters (整理, 出差, 报销); trip-plan has only 出差.
+        assert_eq!(names("帮我整理这次出差的报销").await, ["expense-report"]);
+        assert_eq!(names("订一下出差的酒店").await[0], "trip-plan");
+        // One pair alone says little: 今天 is all 今天天气怎么样 shares
+        // with 整理今天的日报.
+        assert!(names("今天天气怎么样").await.is_empty());
+        assert_eq!(names("今天的日报").await, ["daily"]);
+        // Hiragana endings are not looked for: お願いします shares します
+        // with 翻訳して保存します.
+        assert!(names("お願いします").await.is_empty());
+        // One Chinese character alone is no term: 用 is not looked for
+        // inside 用户.
+        assert_eq!(names("用Go写个脚本").await, ["go-script"]);
+        // Pairs with a particle say nothing: 天的, 改到 and 午了 are not
+        // looked for, and 明天的 is not two pairs.
+        assert!(names("明天的会议改到下午了吗").await.is_empty());
+        assert!(names("帮我把这个文件发送到群里").await.is_empty());
+        // Each run of a message counts its own pairs: 出差 of the first
+        // still counts in the second, with 报销.
+        assert_eq!(
+            names("我下周出差，出差回来怎么报销").await,
+            ["expense-report"]
+        );
+        // A word written on its own is looked for as one, though a pair
+        // of the sentence before it is the same.
+        assert!(
+            names("帮我整理这次出差的报销 出差")
+                .await
+                .contains(&"trip-plan".to_string())
+        );
+    }
+
+    /// A short Latin word is looked for as a whole word: "ok" is not
+    /// inside "look", and "CI" is kept in a longer message.
+    #[tokio::test]
+    async fn search_looks_for_a_short_latin_word_as_a_word() {
+        let pool = connect_in_memory().await.expect("connect");
+        for (id, name, body) in [
+            ("s1", "code-review", "Look at the diff and book the notes"),
+            ("s2", "ci-fix", "When the CI fails, read its log"),
+            ("s3", "deploy", "用CI部署到生产"),
+        ] {
+            sqlx::query(
+                "INSERT INTO skills_index (id, name, description, body) VALUES (?1, ?2, 'd', ?3)",
+            )
+            .bind(id)
+            .bind(name)
+            .bind(body)
+            .execute(&pool)
+            .await
+            .expect("insert");
+        }
+        let names = |q: String| {
+            let pool = pool.clone();
+            async move {
+                let found = search(&pool, &q, 5).await.expect("search");
+                found.into_iter().map(|s| s.name).collect::<Vec<_>>()
+            }
+        };
+        assert!(names("ok".into()).await.is_empty());
+        let ci = names("please fix the CI".into()).await;
+        assert_eq!(ci.len(), 2, "{ci:?}");
+        assert!(ci.contains(&"ci-fix".to_string()) && ci.contains(&"deploy".to_string()));
+        assert!(names("what is the".into()).await.is_empty());
+        // A block with no spaces, such as base64, is no term; the rest of
+        // the message still is.
+        let pasted = format!("diff {}", "QUJD".repeat(20_000));
+        assert_eq!(names(pasted).await, ["code-review"]);
     }
 }
