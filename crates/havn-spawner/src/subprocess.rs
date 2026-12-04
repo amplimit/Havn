@@ -48,6 +48,10 @@ impl AgentSpawner for SubprocessSpawner {
     async fn spawn(&self, config: &AgentSpawnConfig, _policy: &Policy) -> Result<AgentHandle> {
         // Ensure workspace exists before exec — runtime expects it on disk.
         tokio::fs::create_dir_all(&config.workspace_dir).await?;
+        let (workspace, database) = (config.workspace_dir.clone(), config.database_dir.clone());
+        tokio::task::spawn_blocking(move || crate::move_database(&workspace, &database))
+            .await
+            .map_err(|e| SpawnerError::Spawn(format!("moving the agent's database: {e}")))??;
 
         let mut cmd = Command::new(&config.runtime_binary);
         cmd.env_clear()
@@ -64,7 +68,9 @@ impl AgentSpawner for SubprocessSpawner {
             .arg("--gateway-socket")
             .arg(&config.gateway_socket)
             .arg("--workspace")
-            .arg(&config.workspace_dir);
+            .arg(&config.workspace_dir)
+            .arg("--database")
+            .arg(&config.database_dir);
         if config.is_subagent {
             cmd.arg("--is-subagent");
         }
@@ -181,6 +187,7 @@ mod tests {
             host_id_slot: None,
             agent_id,
             workspace_dir: std::env::temp_dir().join(format!("havn-test-{agent_id}")),
+            database_dir: std::env::temp_dir().join(format!("havn-test-db-{agent_id}")),
             runtime_binary: runtime,
             init_binary: None,
             gateway_socket: std::env::temp_dir().join(format!("havn-test-{agent_id}.sock")),
@@ -401,6 +408,7 @@ mod tests {
         spawner.stop(&handle).await.expect("stop");
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&cfg.workspace_dir);
+        let _ = std::fs::remove_dir_all(&cfg.database_dir);
 
         let seen = seen.expect("the runtime reported");
         let mut lines = seen.lines();

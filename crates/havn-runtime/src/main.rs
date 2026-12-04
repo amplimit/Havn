@@ -72,9 +72,16 @@ struct Args {
     #[arg(long, env = "HAVN_GATEWAY_SOCKET")]
     gateway_socket: PathBuf,
 
-    /// Path to this agent's workspace dir (bootstrap files, agent.db, skills/).
+    /// Path to this agent's workspace dir (bootstrap files, skills/).
     #[arg(long, env = "HAVN_WORKSPACE")]
     workspace: PathBuf,
+
+    /// Directory of this agent's database, `agent.db`, outside its
+    /// workspace: the processes its tools and MCP servers start cannot
+    /// reach it. Without it (a gateway before it was moved) the database
+    /// is in the workspace.
+    #[arg(long, env = "HAVN_DATABASE")]
+    database: Option<PathBuf>,
 
     /// True when this process is a subagent (no `subagent_spawn` tool, parent-bound lifetime).
     /// See spec §4.5.
@@ -292,34 +299,129 @@ impl Ctx {
     }
 }
 
-#[tokio::main]
+fn main() -> anyhow::Result<()> {
+    // SAFETY: first thing, while this process has one thread.
+    #[cfg(target_os = "linux")]
+    let lists = unsafe { sandbox::take_lists() };
+    init_tracing();
+    let args = Args::parse();
+    // As PID 1 (see `run`), a stop asked for while the database opens is
+    // kept, not dropped.
+    #[cfg(target_os = "linux")]
+    init::install_pid_one_handlers_if_needed();
+
+    // 1. Open per-agent SQLite (creates file + runs migrations on first
+    //    start), on this thread: the threads its connections run on, which
+    //    do all its file I/O, are started from here and keep the access to
+    //    its directory that this thread then gives up.
+    let agent_db_path = args
+        .database
+        .as_deref()
+        .unwrap_or(&args.workspace)
+        .join("agent.db");
+    let pool = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(havn_db::agent::connect(&agent_db_path))
+        .with_context(|| format!("opening agent.db at {}", agent_db_path.display()))?;
+    info!(db = %agent_db_path.display(), "agent db ready");
+    #[cfg(target_os = "linux")]
+    let confined = confine_threads(&args, lists)?;
+    #[cfg(not(target_os = "linux"))]
+    let confined = ();
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(run(args, pool, confined))
+}
+
+/// Under the namespace spawner, confine this thread, and so every thread
+/// started from it from now on, to the paths `havn-init` allowed but the
+/// database's directory: the runtime's own code (its file tools, its
+/// reports, anything that follows a link the agent made) cannot reach the
+/// database, only the threads of its connections, already started, can.
+/// The ruleset, which the tools and MCP servers then restrict themselves
+/// with too; `None` without `havn-init` (not isolated anyway) or without
+/// a database directory of its own (a gateway from before).
+#[cfg(target_os = "linux")]
+fn confine_threads(
+    args: &Args,
+    lists: Option<(Vec<PathBuf>, Vec<PathBuf>)>,
+) -> anyhow::Result<Option<std::os::fd::OwnedFd>> {
+    let applied = std::env::var("HAVN_LANDLOCK_APPLIED").as_deref() == Ok("1");
+    let Some(database) = args.database.as_deref().filter(|_| applied) else {
+        return Ok(None);
+    };
+    let (rw, ro) =
+        lists.ok_or_else(|| anyhow!("havn-init handed no Landlock lists (another release?)"))?;
+    let rw = sandbox::without(rw, database);
+    let ro = sandbox::without(ro, database);
+    if let Some(wider) = rw.iter().chain(&ro).find(|p| database.starts_with(p)) {
+        warn!(
+            path = %wider.display(),
+            database = %database.display(),
+            "an allowed path holds the agent's database: its tools and MCP servers can reach it"
+        );
+    }
+    match sandbox::tool_ruleset(Some((&rw, &ro))) {
+        Ok(ruleset) => {
+            sandbox::restrict_thread(&ruleset)
+                .map_err(|e| anyhow!("confining the runtime's threads failed: {e}"))?;
+            Ok(Some(ruleset))
+        }
+        Err(e) if matches!(e.raw_os_error(), Some(libc::ENOSYS | libc::EOPNOTSUPP)) => {
+            warn!("no Landlock: the agent's tools and MCP servers can reach its database");
+            Ok(None)
+        }
+        Err(e) => Err(anyhow!("creating the tools' Landlock ruleset failed: {e}")),
+    }
+}
+
 #[allow(
     clippy::too_many_lines,
     reason = "main wires every subsystem; extracting helpers obscures the startup path"
 )]
-async fn main() -> anyhow::Result<()> {
-    init_tracing();
-
-    // Spec §4.1: when launched inside a fresh PID namespace by
-    // NamespaceSpawner, the runtime IS PID 1. Two PID-1 chores:
-    //
-    // 1. Install SIGTERM/SIGINT/SIGHUP handlers (otherwise the kernel's
-    //    default-ignore disposition for PID 1 silently drops them, and
-    //    the spawner has to fall through to the cgroup.kill backstop).
-    // 2. Spawn the orphan reaper task — see `init::spawn_orphan_reaper_task`
-    //    docs for why this is a tokio task and not a sigaction handler
-    //    (synchronous waitpid races with tokio's pidfd path and breaks
-    //    `Command::output()` for any subprocess that itself spawns
-    //    children).
-    //
-    // Both no-op when not PID 1 (e.g. SubprocessSpawner).
+async fn run(
+    args: Args,
+    pool: sqlx::SqlitePool,
+    #[cfg(target_os = "linux")] confined: Option<std::os::fd::OwnedFd>,
+    #[cfg(not(target_os = "linux"))] confined: (),
+) -> anyhow::Result<()> {
+    #[cfg(not(target_os = "linux"))]
+    let () = confined;
+    // Confined, the runtime cannot open its database again: a connection
+    // lost would leave it short of them, then without any. It exits
+    // instead, and the gateway starts it again.
     #[cfg(target_os = "linux")]
-    {
-        init::install_pid_one_handlers_if_needed();
-        init::spawn_orphan_reaper_task();
+    if confined.is_some() {
+        let watched = pool.clone();
+        tokio::spawn(async move {
+            let mut every = tokio::time::interval(std::time::Duration::from_secs(10));
+            loop {
+                every.tick().await;
+                if watched.size() < havn_db::agent::CONNECTIONS {
+                    tracing::error!(
+                        open = watched.size(),
+                        "a connection to the agent's database was lost; exiting to start again"
+                    );
+                    std::process::exit(1);
+                }
+            }
+        });
     }
+    // Spec §4.1: when launched inside a fresh PID namespace by
+    // NamespaceSpawner, the runtime IS PID 1. Its SIGTERM/SIGINT/SIGHUP
+    // handlers are installed in `main`, before the database opens
+    // (otherwise the kernel's default-ignore disposition for PID 1
+    // silently drops them). Here, the orphan reaper task — see
+    // `init::spawn_orphan_reaper_task` docs for why this is a tokio task
+    // and not a sigaction handler (synchronous waitpid races with tokio's
+    // pidfd path and breaks `Command::output()` for any subprocess that
+    // itself spawns children). A no-op when not PID 1 (e.g.
+    // SubprocessSpawner).
+    #[cfg(target_os = "linux")]
+    init::spawn_orphan_reaper_task();
 
-    let args = Args::parse();
     info!(
         agent_id = %args.agent_id,
         socket = %args.gateway_socket.display(),
@@ -334,12 +436,6 @@ async fn main() -> anyhow::Result<()> {
         "agent runtime starting"
     );
 
-    // 1. Open per-agent SQLite (creates file + runs migrations on first start).
-    let agent_db_path = args.workspace.join("agent.db");
-    let pool = havn_db::agent::connect(&agent_db_path)
-        .await
-        .with_context(|| format!("opening agent.db at {}", agent_db_path.display()))?;
-    info!(db = %agent_db_path.display(), "agent db ready");
     if let Err(e) = fold_user_md(&args.workspace, &pool).await {
         warn!(error = %e, "could not fold USER.md into memory; it is not tried again");
     }
@@ -536,7 +632,8 @@ async fn main() -> anyhow::Result<()> {
         // A sandbox layer that cannot be installed is an error, not a
         // reason to run the agent without it. (A kernel without Landlock
         // is reported by restrict_filesystem as "not enforced", not here.)
-        if std::env::var("HAVN_LANDLOCK_APPLIED").as_deref() == Ok("1") {
+        let applied = std::env::var("HAVN_LANDLOCK_APPLIED").as_deref() == Ok("1");
+        if applied {
             // havn-init applied the rules before exec, covering every
             // thread of this process.
             info!("landlock applied before exec by havn-init");
@@ -561,7 +658,9 @@ async fn main() -> anyhow::Result<()> {
         } else {
             // Without havn-init (subprocess spawner) this only confines
             // the calling thread; that mode is not isolated anyway.
-            sandbox::restrict_filesystem(&args.workspace, &allow_rw, &allow_ro)
+            let mut own_rw = allow_rw.clone();
+            own_rw.extend(args.database.as_deref());
+            sandbox::restrict_filesystem(&args.workspace, &own_rw, &allow_ro)
                 .map_err(|e| anyhow!("Landlock restriction failed: {e}"))?;
         }
         match seccomp::restrict_syscalls(&seccomp_allow_extra) {
@@ -578,9 +677,19 @@ async fn main() -> anyhow::Result<()> {
             }
             Err(e) => return Err(anyhow!("seccomp restriction failed: {e}")),
         }
-        // Before the MCP servers start, which stay in this domain.
-        match sandbox::create_tool_domain() {
-            Ok(()) => info!("tool processes run in a Landlock domain nested under the runtime's"),
+        // The processes this runtime starts restrict themselves with the
+        // ruleset its threads were confined with, each into a domain of
+        // its own; without one (no havn-init), with one that only keeps
+        // them from each other. Before the MCP servers start.
+        let ruleset = match confined {
+            Some(ruleset) => Ok(ruleset),
+            None => sandbox::tool_ruleset(None),
+        };
+        match ruleset {
+            Ok(ruleset) => {
+                sandbox::set_tool_domain(ruleset);
+                info!("tool processes and MCP servers run in Landlock domains of their own");
+            }
             Err(e) if matches!(e.raw_os_error(), Some(libc::ENOSYS | libc::EOPNOTSUPP)) => {
                 warn!("no Landlock: tool processes can read the environment of MCP servers")
             }

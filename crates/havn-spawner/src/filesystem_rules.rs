@@ -40,17 +40,24 @@ const SYSTEM_WRITE_PATHS: &[&str] = &["/tmp", "/dev/null"];
 pub const RW_ENV: &str = "HAVN_LANDLOCK_RW";
 pub const RO_ENV: &str = "HAVN_LANDLOCK_RO";
 pub const APPLIED_ENV: &str = "HAVN_LANDLOCK_APPLIED";
+/// The descriptor of an anonymous file in which `havn-init` hands the
+/// runtime the lists it applied ([`encode`] of each, a blank line between),
+/// so they are not in the environment its tools inherit.
+pub const LISTS_ENV: &str = "HAVN_LANDLOCK_LISTS";
 
 /// Paths the agent may write and paths it may only read and execute.
+/// `database` is the runtime's own: the runtime leaves it out of what its
+/// tools and MCP servers may reach.
 #[must_use]
 pub fn allowlist(
     workspace: &Path,
+    database: &Path,
     extra_mounts: &[ExtraMount],
     tmpfs_mounts: &[TmpfsMount],
     policy: &Policy,
     runtime_binary: &Path,
 ) -> (Vec<PathBuf>, Vec<PathBuf>) {
-    let mut rw: Vec<PathBuf> = vec![workspace.to_path_buf()];
+    let mut rw: Vec<PathBuf> = vec![workspace.to_path_buf(), database.to_path_buf()];
     rw.extend(SYSTEM_WRITE_PATHS.iter().map(PathBuf::from));
     rw.extend(tmpfs_mounts.iter().map(|m| m.path.clone()));
     let mut ro: Vec<PathBuf> = SYSTEM_READ_PATHS.iter().map(PathBuf::from).collect();
@@ -75,14 +82,14 @@ pub fn allowlist(
 }
 
 /// Newline-separated, the transport format for [`RW_ENV`] / [`RO_ENV`].
-/// Paths that are not UTF-8 or contain a newline are dropped (they cannot
-/// be represented); a dropped path is denied, never widened.
+/// Paths that are empty, are not UTF-8 or contain a newline are dropped
+/// (they cannot be represented); a dropped path is denied, never widened.
 #[must_use]
 pub fn encode(paths: &[PathBuf]) -> String {
     paths
         .iter()
         .filter_map(|p| p.to_str())
-        .filter(|p| !p.contains('\n'))
+        .filter(|p| !p.is_empty() && !p.contains('\n'))
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -152,12 +159,15 @@ mod tests {
         let paths = vec![
             PathBuf::from("/a b"),
             PathBuf::from("/c\nd"),
+            PathBuf::new(),
             PathBuf::from("/e"),
         ];
         assert_eq!(
             decode(&encode(&paths)),
             vec![PathBuf::from("/a b"), PathBuf::from("/e")]
         );
+        // No blank line, which separates the two lists havn-init hands on.
+        assert!(!encode(&paths).contains("\n\n"));
         assert!(decode("").is_empty());
     }
 
@@ -176,6 +186,7 @@ mod tests {
         );
         let (rw, ro) = allowlist(
             Path::new("/ws"),
+            Path::new("/db"),
             &[ExtraMount {
                 path: PathBuf::from("/opt/havn/pack"),
                 mode: MountMode::Ro,
@@ -187,7 +198,7 @@ mod tests {
             &policy,
             Path::new("/work/target/release/havn-runtime"),
         );
-        for p in ["/ws", "/tmp", "/dev/null", "/dev/shm", "/srv/data"] {
+        for p in ["/ws", "/db", "/tmp", "/dev/null", "/dev/shm", "/srv/data"] {
             assert!(rw.contains(&PathBuf::from(p)), "rw {p}");
         }
         for p in [

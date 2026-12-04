@@ -25,9 +25,9 @@ frozen-prompt invariant in spec §9.4. (`HEARTBEAT.md` is the deliberate
 exception: re-read on every heartbeat tick.)
 
 `skills/` holds workspace-installed and agent-created skills.
-`agent.db` is the agent's per-workspace SQLite (conversations, typed memory,
-skill index). The dashboard's /memory and /skills pages read this file
-directly via a read-only handle.
+The agent's database (conversations, typed memory, skill index) is not
+here: it is `../db/agent.db`, which only the agent's runtime reads and
+writes, not the programs its tools run.
 
 Earlier drafts of havn shipped four bootstrap files (SOUL, IDENTITY, USER,
 MEMORY, HEARTBEAT). v0.6 collapsed them into SYSTEM.md; v0.7 renamed it to

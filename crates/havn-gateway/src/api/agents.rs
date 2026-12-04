@@ -560,6 +560,7 @@ pub(crate) async fn start_agent(
         let cfg = AgentSpawnConfig {
             agent_id: id,
             workspace_dir: workspace,
+            database_dir: database_for(state, id),
             runtime_binary: state.runtime_binary.clone(),
             init_binary: state.init_binary.clone(),
             gateway_socket: state.agent_socket_path.clone(),
@@ -816,6 +817,11 @@ pub async fn delete(
     {
         warn!(agent_id = %id, error = %e, "workspace removal failed");
     }
+    if let Err(e) = tokio::fs::remove_dir_all(database_for(&state, id)).await
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        warn!(agent_id = %id, error = %e, "database removal failed");
+    }
     // The files it sent go with it.
     let outbox = crate::outbox::dir(&state.workspace_root, id);
     if let Err(e) = tokio::fs::remove_dir_all(&outbox).await
@@ -864,7 +870,7 @@ pub(crate) async fn resolve_agent(
 
 /// Read rows from an agent's own database for the dashboard. The agent's
 /// runtime runs the query and returns the rows over its socket; the
-/// gateway never opens agent.db, which the agent can write. A stopped
+/// gateway never opens agent.db, which the agent's runtime writes. A stopped
 /// agent is started only when `start_if_stopped` (the chat view, which
 /// starts it anyway); otherwise the read fails with 409, so looking at an
 /// agent does not restart one the operator stopped.
@@ -938,6 +944,12 @@ pub(crate) async fn agent_data_within<T: serde::de::DeserializeOwned>(
 
 pub(crate) fn workspace_for(state: &AppState, id: AgentId) -> std::path::PathBuf {
     state.workspace_root.join(id.to_string()).join("workspace")
+}
+
+/// The directory of the agent's own database, beside its workspace and
+/// out of its tools' reach.
+pub(crate) fn database_for(state: &AppState, id: AgentId) -> std::path::PathBuf {
+    state.workspace_root.join(id.to_string()).join("db")
 }
 
 /// Whether a model titles the agent's new chats (issue #179).
