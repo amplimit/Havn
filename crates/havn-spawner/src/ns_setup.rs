@@ -607,11 +607,12 @@ const NEW_ROOT_PATH: &str = "/tmp/.havn-newroot";
 /// ├── tmp/                      tmpfs (rw)
 /// ├── dev/{null,zero,urandom,random}   bind from host /dev/<node>
 /// ├── etc/resolv.conf           bind from host (only when network_allowed)
-/// └── <workspace_dir>/          bind from host workspace dir (rw)   — mirrored
-///                                                                     at the same
-///                                                                     path the
-///                                                                     runtime
-///                                                                     was told
+/// ├── <workspace_dir>/          bind from host workspace dir (rw)   — mirrored
+/// │                                                                   at the same
+/// │                                                                   path the
+/// │                                                                   runtime
+/// │                                                                   was told
+/// └── <database_dir>/           bind from host (rw), when given     — mirrored
 /// ```
 ///
 /// The workspace is mirrored at its host path so the runtime's
@@ -642,6 +643,7 @@ const NEW_ROOT_PATH: &str = "/tmp/.havn-newroot";
 pub unsafe fn pivot_root_into_minimal_rootfs(
     host: &HostPaths,
     workspace_dir: &Path,
+    database_dir: Option<&Path>,
     runtime_binary: &Path,
     gateway_socket: &Path,
     network_allowed: bool,
@@ -805,6 +807,11 @@ pub unsafe fn pivot_root_into_minimal_rootfs(
         //    runtime's `--workspace <abs-path>` argument resolves
         //    identically inside the new rootfs.
         mirror_bind_into_newroot(host, workspace_dir, false)?;
+        // The runtime's database, outside the workspace: Landlock keeps
+        // the tools' processes out of it.
+        if let Some(database_dir) = database_dir {
+            mirror_bind_into_newroot(host, database_dir, false)?;
+        }
 
         // 9b. Mirror-bind the runtime binary's parent directory (ro) so
         //     `exec(runtime_binary)` from havn-init's child resolves

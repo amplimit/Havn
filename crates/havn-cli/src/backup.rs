@@ -37,8 +37,10 @@ const MANIFEST: &str = "manifest.json";
 const GATEWAY_DB: &str = "havn.db";
 const CONFIG: &str = "config.toml";
 const AGENTS: &str = "agents";
-/// An agent's database, in its directory.
-const AGENT_DB: &str = "workspace/agent.db";
+/// The directories an agent's database is in, in its directory: its own,
+/// or, until the agent starts on a havn that moves it there, its
+/// workspace.
+const AGENT_DB_DIRS: [&str; 2] = ["db", "workspace"];
 /// A file at least this large with holes in it is sparse: left out, as
 /// restoring it would write all of it out.
 const SPARSE_BYTES: u64 = 64 * 1024 * 1024;
@@ -227,15 +229,14 @@ fn copy_regular(src: &Path, dst: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Copy an agent's database and its write-ahead log out of its workspace,
-/// open directory `workspace`, into `into` and `into-wal`: byte for byte,
-/// never through a link (the workspace is the agent's, and it could put
-/// one there to another tenant's database). Copied again, a while later,
-/// when the database changed or the log started over meanwhile; a log
-/// that only grew still holds a whole prefix. False when the workspace
-/// has no database file.
-async fn copy_agent_db(workspace: &File, into: &Path) -> anyhow::Result<bool> {
-    let base = PathBuf::from(format!("/proc/self/fd/{}", workspace.as_raw_fd()));
+/// Copy an agent's database and its write-ahead log out of open directory
+/// `dir` into `into` and `into-wal`: byte for byte, never through a link
+/// (the directory is the agent's, and it could put one there to another
+/// tenant's database). Copied again, a while later, when the database
+/// changed or the log started over meanwhile; a log that only grew still
+/// holds a whole prefix. False when the directory has no database file.
+async fn copy_agent_db(dir: &File, into: &Path) -> anyhow::Result<bool> {
+    let base = PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()));
     let wal_copy = PathBuf::from(format!("{}-wal", into.display()));
     for attempt in 0..6u64 {
         if attempt > 0 {
@@ -344,12 +345,19 @@ pub async fn backup(install: &Install, output: &Path) -> anyhow::Result<Manifest
                 continue;
             }
             let id = name.to_string_lossy().into_owned();
-            let entry = Path::new(AGENTS).join(&name).join(AGENT_DB);
-            // `<id>` is the gateway's; `workspace` in it the agent's.
-            if let Ok(workspace) = open_dir(&dir.join("workspace")) {
+            // `<id>` is the gateway's; `db` and `workspace` in it the
+            // agent's. The first that has a database file holds it.
+            let found = AGENT_DB_DIRS.into_iter().find_map(|sub| {
+                let held = open_dir(&dir.join(sub)).ok()?;
+                let base = PathBuf::from(format!("/proc/self/fd/{}", held.as_raw_fd()));
+                stamp(&base, "agent.db").ok().flatten()?;
+                Some((sub, held))
+            });
+            if let Some((sub, held)) = found {
+                let entry = Path::new(AGENTS).join(&name).join(sub).join("agent.db");
                 let raw = scratch.0.join(format!("{id}.raw.db"));
                 let copy = scratch.0.join(format!("{id}.db"));
-                let copied = match copy_agent_db(&workspace, &raw).await {
+                let copied = match copy_agent_db(&held, &raw).await {
                     Ok(true) => snapshot(&raw, &copy).await.map(|()| true),
                     other => other,
                 };
@@ -975,6 +983,12 @@ mod tests {
         // kept, the gateway's database is not copied as the agent's.
         fs::create_dir_all(at.workspaces.join("a2/workspace")).unwrap();
         std::os::unix::fs::symlink(&at.db, at.workspaces.join("a2/workspace/agent.db")).unwrap();
+        // An agent whose database moved out of its workspace: that one is
+        // backed up, not a file the agent named so in its workspace.
+        fs::create_dir_all(at.workspaces.join("a3/db")).unwrap();
+        fs::create_dir_all(at.workspaces.join("a3/workspace")).unwrap();
+        let moved = database(&at.workspaces.join("a3/db/agent.db"), "moved").await;
+        fs::write(at.workspaces.join("a3/workspace/agent.db"), "the agent's").unwrap();
         // A setuid file comes back without the bit.
         let suid = at.workspaces.join("a1/workspace/tool");
         fs::write(&suid, "#!/bin/sh\n").unwrap();
@@ -982,8 +996,8 @@ mod tests {
 
         let archive = from.path().join("backup.tar.gz");
         let manifest = backup(&at, &archive).await.expect("backup");
-        drop((gateway, agent));
-        assert_eq!(manifest.agents, ["a1", "a2"]);
+        drop((gateway, agent, moved));
+        assert_eq!(manifest.agents, ["a1", "a2", "a3"]);
         assert!(manifest.incomplete.is_empty(), "{:?}", manifest.incomplete);
         assert_eq!(fs::metadata(&archive).unwrap().mode() & 0o777, 0o600);
         assert!(
@@ -1003,6 +1017,11 @@ mod tests {
         assert_eq!(
             fs::read_to_string(into.workspaces.join("a1/workspace/inbox/notes.txt")).unwrap(),
             "kept"
+        );
+        assert_eq!(read(&into.workspaces.join("a3/db/agent.db")).await, "moved");
+        assert_eq!(
+            fs::read_to_string(into.workspaces.join("a3/workspace/agent.db")).unwrap(),
+            "the agent's"
         );
         let leak = into.workspaces.join("a1/workspace/leak");
         assert!(

@@ -28,7 +28,9 @@
 //! _syscall surface_ regardless of which paths the agent can see.
 //!
 //! Every process a tool starts restricts itself into a Landlock domain
-//! nested under the runtime's ([`create_tool_domain`], [`confine_tool`]).
+//! nested under the runtime's ([`tool_ruleset`], [`confine_tool`]),
+//! and so does every MCP server ([`confine_server`]): neither reaches the
+//! runtime's database.
 
 #![cfg(target_os = "linux")]
 
@@ -246,7 +248,7 @@ fn rebuild_or_die() -> CreatedRuleset {
 }
 
 /// Ruleset of the Landlock domain tool processes run in, once
-/// [`create_tool_domain`] has made it.
+/// [`set_tool_domain`] has given it.
 static TOOL_DOMAIN: OnceLock<OwnedFd> = OnceLock::new();
 
 /// `HOME` for tool processes, a directory in the workspace. Only tools get
@@ -365,11 +367,22 @@ fn apply_tool_home(command: &mut tokio::process::Command, home: Option<&std::pat
     }
 }
 
+/// `LANDLOCK_ACCESS_FS_EXECUTE`, `_WRITE_FILE` and `_READ_FILE`: the
+/// rights a rule on a file (not a directory) may hold, with `_TRUNCATE`.
+const ACCESS_FS_EXECUTE: u64 = 1 << 0;
+const ACCESS_FS_WRITE_FILE: u64 = 1 << 1;
+const ACCESS_FS_READ_FILE: u64 = 1 << 2;
+/// `LANDLOCK_ACCESS_FS_READ_DIR`.
+const ACCESS_FS_READ_DIR: u64 = 1 << 3;
 /// `LANDLOCK_ACCESS_FS_MAKE_BLOCK`.
 const ACCESS_FS_MAKE_BLOCK: u64 = 1 << 11;
+/// Every right of Landlock ABI 1, `_EXECUTE` to `_MAKE_SYM`.
+const ACCESS_FS_ABI1: u64 = (1 << 13) - 1;
 /// `LANDLOCK_ACCESS_FS_REFER` (ABI 2): moving or linking a file into
 /// another directory.
 const ACCESS_FS_REFER: u64 = 1 << 13;
+/// `LANDLOCK_ACCESS_FS_TRUNCATE` (ABI 3).
+const ACCESS_FS_TRUNCATE: u64 = 1 << 14;
 /// `LANDLOCK_CREATE_RULESET_VERSION`.
 const CREATE_RULESET_VERSION: u32 = 1;
 /// `LANDLOCK_RULE_PATH_BENEATH`.
@@ -389,24 +402,54 @@ struct PathBeneathAttr {
     parent_fd: i32,
 }
 
-/// Create the ruleset tool processes restrict themselves with, each into
-/// a Landlock domain of its own nested under the runtime's. Landlock lets
-/// a process ptrace another, which reading its `/proc/<pid>/environ`,
-/// `mem`, `fd/` or `cwd` takes, only when that one is in the same domain
-/// or one nested under it. MCP servers stay in the runtime's domain, so a
-/// tool, though it runs as the same uid, cannot read the secrets the
-/// operator passed to them. Neither can it read those `/proc` entries of a
-/// process an earlier tool call started (each call gets a domain of its
-/// own); `ps`, `kill` and `pkill` still work.
+/// The paths the processes the runtime starts may write and those they
+/// may only read and execute, when the runtime applied its own rules
+/// ([`restrict_filesystem`], without `havn-init`): the runtime's, without
+/// its database.
+#[must_use]
+pub fn tool_paths(
+    workspace: &Path,
+    extra_rw: &[&Path],
+    extra_ro: &[&Path],
+) -> (Vec<std::path::PathBuf>, Vec<std::path::PathBuf>) {
+    let mut rw = vec![workspace.to_path_buf(), "/tmp".into(), "/dev/null".into()];
+    rw.extend(extra_rw.iter().map(|p| p.to_path_buf()));
+    let mut ro: Vec<std::path::PathBuf> = SYSTEM_READ_PATHS.iter().map(Into::into).collect();
+    ro.extend(extra_ro.iter().map(|p| p.to_path_buf()));
+    (rw, ro)
+}
+
+/// `paths` without `database` and what is under it.
+#[must_use]
+pub fn without(paths: Vec<std::path::PathBuf>, database: &Path) -> Vec<std::path::PathBuf> {
+    paths
+        .into_iter()
+        .filter(|p| !p.starts_with(database))
+        .collect()
+}
+
+/// Create the ruleset the processes the runtime starts (its tools' and
+/// its MCP servers') restrict themselves with, each into a Landlock domain
+/// of its own nested under the runtime's ([`set_tool_domain`]).
 ///
-/// The ruleset changes no file access: it handles creating block devices,
-/// which a process without capabilities cannot do anyway, and allows it
-/// nowhere; from Landlock ABI 2 on, where every layer refuses moving and
-/// linking files between directories unless a rule allows it, it allows
-/// that everywhere and leaves the decision to the runtime's layer.
+/// It allows them `rw` and `ro`, the runtime's paths without its database,
+/// which so stays the runtime's alone. Creating block devices, which a
+/// process without capabilities cannot do anyway, is allowed nowhere.
+/// Paths that do not exist are skipped.
+///
+/// Landlock lets a process ptrace another, which reading its
+/// `/proc/<pid>/environ`, `mem`, `fd/` or `cwd` takes, only when that one
+/// is in the same domain or one nested under it. Each process gets a
+/// domain of its own, so a tool, though it runs as the same uid, cannot
+/// read the secrets the operator passed to an MCP server, nor those
+/// `/proc` entries of a process an earlier tool call started; `ps`, `kill`
+/// and `pkill` still work.
 ///
 /// Fails with `ENOSYS` or `EOPNOTSUPP` on a kernel without Landlock.
-pub fn create_tool_domain() -> std::io::Result<()> {
+pub fn tool_ruleset(
+    rw: &[std::path::PathBuf],
+    ro: &[std::path::PathBuf],
+) -> std::io::Result<OwnedFd> {
     // SAFETY: the version query takes no attribute.
     let abi = unsafe {
         libc::syscall(
@@ -419,9 +462,12 @@ pub fn create_tool_domain() -> std::io::Result<()> {
     if abi < 0 {
         return Err(std::io::Error::last_os_error());
     }
-    let refer = if abi >= 2 { ACCESS_FS_REFER } else { 0 };
+    // The rights of ABI 3 at most, as the runtime's own rules.
+    let handled = ACCESS_FS_ABI1
+        | if abi >= 2 { ACCESS_FS_REFER } else { 0 }
+        | if abi >= 3 { ACCESS_FS_TRUNCATE } else { 0 };
     let attr = ToolRulesetAttr {
-        handled_access_fs: ACCESS_FS_MAKE_BLOCK | refer,
+        handled_access_fs: handled,
     };
     // SAFETY: a valid attribute struct of the size passed; no flags.
     let fd = unsafe {
@@ -439,12 +485,25 @@ pub fn create_tool_domain() -> std::io::Result<()> {
     // SAFETY: the kernel just returned this descriptor (close-on-exec), and
     // nothing else owns it.
     let ruleset = unsafe { OwnedFd::from_raw_fd(fd) };
-    if refer != 0 {
-        // The runtime's own domain refuses READ_DIR on `/`.
-        let root = open_path(Path::new("/"))?;
+    let read = ACCESS_FS_EXECUTE | ACCESS_FS_READ_FILE | ACCESS_FS_READ_DIR;
+    let rules = rw
+        .iter()
+        .map(|p| (p, handled & !ACCESS_FS_MAKE_BLOCK))
+        .chain(ro.iter().map(|p| (p, read)));
+    for (path, access) in rules {
+        let Ok(parent) = open_path(path) else {
+            continue;
+        };
+        // A rule on a file holds only the rights a file has.
+        let file_rights = ACCESS_FS_EXECUTE | ACCESS_FS_WRITE_FILE | ACCESS_FS_READ_FILE;
+        let access = if std::fs::metadata(path).is_ok_and(|m| m.is_dir()) {
+            access
+        } else {
+            access & (file_rights | (handled & ACCESS_FS_TRUNCATE))
+        };
         let rule = PathBeneathAttr {
-            allowed_access: refer,
-            parent_fd: root.as_raw_fd(),
+            allowed_access: access,
+            parent_fd: parent.as_raw_fd(),
         };
         // SAFETY: a path-beneath rule of the kernel's layout, live for the
         // call, on the ruleset created above; no flags.
@@ -461,22 +520,19 @@ pub fn create_tool_domain() -> std::io::Result<()> {
             return Err(std::io::Error::last_os_error());
         }
     }
-    // A second call keeps the first ruleset; they are the same.
-    let _ = TOOL_DOMAIN.set(ruleset);
-    Ok(())
+    Ok(ruleset)
 }
 
-/// Have the process `command` starts enter the tools' domain before it
-/// execs, once [`create_tool_domain`] has made it; the spawn fails if it
-/// cannot. Sets `no_new_privs`, which Landlock requires and the runtime's
-/// seccomp filter has already set. Gives it the tools' `HOME` once
-/// [`set_tool_home`] has set one.
-pub fn confine_tool(command: &mut tokio::process::Command) {
-    apply_tool_home(command, TOOL_HOME.get().map(std::path::PathBuf::as_path));
-    apply_tool_proxy(command);
-    let Some(ruleset) = TOOL_DOMAIN.get() else {
-        return;
-    };
+/// Have [`confine_tool`] and [`confine_server`] use `ruleset`, made by
+/// [`tool_ruleset`]. A second call keeps the first.
+pub fn set_tool_domain(ruleset: OwnedFd) {
+    let _ = TOOL_DOMAIN.set(ruleset);
+}
+
+/// Have the process `command` starts enter a domain of `ruleset` before
+/// it execs; the spawn fails if it cannot. Sets `no_new_privs`, which
+/// Landlock requires and the runtime's seccomp filter has already set.
+fn restrict_into(command: &mut tokio::process::Command, ruleset: &'static OwnedFd) {
     let fd = ruleset.as_raw_fd();
     // SAFETY: the hook makes two raw syscalls with integer arguments, both
     // async-signal-safe, on a descriptor that lives as long as the process.
@@ -489,6 +545,26 @@ pub fn confine_tool(command: &mut tokio::process::Command) {
             }
             Ok(())
         });
+    }
+}
+
+/// Have the process `command` starts enter the tools' domain, once
+/// [`set_tool_domain`] has given one. Gives it the tools' `HOME` once
+/// [`set_tool_home`] has set one.
+pub fn confine_tool(command: &mut tokio::process::Command) {
+    apply_tool_home(command, TOOL_HOME.get().map(std::path::PathBuf::as_path));
+    apply_tool_proxy(command);
+    if let Some(ruleset) = TOOL_DOMAIN.get() {
+        restrict_into(command, ruleset);
+    }
+}
+
+/// Have the MCP server `command` starts enter a domain of the tools'
+/// ruleset, once [`set_tool_domain`] has given one: a domain of its own,
+/// so no tool reaches it.
+pub fn confine_server(command: &mut tokio::process::Command) {
+    if let Some(ruleset) = TOOL_DOMAIN.get() {
+        restrict_into(command, ruleset);
     }
 }
 
@@ -523,28 +599,44 @@ mod tests {
         }
     }
 
+    /// The tools' ruleset for tests: the test's own temporary directory
+    /// written, the system read, `database` neither. `None` on a kernel
+    /// without Landlock.
+    fn ruleset_for(dir: &Path, database: &Path) -> Option<&'static OwnedFd> {
+        let rw = without(
+            vec![dir.to_path_buf(), "/dev/null".into()],
+            database,
+        );
+        let ro: Vec<std::path::PathBuf> = SYSTEM_READ_PATHS
+            .iter()
+            .map(Into::into)
+            .chain(["/proc".into()])
+            .collect();
+        match tool_ruleset(&rw, &ro) {
+            Err(e) if matches!(e.raw_os_error(), Some(libc::ENOSYS | libc::EOPNOTSUPP)) => None,
+            other => Some(Box::leak(Box::new(other.expect("tool ruleset")))),
+        }
+    }
+
     /// A tool's process cannot read the environment of a process outside
     /// its domain, such as an MCP server, though both run as this uid.
     #[tokio::test]
     async fn tools_cannot_read_the_environment_of_processes_outside_their_domain() {
-        match create_tool_domain() {
-            Err(e) if matches!(e.raw_os_error(), Some(libc::ENOSYS | libc::EOPNOTSUPP)) => {
-                return;
-            }
-            other => other.expect("tool domain"),
-        }
-        let mut server = tokio::process::Command::new("sleep")
-            .arg("30")
-            .env("MCP_SECRET", "s3cret")
-            .kill_on_drop(true)
-            .spawn()
-            .expect("sleep");
+        let dir = std::env::temp_dir().join(format!("havn-tool-domain-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let Some(ruleset) = ruleset_for(&dir, &dir.join("db")) else {
+            return;
+        };
+        let mut server = tokio::process::Command::new("sleep");
+        server.arg("30").env("MCP_SECRET", "s3cret").kill_on_drop(true);
+        restrict_into(&mut server, ruleset);
+        let mut server = server.spawn().expect("sleep");
         let environ = format!("/proc/{}/environ", server.id().expect("pid"));
         let read = |confined: bool| {
             let mut cmd = tokio::process::Command::new("cat");
             cmd.arg(&environ);
             if confined {
-                confine_tool(&mut cmd);
+                restrict_into(&mut cmd, ruleset);
             }
             cmd.output()
         };
@@ -563,9 +655,8 @@ mod tests {
         assert!(!String::from_utf8_lossy(&tool.stdout).contains("s3cret"));
         server.kill().await.expect("kill");
 
-        // The domain takes no file access away: linking a file into
-        // another directory, which Landlock refuses by default from ABI 2,
-        // still works. ABI 1 kernels refuse it to every Landlock domain.
+        // Linking a file into another directory, which Landlock refuses
+        // by default from ABI 2, works where the tools may write.
         // SAFETY: the version query takes no attribute.
         let abi = unsafe {
             libc::syscall(
@@ -575,18 +666,65 @@ mod tests {
                 CREATE_RULESET_VERSION,
             )
         };
-        if abi < 2 {
-            return;
+        if abi >= 2 {
+            std::fs::create_dir_all(dir.join("a")).expect("a");
+            std::fs::create_dir_all(dir.join("b")).expect("b");
+            std::fs::write(dir.join("a/f"), "x").expect("f");
+            let mut link = tokio::process::Command::new("ln");
+            link.arg(dir.join("a/f")).arg(dir.join("b/f"));
+            restrict_into(&mut link, ruleset);
+            let linked = link.output().await.expect("ln");
+            assert!(linked.status.success(), "{linked:?}");
         }
-        let dir = std::env::temp_dir().join(format!("havn-tool-domain-{}", uuid::Uuid::now_v7()));
-        std::fs::create_dir_all(dir.join("a")).expect("a");
-        std::fs::create_dir_all(dir.join("b")).expect("b");
-        std::fs::write(dir.join("a/f"), "x").expect("f");
-        let mut link = tokio::process::Command::new("ln");
-        link.arg(dir.join("a/f")).arg(dir.join("b/f"));
-        confine_tool(&mut link);
-        let linked = link.output().await.expect("ln");
-        assert!(linked.status.success(), "{linked:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The runtime's database is out of its tools' reach: they cannot
+    /// read it, write it, list its directory or link it elsewhere, while
+    /// the files beside it are theirs.
+    #[tokio::test]
+    async fn tools_cannot_reach_the_database() {
+        let dir = std::env::temp_dir().join(format!("havn-tool-db-{}", uuid::Uuid::now_v7()));
+        let (workspace, database) = (dir.join("workspace"), dir.join("db"));
+        std::fs::create_dir_all(&workspace).expect("workspace");
+        std::fs::create_dir_all(&database).expect("db");
+        std::fs::write(database.join("agent.db"), "private").expect("db file");
+        std::fs::write(workspace.join("notes.md"), "notes").expect("notes");
+        let Some(ruleset) = ruleset_for(&workspace, &database) else {
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        };
+        let run = |script: String| {
+            let mut cmd = tokio::process::Command::new("sh");
+            cmd.arg("-c").arg(script);
+            restrict_into(&mut cmd, ruleset);
+            cmd.output()
+        };
+        let db = database.display();
+        let ws = workspace.display();
+        for script in [
+            format!("cat {db}/agent.db"),
+            format!("ls {db}"),
+            format!("echo x >> {db}/agent.db"),
+            format!("echo x > {db}/other"),
+            format!("ln {db}/agent.db {ws}/copy"),
+            format!("mv {db}/agent.db {ws}/copy"),
+        ] {
+            let out = run(script.clone()).await.expect("sh");
+            assert!(!out.status.success(), "{script}: {out:?}");
+            assert!(!String::from_utf8_lossy(&out.stdout).contains("private"), "{script}");
+        }
+        assert_eq!(
+            std::fs::read_to_string(database.join("agent.db")).expect("db file"),
+            "private"
+        );
+        let out = run(format!(
+            "cat {ws}/notes.md && echo more >> {ws}/notes.md && mkdir {ws}/d && echo ok > /dev/null"
+        ))
+        .await
+        .expect("sh");
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "notes");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

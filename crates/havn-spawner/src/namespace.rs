@@ -291,8 +291,7 @@ impl AgentSpawner for NamespaceSpawner {
         reason = "host_uid / host_gid is the canonical spelling for these Linux primitives"
     )]
     async fn spawn(&self, config: &AgentSpawnConfig, policy: &Policy) -> Result<AgentHandle> {
-        // 1. Workspace must exist before exec — the runtime opens agent.db
-        //    in it on startup.
+        // 1. Workspace must exist before exec.
         tokio::fs::create_dir_all(&config.workspace_dir).await?;
         let ids = HostIds::for_agent(config, self.host_ids)?;
 
@@ -316,9 +315,15 @@ impl AgentSpawner for NamespaceSpawner {
         }
 
         // The previous instance is gone, so nothing changes the workspace
-        // while it passes to the agent's own ids.
+        // while its database moves out of it and both pass to the agent's
+        // own ids.
+        let (workspace, database) = (config.workspace_dir.clone(), config.database_dir.clone());
+        tokio::task::spawn_blocking(move || crate::move_database(&workspace, &database))
+            .await
+            .map_err(|e| SpawnerError::Spawn(format!("moving the agent's database: {e}")))??;
         if let HostIds::Dedicated(id) = ids {
-            hand_over_workspace(&config.workspace_dir, id).await?;
+            hand_over(&config.workspace_dir, id).await?;
+            hand_over(&config.database_dir, id).await?;
         }
 
         // 3. Create the cgroup with policy limits BEFORE spawning so we
@@ -371,6 +376,7 @@ impl AgentSpawner for NamespaceSpawner {
         // so every runtime thread and every tool process is confined.
         let (landlock_rw, landlock_ro) = crate::filesystem_rules::allowlist(
             &config.workspace_dir,
+            &config.database_dir,
             &extra_mounts,
             &config.tmpfs_mounts,
             policy,
@@ -390,7 +396,9 @@ impl AgentSpawner for NamespaceSpawner {
             .arg("--gateway-socket")
             .arg(&config.gateway_socket)
             .arg("--workspace")
-            .arg(&config.workspace_dir);
+            .arg(&config.workspace_dir)
+            .arg("--database")
+            .arg(&config.database_dir);
         if config.is_subagent {
             cmd.arg("--is-subagent");
         }
@@ -956,39 +964,39 @@ fn map_extents(map: &str) -> Vec<(u64, u64)> {
         .collect()
 }
 
-/// Give the workspace to the agent's own host ids. A workspace that
-/// already has them is left alone; one that does not, created just now or
-/// by a gateway before 0.1.7 (whose agents ran as host root), is chowned
-/// whole without following symlinks. The agent could only hard-link files
-/// inside its workspace bind, so every inode there is its own.
-async fn hand_over_workspace(workspace: &Path, id: u32) -> Result<()> {
+/// Give the workspace or the database directory to the agent's own host
+/// ids. One that already has them is left alone; one that does not,
+/// created just now or by a gateway before 0.1.7 (whose agents ran as host
+/// root), is chowned whole without following symlinks. The agent could
+/// only hard-link files inside its binds, so every inode there is its own.
+async fn hand_over(dir: &Path, id: u32) -> Result<()> {
     use std::os::unix::fs::MetadataExt as _;
-    let meta = tokio::fs::symlink_metadata(workspace).await?;
+    let meta = tokio::fs::symlink_metadata(dir).await?;
     if !meta.is_dir() {
         return Err(SpawnerError::Spawn(format!(
-            "workspace {} is not a directory",
-            workspace.display()
+            "{} is not a directory",
+            dir.display()
         )));
     }
     if meta.uid() == id && meta.gid() == id {
         return Ok(());
     }
     let chown = crate::network::resolve_tool("chown")
-        .map_err(|e| SpawnerError::Spawn(format!("cannot hand the workspace over: {e}")))?;
+        .map_err(|e| SpawnerError::Spawn(format!("cannot hand {} over: {e}", dir.display())))?;
     let out = Command::new(chown)
         .args(["-R", "-P", "-h", &format!("{id}:{id}"), "--"])
-        .arg(workspace)
+        .arg(dir)
         .kill_on_drop(true)
         .output()
         .await?;
     if !out.status.success() {
         return Err(SpawnerError::Spawn(format!(
-            "chown of workspace {} to {id}:{id} failed: {}",
-            workspace.display(),
+            "chown of {} to {id}:{id} failed: {}",
+            dir.display(),
             String::from_utf8_lossy(&out.stderr).trim()
         )));
     }
-    info!(workspace = %workspace.display(), host_id = id, "workspace handed over to the agent's host ids");
+    info!(dir = %dir.display(), host_id = id, "handed over to the agent's host ids");
     Ok(())
 }
 
@@ -1142,6 +1150,7 @@ mod tests {
         let cfg = AgentSpawnConfig {
             agent_id: AgentId::new(),
             workspace_dir: std::env::temp_dir().join(format!("havn-ws-{}", uuid::Uuid::now_v7())),
+            database_dir: std::env::temp_dir().join(format!("havn-db-{}", uuid::Uuid::now_v7())),
             runtime_binary: PathBuf::from("/bin/this-binary-does-not-exist"),
             init_binary: Some(PathBuf::from("/bin/this-binary-does-not-exist")),
             gateway_socket: std::env::temp_dir().join("havn-fake.sock"),
@@ -1186,6 +1195,7 @@ mod tests {
         let cfg = AgentSpawnConfig {
             agent_id,
             workspace_dir: std::env::temp_dir().join(format!("havn-ws-{}", uuid::Uuid::now_v7())),
+            database_dir: std::env::temp_dir().join(format!("havn-db-{}", uuid::Uuid::now_v7())),
             runtime_binary: PathBuf::from("/bin/this-binary-does-not-exist"),
             init_binary: Some(PathBuf::from("/bin/this-binary-does-not-exist")),
             gateway_socket: std::env::temp_dir().join("havn-fake.sock"),

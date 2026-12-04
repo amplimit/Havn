@@ -396,6 +396,9 @@ async fn spawn_one(name: &str, cfg: &McpServerConfig) -> anyhow::Result<McpClien
     }
     #[cfg(target_os = "linux")]
     crate::sandbox::apply_tool_proxy(&mut command);
+    // Out of the runtime's database, like the tools.
+    #[cfg(target_os = "linux")]
+    crate::sandbox::confine_server(&mut command);
     for arg in &cfg.args {
         command.arg(arg);
     }

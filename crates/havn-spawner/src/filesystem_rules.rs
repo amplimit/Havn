@@ -42,15 +42,18 @@ pub const RO_ENV: &str = "HAVN_LANDLOCK_RO";
 pub const APPLIED_ENV: &str = "HAVN_LANDLOCK_APPLIED";
 
 /// Paths the agent may write and paths it may only read and execute.
+/// `database` is the runtime's own: the runtime leaves it out of what its
+/// tools and MCP servers may reach.
 #[must_use]
 pub fn allowlist(
     workspace: &Path,
+    database: &Path,
     extra_mounts: &[ExtraMount],
     tmpfs_mounts: &[TmpfsMount],
     policy: &Policy,
     runtime_binary: &Path,
 ) -> (Vec<PathBuf>, Vec<PathBuf>) {
-    let mut rw: Vec<PathBuf> = vec![workspace.to_path_buf()];
+    let mut rw: Vec<PathBuf> = vec![workspace.to_path_buf(), database.to_path_buf()];
     rw.extend(SYSTEM_WRITE_PATHS.iter().map(PathBuf::from));
     rw.extend(tmpfs_mounts.iter().map(|m| m.path.clone()));
     let mut ro: Vec<PathBuf> = SYSTEM_READ_PATHS.iter().map(PathBuf::from).collect();
@@ -176,6 +179,7 @@ mod tests {
         );
         let (rw, ro) = allowlist(
             Path::new("/ws"),
+            Path::new("/db"),
             &[ExtraMount {
                 path: PathBuf::from("/opt/havn/pack"),
                 mode: MountMode::Ro,
@@ -187,7 +191,7 @@ mod tests {
             &policy,
             Path::new("/work/target/release/havn-runtime"),
         );
-        for p in ["/ws", "/tmp", "/dev/null", "/dev/shm", "/srv/data"] {
+        for p in ["/ws", "/db", "/tmp", "/dev/null", "/dev/shm", "/srv/data"] {
             assert!(rw.contains(&PathBuf::from(p)), "rw {p}");
         }
         for p in [

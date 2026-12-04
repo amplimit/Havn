@@ -72,9 +72,16 @@ struct Args {
     #[arg(long, env = "HAVN_GATEWAY_SOCKET")]
     gateway_socket: PathBuf,
 
-    /// Path to this agent's workspace dir (bootstrap files, agent.db, skills/).
+    /// Path to this agent's workspace dir (bootstrap files, skills/).
     #[arg(long, env = "HAVN_WORKSPACE")]
     workspace: PathBuf,
+
+    /// Directory of this agent's database, `agent.db`, outside its
+    /// workspace: the processes its tools and MCP servers start cannot
+    /// reach it. Without it (a gateway before it was moved) the database
+    /// is in the workspace.
+    #[arg(long, env = "HAVN_DATABASE")]
+    database: Option<PathBuf>,
 
     /// True when this process is a subagent (no `subagent_spawn` tool, parent-bound lifetime).
     /// See spec §4.5.
@@ -335,7 +342,11 @@ async fn main() -> anyhow::Result<()> {
     );
 
     // 1. Open per-agent SQLite (creates file + runs migrations on first start).
-    let agent_db_path = args.workspace.join("agent.db");
+    let agent_db_path = args
+        .database
+        .as_deref()
+        .unwrap_or(&args.workspace)
+        .join("agent.db");
     let pool = havn_db::agent::connect(&agent_db_path)
         .await
         .with_context(|| format!("opening agent.db at {}", agent_db_path.display()))?;
@@ -536,7 +547,8 @@ async fn main() -> anyhow::Result<()> {
         // A sandbox layer that cannot be installed is an error, not a
         // reason to run the agent without it. (A kernel without Landlock
         // is reported by restrict_filesystem as "not enforced", not here.)
-        if std::env::var("HAVN_LANDLOCK_APPLIED").as_deref() == Ok("1") {
+        let applied = std::env::var("HAVN_LANDLOCK_APPLIED").as_deref() == Ok("1");
+        if applied {
             // havn-init applied the rules before exec, covering every
             // thread of this process.
             info!("landlock applied before exec by havn-init");
@@ -561,7 +573,9 @@ async fn main() -> anyhow::Result<()> {
         } else {
             // Without havn-init (subprocess spawner) this only confines
             // the calling thread; that mode is not isolated anyway.
-            sandbox::restrict_filesystem(&args.workspace, &allow_rw, &allow_ro)
+            let mut own_rw = allow_rw.clone();
+            own_rw.extend(args.database.as_deref());
+            sandbox::restrict_filesystem(&args.workspace, &own_rw, &allow_ro)
                 .map_err(|e| anyhow!("Landlock restriction failed: {e}"))?;
         }
         match seccomp::restrict_syscalls(&seccomp_allow_extra) {
@@ -578,9 +592,31 @@ async fn main() -> anyhow::Result<()> {
             }
             Err(e) => return Err(anyhow!("seccomp restriction failed: {e}")),
         }
-        // Before the MCP servers start, which stay in this domain.
-        match sandbox::create_tool_domain() {
-            Ok(()) => info!("tool processes run in a Landlock domain nested under the runtime's"),
+        // What the processes this runtime starts may reach: its own paths
+        // (as havn-init applied them, or as restrict_filesystem did), not
+        // its database. Before the MCP servers start.
+        let listed = |name: &str| {
+            std::env::var(name)
+                .ok()
+                .map(|v| v.split('
+').filter(|p| !p.is_empty()).map(PathBuf::from).collect::<Vec<_>>())
+        };
+        let (rw, ro) = match (applied, listed("HAVN_LANDLOCK_RW"), listed("HAVN_LANDLOCK_RO")) {
+            (true, Some(rw), Some(ro)) => (rw, ro),
+            _ => sandbox::tool_paths(&args.workspace, &allow_rw, &allow_ro),
+        };
+        let (rw, ro) = match args.database.as_deref() {
+            Some(database) => (
+                sandbox::without(rw, database),
+                sandbox::without(ro, database),
+            ),
+            None => (rw, ro),
+        };
+        match sandbox::tool_ruleset(&rw, &ro) {
+            Ok(ruleset) => {
+                sandbox::set_tool_domain(ruleset);
+                info!("tool processes and MCP servers run in Landlock domains nested under the runtime's, without its database");
+            }
             Err(e) if matches!(e.raw_os_error(), Some(libc::ENOSYS | libc::EOPNOTSUPP)) => {
                 warn!("no Landlock: tool processes can read the environment of MCP servers")
             }

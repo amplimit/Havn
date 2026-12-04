@@ -79,6 +79,9 @@ fn main() {
             );
             PathBuf::from("/")
         });
+        // The runtime's database directory, from a gateway that keeps it
+        // outside the workspace.
+        let database = parse_value_arg(&runtime_args, "--database");
         let gateway_socket = parse_value_arg(&runtime_args, "--gateway-socket").unwrap_or_else(
             || {
                 eprintln!(
@@ -176,6 +179,7 @@ fn main() {
                 &runtime_binary,
                 &runtime_args,
                 &workspace,
+                database.as_deref(),
                 &runtime_path,
                 &gateway_socket,
                 network_allowed,
@@ -212,6 +216,7 @@ unsafe fn fork_and_exec_runtime(
     runtime_binary: &OsString,
     runtime_args: &[OsString],
     workspace: &Path,
+    database: Option<&Path>,
     runtime_path: &Path,
     gateway_socket: &Path,
     network_allowed: bool,
@@ -242,6 +247,7 @@ unsafe fn fork_and_exec_runtime(
             // be the only one that can reach them; everything after runs
             // as the agent's own ids.
             let mut bound = vec![workspace, gateway_socket];
+            bound.extend(database);
             bound.extend(runtime_path.parent());
             bound.extend(extra_mounts.iter().map(|m| m.path.as_path()));
             let host = match ns_setup::HostPaths::open(bound) {
@@ -284,6 +290,7 @@ unsafe fn fork_and_exec_runtime(
                 ns_setup::pivot_root_into_minimal_rootfs(
                     &host,
                     workspace,
+                    database,
                     runtime_path,
                     gateway_socket,
                     network_allowed,
@@ -320,10 +327,10 @@ unsafe fn fork_and_exec_runtime(
                 unsafe { libc::_exit(1) };
             }
             let mut command = std::process::Command::new(runtime_binary);
+            // The lists stay: the runtime gives its tools and MCP servers
+            // the same, without its database.
             command
                 .args(runtime_args)
-                .env_remove(havn_spawner::filesystem_rules::RW_ENV)
-                .env_remove(havn_spawner::filesystem_rules::RO_ENV)
                 .env(havn_spawner::filesystem_rules::APPLIED_ENV, "1");
 
             // exec the runtime. We use `std::process::Command` here for

@@ -40,8 +40,14 @@ pub struct AgentSpawnConfig {
     pub agent_id: AgentId,
     /// Workspace dir on the host. The spawner ensures this exists with the
     /// expected layout (`SOUL.md`, `HEARTBEAT.md`, `IDENTITY.md`,
-    /// `skills/`, `agent.db`) before launching the runtime — see spec §5.3.
+    /// `skills/`) before launching the runtime — see spec §5.3.
     pub workspace_dir: PathBuf,
+    /// Directory of the agent's own database on the host, outside its
+    /// workspace: the runtime reads and writes it, the processes its tools
+    /// and MCP servers start do not. Created by the spawner, which moves a
+    /// database an earlier release left in the workspace into it
+    /// ([`move_database`]).
+    pub database_dir: PathBuf,
     /// Path to the `havn-runtime` binary the spawner exec()s.
     pub runtime_binary: PathBuf,
     /// Path to the `havn-init` shim binary. Only used by the
@@ -112,6 +118,40 @@ pub struct AgentSpawnConfig {
     /// other agent. Without one, [`network::preferred_slot`].
     #[serde(default)]
     pub link_slot: Option<u16>,
+}
+
+/// The agent's database and the files `SQLite` keeps beside it, the main
+/// file last.
+const DATABASE_FILES: [&str; 4] = [
+    "agent.db-wal",
+    "agent.db-shm",
+    "agent.db-journal",
+    "agent.db",
+];
+
+/// Create `database_dir` (only its owner may enter it) and, when it holds
+/// no database yet, move the one an earlier release kept in `workspace`
+/// into it. Called while the agent is stopped, so nothing in it changes
+/// the files meanwhile. Only regular files move: a link the agent left in
+/// their place stays where it is. The main file moves last, so a move cut
+/// short is finished by the next one.
+pub fn move_database(workspace: &Path, database_dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(database_dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(database_dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    if std::fs::symlink_metadata(database_dir.join("agent.db")).is_ok() {
+        return Ok(());
+    }
+    for name in DATABASE_FILES {
+        let from = workspace.join(name);
+        if std::fs::symlink_metadata(&from).is_ok_and(|m| m.file_type().is_file()) {
+            std::fs::rename(&from, database_dir.join(name))?;
+        }
+    }
+    Ok(())
 }
 
 const AGENT_BASE_ENV: &[&str] = &[
@@ -789,6 +829,80 @@ mod tests {
         let env = agent_environment(gateway_env);
         let names: Vec<&str> = env.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(names, ["PATH", "RUST_LOG"]);
+    }
+
+    #[test]
+    fn a_database_in_the_workspace_moves_out_of_it_once() {
+        let root = tempfile::tempdir().unwrap();
+        let (workspace, database) = (root.path().join("workspace"), root.path().join("db"));
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::write(workspace.join("agent.db"), "main").unwrap();
+        std::fs::write(workspace.join("agent.db-wal"), "wal").unwrap();
+        std::fs::write(workspace.join("notes.md"), "kept").unwrap();
+
+        move_database(&workspace, &database).unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(database.join("agent.db")).unwrap(),
+            "main"
+        );
+        assert_eq!(
+            std::fs::read_to_string(database.join("agent.db-wal")).unwrap(),
+            "wal"
+        );
+        assert!(!workspace.join("agent.db").exists());
+        assert!(!workspace.join("agent.db-wal").exists());
+        assert!(workspace.join("notes.md").exists());
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&database).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700);
+        }
+
+        // What the agent writes in its workspace afterwards is its own
+        // file: the database is not replaced by it.
+        std::fs::write(workspace.join("agent.db"), "planted").unwrap();
+        move_database(&workspace, &database).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(database.join("agent.db")).unwrap(),
+            "main"
+        );
+        assert!(workspace.join("agent.db").exists());
+    }
+
+    #[test]
+    fn a_move_cut_short_is_finished_and_links_stay() {
+        let root = tempfile::tempdir().unwrap();
+        let (workspace, database) = (root.path().join("workspace"), root.path().join("db"));
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::create_dir_all(&database).unwrap();
+        // The log moved, the main file did not.
+        std::fs::write(database.join("agent.db-wal"), "wal").unwrap();
+        std::fs::write(workspace.join("agent.db"), "main").unwrap();
+        move_database(&workspace, &database).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(database.join("agent.db")).unwrap(),
+            "main"
+        );
+        assert_eq!(
+            std::fs::read_to_string(database.join("agent.db-wal")).unwrap(),
+            "wal"
+        );
+
+        let other = tempfile::tempdir().unwrap();
+        let (workspace, database) = (other.path().join("workspace"), other.path().join("db"));
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::write(other.path().join("secret"), "host file").unwrap();
+        std::os::unix::fs::symlink(other.path().join("secret"), workspace.join("agent.db"))
+            .unwrap();
+        move_database(&workspace, &database).unwrap();
+        assert!(!database.join("agent.db").exists());
+        assert!(
+            std::fs::symlink_metadata(workspace.join("agent.db"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
     }
 
     #[test]
