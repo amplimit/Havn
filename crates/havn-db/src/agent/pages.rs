@@ -481,7 +481,7 @@ pub async fn missing(pool: &SqlitePool, slugs: &[String]) -> Result<Vec<String>>
 /// first, then by how well the longer ones match, then the newest, at most
 /// `limit`.
 pub async fn search(pool: &SqlitePool, query: &str, limit: u32) -> Result<Vec<PageHead>> {
-    let Some(terms) = Keywords::of(query) else {
+    let Some(terms) = Keywords::of(query, 1) else {
         return Ok(Vec::new());
     };
     // Each column on its own: no text of the whole page is built.

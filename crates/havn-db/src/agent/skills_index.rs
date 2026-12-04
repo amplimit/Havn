@@ -123,7 +123,7 @@ pub async fn list_archived(pool: &SqlitePool, limit: u32) -> Result<Vec<Curatabl
 /// them) in their name, description or body, those with more of the terms
 /// first, then by how well the longer ones match, at most `limit`.
 pub async fn search(pool: &SqlitePool, query: &str, limit: u32) -> Result<Vec<CuratableSkill>> {
-    let Some(terms) = Keywords::of(query) else {
+    let Some(terms) = Keywords::of(query, 2) else {
         return Ok(Vec::new());
     };
     const COLUMNS: [&str; 3] = ["s.name", "s.description", "s.body"];
@@ -333,12 +333,9 @@ mod tests {
         // 出差报销 by its pairs: 出差 and 报销; trip-plan has only 出差.
         assert_eq!(names("出差报销").await, ["expense-report"]);
         assert!(names("机票").await.is_empty());
-        // A message as it is written, with no spaces: by its pairs of
-        // characters, the skill with more of them first.
-        assert_eq!(
-            names("帮我整理这次出差的报销").await,
-            ["expense-report", "trip-plan"]
-        );
+        // A message as it is written, with no spaces: by two of its pairs
+        // of characters (整理, 出差, 报销); trip-plan has only 出差.
+        assert_eq!(names("帮我整理这次出差的报销").await, ["expense-report"]);
         assert_eq!(names("订一下出差的酒店").await[0], "trip-plan");
         // One pair alone says little: 今天 is all 今天天气怎么样 shares
         // with 整理今天的日报.
@@ -350,6 +347,17 @@ mod tests {
         // One Chinese character alone is no term: 用 is not looked for
         // inside 用户.
         assert_eq!(names("用Go写个脚本").await, ["go-script"]);
+        // Pairs with a particle say nothing: 天的, 改到 and 午了 are not
+        // looked for, and 明天的 is not two pairs.
+        assert!(names("明天的会议改到下午了吗").await.is_empty());
+        assert!(names("帮我把这个文件发送到群里").await.is_empty());
+        // A word written on its own is looked for as one, though a pair
+        // of the sentence before it is the same.
+        assert!(
+            names("帮我整理这次出差的报销 出差")
+                .await
+                .contains(&"trip-plan".to_string())
+        );
     }
 
     /// A short Latin word is looked for as a whole word: "ok" is not

@@ -949,7 +949,7 @@ pub async fn search(
     kinds: &[Kind],
     limit: u32,
 ) -> Result<Vec<Entry>> {
-    let Some(terms) = Keywords::of(query) else {
+    let Some(terms) = Keywords::of(query, 1) else {
         return Ok(Vec::new());
     };
     const COLUMNS: [&str; 2] = ["m.key", "m.value"];
@@ -1798,6 +1798,10 @@ mod tests {
         assert_eq!(keys("東京で").await, ["lunch"]);
         assert_eq!(keys("tokyo").await, ["city"]);
         assert!(keys("广州").await.is_empty());
+        // Written without spaces, by any of its pairs: an agent reads what
+        // its search finds.
+        assert_eq!(keys("上海住址").await, ["home"]);
+        assert_eq!(keys("北京出差几天").await, ["trip"]);
     }
 
     /// A fact with more of the words asked for comes first, and kinds

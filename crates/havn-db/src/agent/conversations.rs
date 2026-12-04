@@ -1112,10 +1112,23 @@ enum Script {
 fn script(c: char) -> Script {
     match u32::from(c) {
         0x3040..=0x309F => Script::Hiragana,
+        // The middle dot between the words of a name: ド・レ.
+        0x30FB => Script::Other,
         0x30A0..=0x30FF => Script::Katakana,
-        0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x2FFFF => Script::Han,
+        0x3005
+        | 0x3007
+        | 0x3400..=0x4DBF
+        | 0x4E00..=0x9FFF
+        | 0xF900..=0xFAFF
+        | 0x20000..=0x2FFFF => Script::Han,
         _ => Script::Other,
     }
+}
+
+/// Whether `c` is a Chinese character that mostly joins or ends words (的,
+/// 了, 到): a pair with one, such as 天的 or 送到, is no word.
+fn particle(c: char) -> bool {
+    "的了是在和到把被吗呢吧啊也就都还又给让从与或着过很".contains(c)
 }
 
 /// The terms `word` is looked for by, and its runs of Chinese characters
@@ -1141,7 +1154,12 @@ fn pieces(word: &str) -> (Vec<String>, Vec<Vec<String>>) {
         match kind {
             Script::Han | Script::Katakana => {
                 if run.len() > 2 {
-                    pairs.push(run.windows(2).map(|pair| pair.iter().collect()).collect());
+                    pairs.push(
+                        run.windows(2)
+                            .filter(|pair| !pair.iter().any(|&c| particle(c)))
+                            .map(|pair| pair.iter().collect())
+                            .collect(),
+                    );
                 }
                 // One character alone (用 in 用Go写) is inside too many words.
                 if run.len() > 1 && !whole {
@@ -1215,8 +1233,8 @@ impl Term {
 /// of [`TRIGRAM_CHARS`] or more are matched in the index, shorter ones as
 /// substrings, or as whole words for Latin words and numbers. A run of
 /// Chinese or katakana is also looked for by its pairs of characters
-/// ([`pieces`]), a row found by two of one run's: one pair alone, such as
-/// 天的 in 今天的天气, says little. Rows with more of the terms and pairs
+/// ([`pieces`]), those with a particle left out: a row is found by as many
+/// of one run's pairs as the search asks for. Rows with more of the terms and pairs
 /// first, then by how well the longer terms match. Its parts go into the
 /// query in the order they bind: [`Self::with`], then the table's `FROM`
 /// and [`Self::join`], [`Self::any`] in its `WHERE`, [`Self::order`] first
@@ -1224,43 +1242,53 @@ impl Term {
 pub(crate) struct Keywords {
     terms: Vec<Term>,
     pairs: Vec<Vec<Term>>,
+    least: usize,
 }
 
 impl Keywords {
-    /// The terms of `query`; none when it has none but little words.
-    pub(crate) fn of(query: &str) -> Option<Self> {
-        let mut seen = std::collections::HashSet::new();
-        let mut fresh = |t: &String| {
-            !t.is_empty()
-                && t.chars().count() <= MOST_CHARS
-                && !little(&t.to_lowercase())
-                && seen.insert(t.to_lowercase())
+    /// The terms of `query`; none when it has none but little words. A
+    /// row is found by `least_pairs` of one run's pairs: one when what is
+    /// found is read through, such as a search an agent asks for; two when
+    /// it is used as it is, such as the skills put before a message, as one
+    /// pair alone (今天) says little.
+    pub(crate) fn of(query: &str, least_pairs: usize) -> Option<Self> {
+        let words: Vec<(Vec<String>, Vec<Vec<String>>)> = query
+            .split_whitespace()
+            .map(|w| pieces(&stem(bare(w))))
+            .collect();
+        let usable = |t: &String| {
+            !t.is_empty() && t.chars().count() <= MOST_CHARS && !little(&t.to_lowercase())
         };
-        let mut terms = Vec::new();
-        let mut pairs = Vec::new();
         let mut room = MOST_TERMS;
-        for word in query.split_whitespace() {
-            let (words, runs) = pieces(&stem(bare(word)));
-            for t in words {
-                if room > 0 && fresh(&t) {
-                    terms.push(Term::of(t));
-                    room -= 1;
-                }
-            }
-            for run in runs {
-                let run: Vec<Term> = run
-                    .into_iter()
-                    .filter(|t| fresh(t))
-                    .take(room)
-                    .map(Term::of)
-                    .collect();
-                room -= run.len();
-                if run.len() >= 2 {
-                    pairs.push(run);
-                }
+        // The words first: one written on its own is looked for as such,
+        // though it is a pair of another word too.
+        let mut seen = std::collections::HashSet::new();
+        let mut terms = Vec::new();
+        for t in words.iter().flat_map(|(w, _)| w) {
+            if room > 0 && usable(t) && seen.insert(t.to_lowercase()) {
+                terms.push(Term::of(t.clone()));
+                room -= 1;
             }
         }
-        (!terms.is_empty() || !pairs.is_empty()).then_some(Self { terms, pairs })
+        let mut seen = std::collections::HashSet::new();
+        let mut pairs = Vec::new();
+        for run in words.into_iter().flat_map(|(_, runs)| runs) {
+            let run: Vec<Term> = run
+                .into_iter()
+                .filter(|t| usable(t) && seen.insert(t.clone()))
+                .take(room)
+                .map(Term::of)
+                .collect();
+            if run.len() >= least_pairs.max(1) {
+                room -= run.len();
+                pairs.push(run);
+            }
+        }
+        (!terms.is_empty() || !pairs.is_empty()).then_some(Self {
+            terms,
+            pairs,
+            least: least_pairs.max(1),
+        })
     }
 
     fn indexed(&self) -> impl Iterator<Item = &str> {
@@ -1289,8 +1317,8 @@ impl Keywords {
         format!("LEFT JOIN found ON found.rowid = {alias}.rowid ")
     }
 
-    /// Whether a row has any of the terms, or two pairs of one run, in any
-    /// of `columns`; binds [`Self::any_binds`].
+    /// Whether a row has any of the terms, or enough pairs of one run, in
+    /// any of `columns`; binds [`Self::any_binds`].
     pub(crate) fn any(&self, columns: &[&str]) -> String {
         let mut any: Vec<String> = Vec::new();
         if self.indexed().next().is_some() {
@@ -1304,7 +1332,7 @@ impl Keywords {
         );
         for run in &self.pairs {
             let has: Vec<String> = run.iter().map(|t| t.has(columns)).collect();
-            any.push(format!("({}) >= 2", has.join(" + ")));
+            any.push(format!("({}) >= {}", has.join(" + "), self.least));
         }
         format!("({})", any.join(" OR "))
     }
