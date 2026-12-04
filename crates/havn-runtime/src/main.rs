@@ -596,12 +596,18 @@ async fn main() -> anyhow::Result<()> {
         // (as havn-init applied them, or as restrict_filesystem did), not
         // its database. Before the MCP servers start.
         let listed = |name: &str| {
-            std::env::var(name)
-                .ok()
-                .map(|v| v.split('
-').filter(|p| !p.is_empty()).map(PathBuf::from).collect::<Vec<_>>())
+            std::env::var(name).ok().map(|v| {
+                v.split('\n')
+                    .filter(|p| !p.is_empty())
+                    .map(PathBuf::from)
+                    .collect::<Vec<_>>()
+            })
         };
-        let (rw, ro) = match (applied, listed("HAVN_LANDLOCK_RW"), listed("HAVN_LANDLOCK_RO")) {
+        let (rw, ro) = match (
+            applied,
+            listed("HAVN_LANDLOCK_RW"),
+            listed("HAVN_LANDLOCK_RO"),
+        ) {
             (true, Some(rw), Some(ro)) => (rw, ro),
             _ => sandbox::tool_paths(&args.workspace, &allow_rw, &allow_ro),
         };
@@ -615,7 +621,9 @@ async fn main() -> anyhow::Result<()> {
         match sandbox::tool_ruleset(&rw, &ro) {
             Ok(ruleset) => {
                 sandbox::set_tool_domain(ruleset);
-                info!("tool processes and MCP servers run in Landlock domains nested under the runtime's, without its database");
+                info!(
+                    "tool processes and MCP servers run in Landlock domains nested under the runtime's, without its database"
+                );
             }
             Err(e) if matches!(e.raw_os_error(), Some(libc::ENOSYS | libc::EOPNOTSUPP)) => {
                 warn!("no Landlock: tool processes can read the environment of MCP servers")
