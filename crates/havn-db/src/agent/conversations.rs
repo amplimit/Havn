@@ -1107,45 +1107,16 @@ const SEARCH_SCOPE: &str = "(h.scope = ? OR (? AND h.scope IN (SELECT scope FROM
 const SEARCH_SELECT: &str =
     "SELECT c.id, c.channel_id AS chat, h.title, c.role, c.content, c.created_at ";
 
-/// The query for turns with any of `long` terms (matched in the trigram
-/// index) and `short` ones (as substrings), and how many of all `long +
-/// short` terms each has: binds the index's MATCH when there are long
-/// terms, the scope and owner, each short term, each term, the limit.
-fn any_sql(long: usize, short: usize) -> String {
-    let mut sql = String::new();
-    // Materialized: flattened into the join, the index would be matched
-    // again for every turn of the scope.
-    if long > 0 {
-        sql.push_str(
-            "WITH m AS MATERIALIZED (SELECT rowid, rank FROM conversations_fts \
-             WHERE conversations_fts MATCH ?) ",
-        );
+/// The words a search of past chats for any of the words of `query` looks
+/// for ([`search_chats`] with [`Terms::Any`]): its terms and the pairs of
+/// characters of its runs of Chinese or katakana; every word when it has
+/// none but little words. An excerpt of a turn found is cut around them.
+#[must_use]
+pub fn looked_for(query: &str) -> Vec<String> {
+    match Keywords::of(query, 1) {
+        Some(keywords) => keywords.texts(),
+        None => query_terms(query, Terms::Any).0,
     }
-    sql.push_str(SEARCH_SELECT);
-    sql.push_str("FROM conversations c JOIN chats h ON h.id = c.channel_id ");
-    if long > 0 {
-        sql.push_str("LEFT JOIN m ON m.rowid = c.rowid ");
-    }
-    sql.push_str("WHERE ");
-    sql.push_str(SEARCH_SCOPE);
-    let mut any: Vec<&str> = Vec::new();
-    if long > 0 {
-        any.push("m.rowid IS NOT NULL");
-    }
-    any.extend((0..short).map(|_| "c.content LIKE ? ESCAPE '\\'"));
-    sql.push_str(" AND (");
-    sql.push_str(&any.join(" OR "));
-    sql.push_str(") ORDER BY (");
-    let hits: Vec<&str> = (0..long + short)
-        .map(|_| "(c.content LIKE ? ESCAPE '\\')")
-        .collect();
-    sql.push_str(&hits.join(" + "));
-    sql.push_str(") DESC, ");
-    if long > 0 {
-        sql.push_str("COALESCE(m.rank, 0), ");
-    }
-    sql.push_str("c.created_at DESC, c.rowid DESC LIMIT ?");
-    sql
 }
 
 pub(crate) fn like_of(term: &str) -> String {
@@ -1447,16 +1418,28 @@ impl Keywords {
     fn all(&self) -> impl Iterator<Item = &Term> {
         self.terms.iter().chain(self.pairs.iter().flatten())
     }
+
+    /// The terms and pairs looked for, as written.
+    fn texts(&self) -> Vec<String> {
+        self.all()
+            .map(|t| match t {
+                Term::Indexed(t) | Term::Inside(t) | Term::Word(t) => t.clone(),
+            })
+            .collect()
+    }
 }
 
 /// The user and assistant turns of `scope`'s chats (with `owner`, of
 /// every scope the owner writes from) that have the terms of `query`
-/// ([`query_terms`]) as `terms` says, at most `limit`. With every term:
+/// as `terms` says, at most `limit`. With every term ([`query_terms`]):
 /// best matches first, newest first when no term is long enough to rank
-/// by. With any: those with more of the terms first, then by how well the
-/// longer ones match (rarer words count more), then newest. Turns of every
-/// branch count. Other scopes' chats, scheduled runs and heartbeats are
-/// not searched.
+/// by. With any, as memory is searched ([`Keywords`], issue #431): a turn
+/// is found by any of the words, or any pair of characters of a run of
+/// Chinese or katakana written without spaces; those with more of them
+/// first, then by how well the longer ones match (rarer words count more),
+/// then newest. A query of little words alone is searched for every word.
+/// Turns of every branch count. Other scopes' chats, scheduled runs and
+/// heartbeats are not searched.
 pub async fn search_chats(
     pool: &SqlitePool,
     scope: &str,
@@ -1465,7 +1448,34 @@ pub async fn search_chats(
     terms: Terms,
     limit: u32,
 ) -> Result<Vec<ChatTurn>> {
-    let (words, terms) = query_terms(query, terms);
+    if terms == Terms::Any
+        && let Some(keywords) = Keywords::of(query, 1)
+    {
+        const COLUMNS: [&str; 1] = ["c.content"];
+        let sql = format!(
+            "{}{SEARCH_SELECT}FROM conversations c JOIN chats h ON h.id = c.channel_id {}\
+             WHERE {SEARCH_SCOPE} AND {} ORDER BY {}c.created_at DESC, c.rowid DESC LIMIT ?",
+            keywords.with("conversations_fts"),
+            keywords.join("c"),
+            keywords.any(&COLUMNS),
+            keywords.order(&COLUMNS),
+        );
+        let mut q = sqlx::query_as::<_, ChatTurnRow>(sqlx::AssertSqlSafe(sql));
+        if let Some(matched) = keywords.matched() {
+            q = q.bind(matched);
+        }
+        q = q.bind(scope).bind(owner);
+        for like in keywords
+            .any_binds(COLUMNS.len())
+            .into_iter()
+            .chain(keywords.order_binds(COLUMNS.len()))
+        {
+            q = q.bind(like);
+        }
+        let rows = q.bind(limit).fetch_all(pool).await?;
+        return rows.into_iter().map(ChatTurn::try_from).collect();
+    }
+    let (words, _) = query_terms(query, terms);
     let (long, short): (Vec<&str>, Vec<&str>) = words
         .iter()
         .map(String::as_str)
@@ -1473,54 +1483,35 @@ pub async fn search_chats(
     if long.is_empty() && short.is_empty() {
         return Ok(Vec::new());
     }
-    let phrases: Vec<String> = long.iter().map(|t| phrase_of(t)).collect();
-    let rows = match terms {
-        Terms::All => {
-            let mut sql = String::from(SEARCH_SELECT);
-            if long.is_empty() {
-                sql.push_str("FROM conversations c JOIN chats h ON h.id = c.channel_id WHERE ");
-            } else {
-                sql.push_str(
-                    "FROM conversations_fts f JOIN conversations c ON c.rowid = f.rowid \
-                     JOIN chats h ON h.id = c.channel_id WHERE conversations_fts MATCH ? AND ",
-                );
-            }
-            // What webhooks brought is no one's to search (issue #236).
-            sql.push_str(SEARCH_SCOPE);
-            for _ in &short {
-                sql.push_str(" AND c.content LIKE ? ESCAPE '\\'");
-            }
-            sql.push_str(if long.is_empty() {
-                " ORDER BY c.created_at DESC, c.rowid DESC LIMIT ?"
-            } else {
-                " ORDER BY rank LIMIT ?"
-            });
-            let mut q = sqlx::query_as::<_, ChatTurnRow>(sqlx::AssertSqlSafe(sql));
-            if !long.is_empty() {
-                q = q.bind(phrases.join(" AND "));
-            }
-            q = q.bind(scope).bind(owner);
-            for term in &short {
-                q = q.bind(like_of(term));
-            }
-            q.bind(limit).fetch_all(pool).await?
-        }
-        Terms::Any => {
-            let sql = any_sql(long.len(), short.len());
-            let mut q = sqlx::query_as::<_, ChatTurnRow>(sqlx::AssertSqlSafe(sql));
-            if !long.is_empty() {
-                q = q.bind(phrases.join(" OR "));
-            }
-            q = q.bind(scope).bind(owner);
-            for term in &short {
-                q = q.bind(like_of(term));
-            }
-            for term in long.iter().chain(short.iter()) {
-                q = q.bind(like_of(term));
-            }
-            q.bind(limit).fetch_all(pool).await?
-        }
-    };
+    let mut sql = String::from(SEARCH_SELECT);
+    if long.is_empty() {
+        sql.push_str("FROM conversations c JOIN chats h ON h.id = c.channel_id WHERE ");
+    } else {
+        sql.push_str(
+            "FROM conversations_fts f JOIN conversations c ON c.rowid = f.rowid \
+             JOIN chats h ON h.id = c.channel_id WHERE conversations_fts MATCH ? AND ",
+        );
+    }
+    // What webhooks brought is no one's to search (issue #236).
+    sql.push_str(SEARCH_SCOPE);
+    for _ in &short {
+        sql.push_str(" AND c.content LIKE ? ESCAPE '\\'");
+    }
+    sql.push_str(if long.is_empty() {
+        " ORDER BY c.created_at DESC, c.rowid DESC LIMIT ?"
+    } else {
+        " ORDER BY rank LIMIT ?"
+    });
+    let mut q = sqlx::query_as::<_, ChatTurnRow>(sqlx::AssertSqlSafe(sql));
+    if !long.is_empty() {
+        let phrases: Vec<String> = long.iter().map(|t| phrase_of(t)).collect();
+        q = q.bind(phrases.join(" AND "));
+    }
+    q = q.bind(scope).bind(owner);
+    for term in &short {
+        q = q.bind(like_of(term));
+    }
+    let rows = q.bind(limit).fetch_all(pool).await?;
     rows.into_iter().map(ChatTurn::try_from).collect()
 }
 
@@ -3345,7 +3336,8 @@ mod tests {
             "no turn for the little words alone: {:?}",
             contents(&any)
         );
-        // A two-letter Latin word is no term: "IP" would be in "ship".
+        // A two-letter Latin word is looked for as a whole word: "IP" is
+        // not found in "ship".
         let ip = search_chats(&pool, "me", false, "Saltmarsh IP", Terms::Any, 10)
             .await
             .expect("search");
@@ -3393,6 +3385,32 @@ mod tests {
             contents(&possessive),
             vec!["Saltmarsh runs on a Raspberry Pi 5 in our office closet"]
         );
+        // A question written without spaces, as memory is searched (issue
+        // #431): by its pairs of characters, 出差 here; the turn with more
+        // of them first.
+        let sentence = search_chats(&pool, "me", false, "我12月那次出差去了哪里", Terms::Any, 10)
+            .await
+            .expect("search");
+        assert_eq!(
+            sentence.first().map(|t| t.content.as_str()),
+            Some("我 12 月 9 号到 12 号要去鹿特丹出差"),
+            "{:?}",
+            contents(&sentence)
+        );
+        let kept = search_chats(&pool, "me", false, "柜子里的服务器", Terms::Any, 10)
+            .await
+            .expect("search");
+        assert_eq!(contents(&kept), vec!["服务器在办公室的柜子里"]);
+        // A pair with a particle says nothing: 天的 and 改到 are not
+        // looked for.
+        let particles = search_chats(&pool, "me", false, "明天的会议改到下午了吗", Terms::Any, 10)
+            .await
+            .expect("search");
+        assert!(particles.is_empty(), "{:?}", contents(&particles));
+        // An excerpt is cut around what was looked for: the pairs too.
+        let looked = looked_for("我12月那次出差去了哪里");
+        assert!(looked.contains(&"出差".to_string()), "{looked:?}");
+        assert_eq!(looked_for("where is it"), ["where", "is", "it"]);
     }
 
     #[test]
