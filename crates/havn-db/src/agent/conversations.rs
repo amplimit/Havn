@@ -1481,7 +1481,7 @@ impl Keywords {
 /// every scope the owner writes from) that have the terms of `query`
 /// as `terms` says, at most `limit`. With every term ([`query_terms`]):
 /// best matches first, newest first when no term is long enough to rank
-/// by. With any, as memory is searched ([`Keywords`], issue #431): a turn
+/// by. With any, as memory is searched (issue #431): a turn
 /// is found by any of the words, or any pair of characters of a run of
 /// Chinese or katakana written without spaces; those with more of them
 /// first, then by how well the longer ones match (rarer words count more),
