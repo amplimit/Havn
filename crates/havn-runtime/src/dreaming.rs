@@ -864,7 +864,8 @@ async fn turns_about(
             "",
             true,
             &value_query.join(" "),
-            conversations::Terms::Any,
+            // Its words, not their pairs: the turns are checked by words.
+            conversations::Terms::Words,
             // More than kept: those with one common word alone are left.
             SEARCH_LIMIT * 4,
         )
@@ -3210,6 +3211,41 @@ mod tests {
         conversations::heartbeat_chat(pool, "webchat:1", "Kestrel")
             .await
             .expect("chat")
+    }
+
+    /// A fact's value written in Chinese without spaces finds the turns
+    /// that share its words, not crowded out by turns that share only
+    /// pairs of its characters, which the check by words leaves out.
+    #[tokio::test]
+    async fn a_chinese_value_finds_its_turns_by_words_not_pairs() {
+        let pool = connect_in_memory().await.expect("db");
+        let chat = owner_chat(&pool).await;
+        for n in 0..30 {
+            said(
+                &pool,
+                &chat,
+                Role::User,
+                &format!("服务器在办公室的柜子里，第 {n} 台"),
+            )
+            .await;
+        }
+        let moved = said(
+            &pool,
+            &chat,
+            Role::User,
+            "Kestrel moved to Postgres 17 last week",
+        )
+        .await;
+        let turns = turns_about(
+            &pool,
+            &[],
+            &[],
+            "Kestrel 用 Postgres 16，部署在办公室柜子里的服务器上",
+            100_000,
+        )
+        .await
+        .expect("turns");
+        assert!(turns.iter().any(|t| t.id == moved), "{turns:?}");
     }
 
     fn shown(id: &str, chat: &str, role: Role, text: &str) -> ChatTurn {

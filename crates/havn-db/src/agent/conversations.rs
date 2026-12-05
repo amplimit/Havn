@@ -1097,8 +1097,13 @@ pub enum Terms {
     /// Those with every term of the query, as a search box does.
     All,
     /// Those with any, those that match best first (issue #338): an agent
-    /// asks in words a turn need not all have.
+    /// asks in words a turn need not all have. A run of Chinese or katakana
+    /// written without spaces is also looked for by its pairs of characters.
     Any,
+    /// Those with any of the words, not the pairs of characters a sentence
+    /// without spaces is cut into: for a search whose turns are then checked
+    /// word by word (dreaming), which a pair alone would not pass.
+    Words,
 }
 
 const SEARCH_SCOPE: &str = "(h.scope = ? OR (? AND h.scope IN (SELECT scope FROM owner_scopes))) \
@@ -1272,20 +1277,24 @@ impl Term {
             .iter()
             .map(|c| match self {
                 Self::Indexed(_) | Self::Inside(_) => format!("{c} LIKE ? ESCAPE '\\'"),
-                Self::Word(_) => format!("(' ' || lower({c}) || ' ') GLOB ?"),
+                // LIKE first: most rows do not have it at all, and are not
+                // copied and folded to be looked at as words.
+                Self::Word(_) => {
+                    format!("({c} LIKE ? ESCAPE '\\' AND (' ' || lower({c}) || ' ') GLOB ?)")
+                }
             })
             .collect();
         format!("({})", each.join(" OR "))
     }
 
     /// What [`Self::has`] binds, for `columns` columns.
-    fn binds(&self, columns: usize) -> impl Iterator<Item = String> {
-        let pattern = match self {
-            Self::Indexed(t) | Self::Inside(t) => like_of(t),
+    fn binds(&self, columns: usize) -> Vec<String> {
+        let patterns = match self {
+            Self::Indexed(t) | Self::Inside(t) => vec![like_of(t)],
             // Only ASCII letters and digits: nothing in it is special to GLOB.
-            Self::Word(t) => format!("*[^a-z0-9]{t}[^a-z0-9]*"),
+            Self::Word(t) => vec![like_of(t), format!("*[^a-z0-9]{t}[^a-z0-9]*")],
         };
-        std::iter::repeat_n(pattern, columns)
+        std::iter::repeat_n(patterns, columns).flatten().collect()
     }
 }
 
@@ -1354,6 +1363,22 @@ impl Keywords {
         })
     }
 
+    /// `words` as they are, none cut into pairs; none when there are none.
+    fn words(words: &[String]) -> Option<Self> {
+        let terms: Vec<Term> = words
+            .iter()
+            .filter(|t| !t.is_empty() && t.chars().count() <= MOST_CHARS)
+            .take(MOST_TERMS)
+            .cloned()
+            .map(Term::of)
+            .collect();
+        (!terms.is_empty()).then_some(Self {
+            terms,
+            pairs: Vec::new(),
+            least: 1,
+        })
+    }
+
     fn indexed(&self) -> impl Iterator<Item = &str> {
         self.terms.iter().filter_map(|t| match t {
             Term::Indexed(t) => Some(t.as_str()),
@@ -1395,7 +1420,12 @@ impl Keywords {
         );
         for run in &self.pairs {
             let has: Vec<String> = run.iter().map(|t| t.has(columns)).collect();
-            any.push(format!("({}) >= {}", has.join(" + "), self.least));
+            // One pair is enough: SQLite stops at the first a row has.
+            if self.least == 1 {
+                any.extend(has);
+            } else {
+                any.push(format!("({}) >= {}", has.join(" + "), self.least));
+            }
         }
         format!("({})", any.join(" OR "))
     }
@@ -1455,7 +1485,8 @@ impl Keywords {
 /// is found by any of the words, or any pair of characters of a run of
 /// Chinese or katakana written without spaces; those with more of them
 /// first, then by how well the longer ones match (rarer words count more),
-/// then newest. A query of little words alone is searched for every word.
+/// then newest; with [`Terms::Words`] the same, without the pairs. A query
+/// of little words alone is searched for every word.
 /// Turns of every branch count. Other scopes' chats, scheduled runs and
 /// heartbeats are not searched.
 pub async fn search_chats(
@@ -1466,9 +1497,17 @@ pub async fn search_chats(
     terms: Terms,
     limit: u32,
 ) -> Result<Vec<ChatTurn>> {
-    if terms == Terms::Any
-        && let Some(keywords) = Keywords::of(query, 1)
-    {
+    let keywords = match terms {
+        Terms::All => None,
+        Terms::Any => Keywords::of(query, 1),
+        // The words left when little words are taken out; a query of
+        // little words alone is searched for every word, below.
+        Terms::Words => match query_terms(query, Terms::Any) {
+            (words, Terms::Any) => Keywords::words(&words),
+            _ => None,
+        },
+    };
+    if let Some(keywords) = keywords {
         let mut q = sqlx::query_as::<_, ChatTurnRow>(sqlx::AssertSqlSafe(any_sql(&keywords)));
         if let Some(matched) = keywords.matched() {
             q = q.bind(matched);
@@ -3410,16 +3449,43 @@ mod tests {
             .await
             .expect("search");
         assert_eq!(contents(&kept), vec!["服务器在办公室的柜子里"]);
-        // A pair with a particle says nothing: 天的 and 改到 are not
-        // looked for.
-        let particles = search_chats(&pool, "me", false, "明天的会议改到下午了吗", Terms::Any, 10)
-            .await
-            .expect("search");
-        assert!(particles.is_empty(), "{:?}", contents(&particles));
         // An excerpt is cut around what was looked for: the pairs too.
         let looked = looked_for("我12月那次出差去了哪里");
         assert!(looked.contains(&"出差".to_string()), "{looked:?}");
         assert_eq!(looked_for("where is it"), ["where", "is", "it"]);
+    }
+
+    /// A search of past chats for any word (issue #431): a short Latin word
+    /// is a whole word, a pair with a particle is not looked for, and a
+    /// search by words alone, as dreaming's, takes no pairs.
+    #[tokio::test]
+    async fn short_words_particles_and_pairs_in_a_search_of_past_chats() {
+        let pool = connect_in_memory().await.expect("connect");
+        for text in [
+            "ship it today",
+            "the IP is 10.0.0.5",
+            "今天的天气很好",
+            "服务很好",
+        ] {
+            say(&pool, "me", &chat(1), Role::User, text).await;
+        }
+        let ip = search_chats(&pool, "me", false, "IP", Terms::Any, 10)
+            .await
+            .expect("search");
+        assert_eq!(contents(&ip), vec!["the IP is 10.0.0.5"]);
+        // 天的 is in 今天的天气很好, but a pair with 的 says nothing.
+        let particles = search_chats(&pool, "me", false, "明天的会议改到下午了吗", Terms::Any, 10)
+            .await
+            .expect("search");
+        assert!(particles.is_empty(), "{:?}", contents(&particles));
+        let pairs = search_chats(&pool, "me", false, "服务器在办公室", Terms::Any, 10)
+            .await
+            .expect("search");
+        assert_eq!(contents(&pairs), vec!["服务很好"], "by the pair 服务");
+        let words = search_chats(&pool, "me", false, "服务器在办公室", Terms::Words, 10)
+            .await
+            .expect("search");
+        assert!(words.is_empty(), "{:?}", contents(&words));
     }
 
     #[test]

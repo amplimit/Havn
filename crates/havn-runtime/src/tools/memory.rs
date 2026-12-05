@@ -751,12 +751,13 @@ impl Tool for ConversationSearchTool {
          including turns no longer in the conversation you see, and their \
          titles. A turn is found when it has any word of `query`, those with \
          more of them and rarer ones first, so give the names and distinctive \
-         words of what you look for: words such as \"the\", \"where\" or \"在\" and \
-         Latin words under three letters (\"IP\", not numbers) are left out when it has others, \
-         and a query of nothing else needs every word. A title must have every \
-         word. Words of three or more characters match \
-         anywhere inside text, so for Chinese or Japanese give a few words \
-         rather than a whole sentence. Returns up \
+         words of what you look for: words such as \"the\", \"where\" or \"在\" are \
+         left out when it has others, and a query of nothing else needs every \
+         word. A Latin word or number under three letters (\"IP\", \"12\") is \
+         found as a whole word; longer words match anywhere inside text. \
+         Chinese or Japanese written without spaces is also found by its \
+         pairs of characters, though a few words still find best. A title \
+         must have every word. Returns up \
          to 10 turns with their chat title, date and turn id. Pass `turn` \
          (an id from a result) instead to read the turns around it."
     }
@@ -929,7 +930,16 @@ pub(crate) fn excerpt(content: &str, terms: &[&str], max: usize) -> String {
             if term.is_empty() {
                 return None;
             }
-            lower.windows(term.len()).position(|w| w == term.as_slice())
+            // A Latin word or number under three letters is found as a
+            // whole word ("ip" not inside "ship"), as the search finds it.
+            let whole = term.len() < 3 && term.iter().all(char::is_ascii_alphanumeric);
+            let apart = |at: Option<&char>| at.is_none_or(|c| !c.is_ascii_alphanumeric());
+            lower.windows(term.len()).enumerate().position(|(i, w)| {
+                w == term.as_slice()
+                    && (!whole
+                        || (apart(i.checked_sub(1).and_then(|b| lower.get(b)))
+                            && apart(lower.get(i + term.len()))))
+            })
         })
         .min()
         .unwrap_or(0);
@@ -1770,5 +1780,13 @@ mod tests {
         );
         assert!(cut.contains("Needle here"), "{cut}");
         assert_eq!(excerpt("short", &["x"], 30), "short");
+        // A short word is found where it stands alone, not inside another.
+        let text = format!(
+            "ship it{} the IP is 10.0.0.5{}",
+            "a".repeat(500),
+            "b".repeat(500)
+        );
+        let cut = excerpt(&text, &["ip"], 30);
+        assert!(cut.contains("IP is"), "{cut}");
     }
 }
