@@ -1107,6 +1107,24 @@ const SEARCH_SCOPE: &str = "(h.scope = ? OR (? AND h.scope IN (SELECT scope FROM
 const SEARCH_SELECT: &str =
     "SELECT c.id, c.channel_id AS chat, h.title, c.role, c.content, c.created_at ";
 
+/// What a search of past chats looks in for a query's words.
+const TURN_COLUMNS: [&str; 1] = ["c.content"];
+
+/// The query for turns with any of `keywords`, those with more of them
+/// first: binds [`Keywords::matched`] when there are longer terms, the
+/// scope and owner, [`Keywords::any_binds`], [`Keywords::order_binds`], the
+/// limit.
+fn any_sql(keywords: &Keywords) -> String {
+    format!(
+        "{}{SEARCH_SELECT}FROM conversations c JOIN chats h ON h.id = c.channel_id {}\
+         WHERE {SEARCH_SCOPE} AND {} ORDER BY {}c.created_at DESC, c.rowid DESC LIMIT ?",
+        keywords.with("conversations_fts"),
+        keywords.join("c"),
+        keywords.any(&TURN_COLUMNS),
+        keywords.order(&TURN_COLUMNS),
+    )
+}
+
 /// The words a search of past chats for any of the words of `query` looks
 /// for ([`search_chats`] with [`Terms::Any`]): its terms and the pairs of
 /// characters of its runs of Chinese or katakana; every word when it has
@@ -1451,24 +1469,15 @@ pub async fn search_chats(
     if terms == Terms::Any
         && let Some(keywords) = Keywords::of(query, 1)
     {
-        const COLUMNS: [&str; 1] = ["c.content"];
-        let sql = format!(
-            "{}{SEARCH_SELECT}FROM conversations c JOIN chats h ON h.id = c.channel_id {}\
-             WHERE {SEARCH_SCOPE} AND {} ORDER BY {}c.created_at DESC, c.rowid DESC LIMIT ?",
-            keywords.with("conversations_fts"),
-            keywords.join("c"),
-            keywords.any(&COLUMNS),
-            keywords.order(&COLUMNS),
-        );
-        let mut q = sqlx::query_as::<_, ChatTurnRow>(sqlx::AssertSqlSafe(sql));
+        let mut q = sqlx::query_as::<_, ChatTurnRow>(sqlx::AssertSqlSafe(any_sql(&keywords)));
         if let Some(matched) = keywords.matched() {
             q = q.bind(matched);
         }
         q = q.bind(scope).bind(owner);
         for like in keywords
-            .any_binds(COLUMNS.len())
+            .any_binds(TURN_COLUMNS.len())
             .into_iter()
-            .chain(keywords.order_binds(COLUMNS.len()))
+            .chain(keywords.order_binds(TURN_COLUMNS.len()))
         {
             q = q.bind(like);
         }
@@ -3458,16 +3467,18 @@ mod tests {
     #[tokio::test]
     async fn an_any_search_matches_the_index_once() {
         let pool = connect_in_memory().await.expect("connect");
+        // A longer word, matched in the index, and a shorter one.
+        let keywords = Keywords::of("server 出差", 1).expect("terms");
         let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "EXPLAIN QUERY PLAN {}",
-            any_sql(1, 1)
+            any_sql(&keywords)
         )))
         .bind("\"server\"")
         .bind("me")
         .bind(false)
-        .bind("%x%")
+        .bind("%出差%")
         .bind("%server%")
-        .bind("%x%")
+        .bind("%出差%")
         .bind(10)
         .fetch_all(&pool)
         .await
