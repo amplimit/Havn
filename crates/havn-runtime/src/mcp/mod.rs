@@ -408,8 +408,33 @@ fn server_command(binary: &str, workspace: &std::path::Path) -> Command {
 /// environment, as #132 keeps it from doing through `HOME`. A server that
 /// keeps files of its own (an index) or works on the agent's is told where
 /// the workspace is in `HAVN_WORKSPACE` (issue #429).
+/// The workspace's path is made absolute, as the server does not start
+/// where it would be resolved.
 fn in_place(command: &mut Command, workspace: &std::path::Path) {
+    let workspace = std::path::absolute(workspace).unwrap_or_else(|_| workspace.to_path_buf());
     command.current_dir("/").env(WORKSPACE_ENV, workspace);
+}
+
+/// Add `env`, a server's settings, to `command`'s environment, each value
+/// resolved (`secret:<name>`); but not `HAVN_WORKSPACE`, the runtime's to
+/// say, which is left out with a warning.
+fn add_env(
+    command: &mut Command,
+    server: &str,
+    env: &std::collections::HashMap<String, String>,
+) -> anyhow::Result<()> {
+    for (k, v) in env {
+        if k == WORKSPACE_ENV {
+            warn!(
+                server,
+                "its env sets {WORKSPACE_ENV}, which the runtime sets: left out"
+            );
+            continue;
+        }
+        let value = crate::secrets::resolve(v).map_err(|e| anyhow::anyhow!("env {k}: {e}"))?;
+        command.env(k, value);
+    }
+    Ok(())
 }
 
 /// Spawn one MCP server, do the handshake, list its tools.
@@ -442,14 +467,7 @@ async fn spawn_one(
              in the agent's MCP settings"
         );
     }
-    for (k, v) in &cfg.env {
-        // The workspace is the runtime's to say.
-        if k == WORKSPACE_ENV {
-            continue;
-        }
-        let value = crate::secrets::resolve(v).map_err(|e| anyhow::anyhow!("env {k}: {e}"))?;
-        command.env(k, value);
-    }
+    add_env(&mut command, name, &cfg.env)?;
     // The owner's chats (issue #429) only for a server the agent's own
     // settings define: a role's, which a team admin writes, never gets them.
     let chats = if cfg.chats {
@@ -742,6 +760,42 @@ mod tests {
                 .as_std()
                 .get_program(),
             "/usr/share/havn/mcp-servers/search"
+        );
+        // A workspace given relative to the runtime's directory is told as
+        // a path from `/`.
+        let told = server_command("search", std::path::Path::new("agents/a/workspace"));
+        let told = told
+            .as_std()
+            .get_envs()
+            .find(|(k, _)| *k == WORKSPACE_ENV)
+            .and_then(|(_, v)| v)
+            .map(std::path::PathBuf::from)
+            .expect("told");
+        assert!(told.is_absolute(), "{}", told.display());
+        assert!(told.ends_with("agents/a/workspace"));
+    }
+
+    /// A server's env cannot say where the workspace is: the runtime does.
+    #[test]
+    fn a_servers_env_does_not_set_the_workspace() {
+        let mut command = server_command("search", std::path::Path::new("/srv/ws"));
+        let env = std::collections::HashMap::from([
+            (WORKSPACE_ENV.to_string(), "/elsewhere".to_string()),
+            ("MODE".to_string(), "fast".to_string()),
+        ]);
+        add_env(&mut command, "search", &env).expect("env");
+        let envs: std::collections::HashMap<_, _> = command
+            .as_std()
+            .get_envs()
+            .map(|(k, v)| (k.to_owned(), v.map(std::ffi::OsStr::to_owned)))
+            .collect();
+        assert_eq!(
+            envs[std::ffi::OsStr::new(WORKSPACE_ENV)].as_deref(),
+            Some(std::ffi::OsStr::new("/srv/ws"))
+        );
+        assert_eq!(
+            envs[std::ffi::OsStr::new("MODE")].as_deref(),
+            Some(std::ffi::OsStr::new("fast"))
         );
     }
 
