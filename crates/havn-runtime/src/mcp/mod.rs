@@ -265,7 +265,7 @@ impl McpServers {
     /// agent boots regardless. Sequential spawn (not parallel) keeps
     /// log lines coherent and limits transient resource pressure on
     /// underpowered hosts.
-    pub async fn start(policy: &Policy, db: &SqlitePool) -> Self {
+    pub async fn start(policy: &Policy, db: &SqlitePool, workspace: &std::path::Path) -> Self {
         if !policy.permissions.can_use_mcp {
             return Self::empty();
         }
@@ -323,7 +323,7 @@ impl McpServers {
                     });
                     continue;
                 }
-                spawn_one(name, cfg, db).await
+                spawn_one(name, cfg, db, workspace).await
             };
             match started {
                 Ok(client) => {
@@ -390,14 +390,23 @@ async fn connect_remote(
     })
 }
 
+/// The command that starts server binary `binary`, in the agent's
+/// workspace, as its tools are: a server that keeps files of its own (an
+/// index) or works on the agent's finds it there.
+fn server_command(binary: &str, workspace: &std::path::Path) -> Command {
+    let mut command = Command::new(format!("{MCP_SERVERS_DIR}/{binary}"));
+    command.current_dir(workspace);
+    command
+}
+
 /// Spawn one MCP server, do the handshake, list its tools.
 async fn spawn_one(
     name: &str,
     cfg: &McpServerConfig,
     db: &SqlitePool,
+    workspace: &std::path::Path,
 ) -> anyhow::Result<McpClient> {
-    let bin_path = format!("{MCP_SERVERS_DIR}/{}", cfg.binary);
-    let mut command = Command::new(&bin_path);
+    let mut command = server_command(&cfg.binary, workspace);
     #[cfg(target_os = "linux")]
     if crate::sandbox::has_tool_home() {
         command.env("HOME", crate::sandbox::MCP_HOME);
@@ -687,10 +696,21 @@ mod tests {
             ..Default::default()
         };
         let db = havn_db::agent::connect_in_memory().await.expect("db");
-        let Err(e) = spawn_one("gh", &cfg, &db).await else {
+        let Err(e) = spawn_one("gh", &cfg, &db, &std::env::temp_dir()).await else {
             panic!("a role's server started with the owner's secret");
         };
         assert!(e.to_string().contains("role"), "{e}");
+    }
+
+    #[test]
+    fn a_server_starts_in_the_agents_workspace() {
+        let workspace = std::path::Path::new("/srv/agents/a/workspace");
+        let command = server_command("search", workspace);
+        assert_eq!(command.as_std().get_current_dir(), Some(workspace));
+        assert_eq!(
+            command.as_std().get_program(),
+            "/usr/share/havn/mcp-servers/search"
+        );
     }
 
     #[tokio::test]
@@ -701,7 +721,7 @@ mod tests {
             ..Default::default()
         };
         let db = havn_db::agent::connect_in_memory().await.expect("db");
-        let Err(e) = spawn_one("search", &cfg, &db).await else {
+        let Err(e) = spawn_one("search", &cfg, &db, &std::env::temp_dir()).await else {
             panic!("a role's server started with the owner's chats");
         };
         assert!(e.to_string().contains("chats"), "{e}");
@@ -848,7 +868,7 @@ mod tests {
             },
         );
         let db = havn_db::agent::connect_in_memory().await.expect("db");
-        let s = McpServers::start(&p, &db).await;
+        let s = McpServers::start(&p, &db, &std::env::temp_dir()).await;
         assert!(s.is_empty());
     }
 
@@ -867,7 +887,7 @@ mod tests {
             },
         );
         let db = havn_db::agent::connect_in_memory().await.expect("db");
-        let s = McpServers::start(&p, &db).await;
+        let s = McpServers::start(&p, &db, &std::env::temp_dir()).await;
         assert!(s.is_empty());
     }
 
@@ -885,7 +905,7 @@ mod tests {
             },
         );
         let db = havn_db::agent::connect_in_memory().await.expect("db");
-        let s = McpServers::start(&p, &db).await;
+        let s = McpServers::start(&p, &db, &std::env::temp_dir()).await;
         // Spawn failed → the server is not in the map. No panic.
         assert!(s.is_empty());
     }
