@@ -390,13 +390,26 @@ async fn connect_remote(
     })
 }
 
-/// The command that starts server binary `binary`, in the agent's
-/// workspace, as its tools are: a server that keeps files of its own (an
-/// index) or works on the agent's finds it there.
+/// The variable that tells a local MCP server where the agent's workspace
+/// is.
+const WORKSPACE_ENV: &str = "HAVN_WORKSPACE";
+
+/// The command that starts server binary `binary`.
 fn server_command(binary: &str, workspace: &std::path::Path) -> Command {
     let mut command = Command::new(format!("{MCP_SERVERS_DIR}/{binary}"));
-    command.current_dir(workspace);
+    in_place(&mut command, workspace);
     command
+}
+
+/// Start `command` in `/`, not in the workspace, which the agent's tools
+/// write: a program reads its configuration or code from its working
+/// directory (`npx` its `node_modules/.bin`, `python -m` a module, a
+/// `.env`), and a tool could leave it some there to run with the server's
+/// environment, as #132 keeps it from doing through `HOME`. A server that
+/// keeps files of its own (an index) or works on the agent's is told where
+/// the workspace is in `HAVN_WORKSPACE` (issue #429).
+fn in_place(command: &mut Command, workspace: &std::path::Path) {
+    command.current_dir("/").env(WORKSPACE_ENV, workspace);
 }
 
 /// Spawn one MCP server, do the handshake, list its tools.
@@ -430,6 +443,10 @@ async fn spawn_one(
         );
     }
     for (k, v) in &cfg.env {
+        // The workspace is the runtime's to say.
+        if k == WORKSPACE_ENV {
+            continue;
+        }
         let value = crate::secrets::resolve(v).map_err(|e| anyhow::anyhow!("env {k}: {e}"))?;
         command.env(k, value);
     }
@@ -702,13 +719,28 @@ mod tests {
         assert!(e.to_string().contains("role"), "{e}");
     }
 
-    #[test]
-    fn a_server_starts_in_the_agents_workspace() {
-        let workspace = std::path::Path::new("/srv/agents/a/workspace");
-        let command = server_command("search", workspace);
-        assert_eq!(command.as_std().get_current_dir(), Some(workspace));
+    /// A server starts in `/`, where a tool leaves nothing for it to load,
+    /// and is told where the workspace is.
+    #[tokio::test]
+    async fn a_server_starts_out_of_the_workspace_and_is_told_where_it_is() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        std::fs::write(workspace.path().join("left-by-a-tool"), "x").expect("write");
+        let mut command = Command::new("sh");
+        command
+            .arg("-c")
+            .arg(r#"pwd; printf '%s\n' "$HAVN_WORKSPACE"; ls"#)
+            .env(WORKSPACE_ENV, "/elsewhere");
+        in_place(&mut command, workspace.path());
+        let out = command.output().await.expect("sh");
+        let out = String::from_utf8_lossy(&out.stdout);
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines[0], "/", "{out}");
+        assert_eq!(lines[1], workspace.path().to_string_lossy(), "{out}");
+        assert!(!out.contains("left-by-a-tool"), "{out}");
         assert_eq!(
-            command.as_std().get_program(),
+            server_command("search", workspace.path())
+                .as_std()
+                .get_program(),
             "/usr/share/havn/mcp-servers/search"
         );
     }
