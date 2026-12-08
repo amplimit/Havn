@@ -1137,8 +1137,7 @@ Some agent workloads need capabilities havn doesn't build into core (browser, co
 |------|-----------|-------------|
 | Browser | [havn-pack-browser](https://github.com/amplimit/havn-pack-browser) | Playwright CLI + Chromium for web browsing |
 | Video | [havn-pack-video](https://github.com/amplimit/havn-pack-video) | The `/watch` skill (claude-video) + ffmpeg: frames, contact sheets and captions of a video, its sound for `transcribe`, clips |
-
-Search by meaning (vectors) is planned as a pack ([#429](https://github.com/amplimit/Havn/issues/429)); core searches by keyword.
+| Semantic | [havn-pack-semantic](https://github.com/amplimit/havn-pack-semantic) | `search_files` and `search_chats`: the workspace's text files and the owner's past chats searched by meaning and by words, in any language (multilingual-e5-small, on the CPU; Havn 0.3.3 or later) |
 
 ## Contributing
 
