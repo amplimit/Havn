@@ -321,7 +321,7 @@ havn 是**基础设施，而不是 SaaS**。判断标准：这件事是否需要
 - Agent 运行在隔离的 Linux 命名空间（PID、mount、network、user）中，并启用 Landlock LSM 和 seccomp-bpf 系统调用过滤
 - Agent 运行时、其工具和 MCP 服务器不持有任何 capability，也无法通过 exec 重新获得。在 Agent 自己的网络命名空间中，它们仍可使用 `localhost`（在无出站网络时也可以）、`ping`，以及绑定 1024 以下的端口；绑定进 Agent 的宿主机目录均为 `nosuid`，因此其中的 setuid 位和文件 capability 不会生效。
 - 网关以 root 运行时，每个 Agent 以独立的宿主机 uid 和 gid 运行（从 `0x71000000` 起分配，永不复用；若在映射 id 较少的容器内，则从其映射的 65535 以上 id 的中段开始），且没有附加组：Agent 的 root 不是宿主机的 root。Agent 拥有自己的工作区——0.1.7 之前的网关会把工作区留给 root，这类工作区会在 Agent 下次启动时移交（之后以 root 身份复制进工作区的文件不会移交：请将其 `chown` 给工作区的属主）——并且只有 root 能进入工作区的上级目录，因此其他宿主机用户都无法接触 Agent 设为 setuid 的文件。读写型 `extra_mounts` 目录只有在其权限或 ACL 允许该 uid 写入时，Agent 才能写入；Agent 在其中创建的文件归其 uid 所有
-- 宿主机 `/usr` 下安装的程序以只读方式对 Agent 可用。对于宿主机的 `/etc` 和 `/var`，Agent 能看到 `/etc/ssl/certs`；有出站网络时还能看到一个生成的 `/etc/resolv.conf`；此外，以只读方式、且仅在存在时，能看到已安装程序运行时读取的目录：`/etc/alternatives`（Debian 和 Ubuntu 上 `java`、`cc`、`awk` 等命令背后的链接）、`/etc/fonts`、`/etc/groff`、`/etc/libreoffice`、`/etc/perl`、`/etc/python3`、`/etc/python3.*`、`/etc/texmf`、`/etc/java-*`、`/etc/ImageMagick-*`、`/var/lib/ghostscript` 和 `/var/lib/texmf`。针对这些路径之一的 `extra_mounts` 条目会替换默认挂载。Shell 命令和其他工具进程的 `HOME` 位于 Agent 工作区的 `.havn/home`（已被 git 忽略）。MCP 服务器的 `HOME=/nonexistent`，除非其 `env` 另行设置，因此工具留在其 home 中的任何东西都不会在 MCP 服务器中运行
+- 宿主机 `/usr` 下安装的程序以只读方式对 Agent 可用。对于宿主机的 `/etc` 和 `/var`，Agent 能看到 `/etc/ssl/certs`；有出站网络时还能看到一个生成的 `/etc/resolv.conf`；此外，以只读方式、且仅在存在时，能看到已安装程序运行时读取的目录：`/etc/alternatives`（Debian 和 Ubuntu 上 `java`、`cc`、`awk` 等命令背后的链接）、`/etc/fonts`、`/etc/groff`、`/etc/libreoffice`、`/etc/perl`、`/etc/python3`、`/etc/python3.*`、`/etc/texmf`、`/etc/java-*`、`/etc/ImageMagick-*`、`/var/lib/ghostscript` 和 `/var/lib/texmf`。针对这些路径之一的 `extra_mounts` 条目会替换默认挂载。Shell 命令和其他工具进程的 `HOME` 位于 Agent 工作区的 `.havn/home`（已被 git 忽略）。MCP 服务器的 `HOME=/nonexistent`，除非其 `env` 另行设置，并在 `/` 中启动，因此工具留在其 home 或工作区中的任何东西都不会在 MCP 服务器中运行
 - 如果 Landlock 不可用（需要内核 5.13+，且 `lsm=` 列表中包含 `landlock`；`havn doctor` 会检查），Agent 不会启动。若仍要在这类内核上运行不受文件系统限制的 Agent，请以 `HAVN_ALLOW_NO_LANDLOCK=1` 启动网关
 - Agent 无法创建 user 命名空间（带 `CLONE_NEWUSER` 的 `unshare`/`clone` 会以 `EPERM` 失败；`clone3` 返回 `ENOSYS`，调用方因而回退到 `clone`），这样 user 命名空间向非特权进程开放的那部分内核代码就不在其可及范围内。工作负载需要嵌套 user 命名空间的能力包（如 Chromium 的沙箱）需要设置 `[seccomp] allow_extra = ["user_namespaces"]`
 - 工具启动的每个进程（Shell 命令，以及用于自动提交的 git）都运行在嵌套于运行时之下的 Landlock 域中，因此无法读取 MCP 服务器（它们留在运行时的域中）的环境变量或内存，也无法读取其 `/proc/<pid>/fd` 和 `cwd`。但它仍能看到这些进程的命令行（通过 `env` 而不是 `args` 向 MCP 服务器传递密钥，最好写成 `secret:<name>`；参见[工具密钥](#secrets-for-tools)），并且可以读写任一 MCP 服务器 `extra_paths_rw`/`extra_paths_ro` 下的文件——Agent 的每个进程都能使用这些路径。MCP 服务器代表 Agent 运行的代码（例如运行 Agent 仓库中钩子的 git 服务器、执行命令的服务器）留在运行时的域中，因此不要把这类服务器与持有密钥的服务器同时分配给同一个 Agent。每次工具调用都有独立的域：命令无法读取先前调用遗留运行的进程的上述 `/proc` 条目，不过 `ps`、`kill` 和 `pkill` 仍然可用
@@ -421,12 +421,13 @@ Agent 可以使用 MCP（Model Context Protocol）服务器提供的工具：运
 ```
 
 - `binary` 是该目录中的文件名，不能是路径（不含 `/` 或 `..`）。
-- `args` 原样传给二进制文件，不经过 Shell；`env` 会添加到其环境变量中。密钥请通过 `env` 而不是 `args` 传递（参见[安全模型](#security-model)），写成 `secret:<name>`：即 Agent 名为该名称的密钥，由其所有者设置（参见[工具密钥](#secrets-for-tools)），在服务器启动时解析。所需密钥尚未设置的服务器不会启动（Agent 日志中的警告会指明是哪一个）。只有 Agent 自身设置中按其实际运行方式定义的服务器才会解析引用：多用户模式下，服务器按所有者角色的设置运行，而角色由团队管理员编写；`env` 引用了密钥的这类服务器，只有当 Agent 自己对它的条目与之相同（二进制文件、参数、`env` 和路径）时才能获得密钥，否则不会启动，Agent 的 **Secrets** 区域会注明。以 `secret:` 开头的 `env` 值都是引用，0.2.15 之前设置的服务器也是如此：不是 `secret:<name>` 形式的值，在保存策略或 Agent 的 MCP 设置时会被拒绝。
+- `args` 原样传给二进制文件，不经过 Shell；`env` 会添加到其环境变量中，但 `HAVN_WORKSPACE` 除外，它由运行时设置。密钥请通过 `env` 而不是 `args` 传递（参见[安全模型](#security-model)），写成 `secret:<name>`：即 Agent 名为该名称的密钥，由其所有者设置（参见[工具密钥](#secrets-for-tools)），在服务器启动时解析。所需密钥尚未设置的服务器不会启动（Agent 日志中的警告会指明是哪一个）。只有 Agent 自身设置中按其实际运行方式定义的服务器才会解析引用：多用户模式下，服务器按所有者角色的设置运行，而角色由团队管理员编写；`env` 引用了密钥的这类服务器，只有当 Agent 自己对它的条目与之相同（二进制文件、参数、`env` 和路径）时才能获得密钥，否则不会启动，Agent 的 **Secrets** 区域会注明。以 `secret:` 开头的 `env` 值都是引用，0.2.15 之前设置的服务器也是如此：不是 `secret:<name>` 形式的值，在保存策略或 Agent 的 MCP 设置时会被拒绝。
 - 服务器启用期间，`extra_paths_rw` 和 `extra_paths_ro` 会被加入 Agent 每个进程（包括其自身工具）的 Landlock 允许列表；不存在的路径会被跳过。
 - `timeout_seconds`（默认 60）限制每次工具调用的时长；超时的调用会向 Agent 返回错误。
 - `enabled: false` 保留该条目但不运行服务器。
+- `chats: true` 让本地服务器获得所有者的聊天，供搜索这些聊天的服务器使用（issue #429），例如能力包中的服务器。聊天内容不会写入任何工具能读取的文件：服务器启动时以一个 socket pair 的一端作为描述符 3（`HAVN_CHATS_FD=3`），Agent 的其他进程都没有它（服务器自己的子进程会继承它，除非服务器将其标记为 close-on-exec），服务器在其上发出请求，每个请求和每个回答各占一行 JSON：`{"op": "chats"}` 返回所有者的聊天，即 `conversation_search` 为所有者搜索的那些聊天（群聊和 Webhook 除外），每个带有 `id`、`title`、轮数 `turns` 和最后一轮的 id `last`；`{"op": "turns", "chat": "<id>", "after": "<turn id>", "limit": 100}` 返回一个聊天的轮次，包括对方的和 Agent 的，从旧到新，给出 `after` 时从它之后开始，最多 `limit` 轮（上限 500）和 4 MiB 文本（第一轮不受此限），每轮带有 `id`、`time`、`role` 和 `text`，不属于所有者的聊天一轮也不返回；`{"op": "key"}` 返回一个 32 字节的随机密钥（十六进制），归该服务器所有并保存在 Agent 的数据库中，用于加密它保存在 Agent 工具能读取之处的聊天内容（它在工作区中的索引）。它的工具只在所有者自己的聊天中、回答所有者的消息时提供：不提供给其他人，也不在群聊、定时任务、心跳或其他 Agent 的查询中提供，这些场合 Agent 只有 `conversation_search`。只有 Agent 自己的设置能开启它：在多用户模式下，服务器按角色的条目运行，只有当 Agent 自己的条目与之相同（包括 `chats`）时才获得聊天；否则带 `chats` 的角色条目不会启动，与引用密钥的条目一样，Agent 的 MCP 区域会说明原因。远程服务器不接受 `chats`。
 
-运行时在 Agent 启动时、其 Landlock 和 seccomp 规则就位后，启动每个已启用的服务器，作为通过 stdin 和 stdout 使用 MCP 通信的子进程；除非 `env` 另行设置，其 `HOME=/nonexistent`，并在 Agent 网络经由出站代理时设置代理变量。运行时列出服务器的工具，并以 `mcp__<server>__<tool>` 注册每一个，附带服务器提供的描述和输入 schema；子 Agent 也会获得这些工具。只使用工具，不使用资源或提示词，且只使用结果中的文本：其中的图片、音频和资源会变成一行占位文字。启动失败或无法列出工具的服务器会被跳过，并在 Agent 日志中记录警告，Agent 照常启动；服务器写到 stderr 的内容也会进入该日志，其中 Agent 的密钥会被替换掉。钩子规则可以用前缀指代某个服务器的工具，例如 `mcp__github__*`（参见[工具钩子](#tool-hooks)）。
+运行时在 Agent 启动时、其 Landlock 和 seccomp 规则就位后，启动每个已启用的服务器，作为通过 stdin 和 stdout 使用 MCP 通信的子进程，在 `/` 中启动，并以 `HAVN_WORKSPACE` 告知 Agent 的工作区（不在工作区中启动：Agent 的工具会写入工作区，这样服务器不会加载工具留在那里的配置或代码；服务器保存在工作区中的内容，例如索引，工具可以读取和修改，因此由服务器自行校验）；除非 `env` 另行设置，其 `HOME=/nonexistent`，并在 Agent 网络经由出站代理时设置代理变量。运行时列出服务器的工具，并以 `mcp__<server>__<tool>` 注册每一个，附带服务器提供的描述和输入 schema；子 Agent 也会获得这些工具。只使用工具，不使用资源或提示词，且只使用结果中的文本：其中的图片、音频和资源会变成一行占位文字。启动失败或无法列出工具的服务器会被跳过，并在 Agent 日志中记录警告，Agent 照常启动；服务器写到 stderr 的内容也会进入该日志，其中 Agent 的密钥会被替换掉。钩子规则可以用前缀指代某个服务器的工具，例如 `mcp__github__*`（参见[工具钩子](#tool-hooks)）。
 
 <a id="remote-servers"></a>
 ### 远程服务器
@@ -475,7 +476,7 @@ remote_hosts = ["mcp.notion.com", "linear.app"] # 非空时，仅允许这些主
 <a id="settings-page"></a>
 ### 设置页面
 
-Agent 的设置页有一个 **MCP servers** 区域：`can_use_mcp`、带开关、编辑和删除按钮的服务器列表，以及添加服务器的表单：本地服务器（名称、从已安装中选择的二进制文件、以空格分隔的参数、读写和只读路径），或远程服务器（名称、URL、传输方式、请求头、bearer 令牌或 OAuth，以及可选的 client id、client secret 和 scope）。Agent 运行时，每个服务器会显示它是否已启动、它的工具，以及未能启动的原因或此后发生的错误；远程服务器还会显示 Agent 的网络能否访问其主机，OAuth 服务器则显示是否已连接，并提供 **connect** 和 **disconnect**。本地服务器的 `env` 需通过 API 设置：`GET /agents/{id}/mcp` 返回 `can_use_mcp`、`servers`、`available_binaries`、运维者允许的内容（`remote`）、各服务器的启动情况（`status`）、每个已连接服务器的 OAuth 状态（`oauth`：其 URL、连接时间、令牌到期时间，以及失败的刷新）、未按设置运行的服务器及其原因（`refused`），以及 Agent 能否访问每个远程主机（`reach`）；`PATCH /agents/{id}/mcp` 接受 `can_use_mcp` 和 `servers`，后者整体替换 Agent 的服务器列表。`POST /agents/{id}/mcp/{server}/oauth` 开始连接（它返回要将浏览器引向的 `authorization_url`，并且需要请求带有 `Origin`），对同一路径发送 `DELETE` 则断开连接。修改写入 Agent 的策略覆盖配置，每次修改都以 `agent.mcp.updated` 记入审计。修改在 Agent 下次启动时生效。在多用户模式下，Agent 只运行其所有者角色中以相同名称列出的服务器，并使用角色中的设置，因此团队管理员通过角色的 `mcp_servers` 授予服务器（参见[策略](#policy)）。
+Agent 的设置页有一个 **MCP servers** 区域：`can_use_mcp`、带开关、编辑和删除按钮的服务器列表，以及添加服务器的表单：本地服务器（名称、从已安装中选择的二进制文件、以空格分隔的参数、读写和只读路径、是否获得所有者的聊天），或远程服务器（名称、URL、传输方式、请求头、bearer 令牌或 OAuth，以及可选的 client id、client secret 和 scope）。Agent 运行时，每个服务器会显示它是否已启动、它的工具，以及未能启动的原因或此后发生的错误；远程服务器还会显示 Agent 的网络能否访问其主机，OAuth 服务器则显示是否已连接，并提供 **connect** 和 **disconnect**。本地服务器的 `env` 需通过 API 设置：`GET /agents/{id}/mcp` 返回 `can_use_mcp`、`servers`、`available_binaries`、运维者允许的内容（`remote`）、各服务器的启动情况（`status`）、每个已连接服务器的 OAuth 状态（`oauth`：其 URL、连接时间、令牌到期时间，以及失败的刷新）、未按设置运行的服务器及其原因（`refused`），以及 Agent 能否访问每个远程主机（`reach`）；`PATCH /agents/{id}/mcp` 接受 `can_use_mcp` 和 `servers`，后者整体替换 Agent 的服务器列表。`POST /agents/{id}/mcp/{server}/oauth` 开始连接（它返回要将浏览器引向的 `authorization_url`，并且需要请求带有 `Origin`），对同一路径发送 `DELETE` 则断开连接。修改写入 Agent 的策略覆盖配置，每次修改都以 `agent.mcp.updated` 记入审计。修改在 Agent 下次启动时生效。在多用户模式下，Agent 只运行其所有者角色中以相同名称列出的服务器，并使用角色中的设置，因此团队管理员通过角色的 `mcp_servers` 授予服务器（参见[策略](#policy)）。
 
 <a id="secrets-for-tools"></a>
 ## 工具密钥
@@ -510,7 +511,7 @@ triggers: [review, PR, diff]
 Look at the diff first. Check that every change has a test.
 ```
 
-Agent 启动时，运行时读取每个 `skills/*/SKILL.md` 并在 Agent 的数据库中建立索引；无法解析的文件会被跳过并给出警告。对于每条消息、每次心跳和每个 cron 任务，与其文本最匹配的三个技能（基于名称、描述和正文的关键词搜索，配置了 `[embedding]` 时再结合向量搜索）会被加入该轮的系统提示词，仅对该轮有效，位于 "Skills available right now" 标题下。这些匹配计为使用次数。
+Agent 启动时，运行时读取每个 `skills/*/SKILL.md` 并在 Agent 的数据库中建立索引；无法解析的文件会被跳过并给出警告。对于每条消息、每次心跳和每个 cron 任务，与其文本最匹配的三个技能（基于名称、描述和正文的关键词搜索）会被加入该轮的系统提示词，仅对该轮有效，位于 "Skills available right now" 标题下。这些匹配计为使用次数。
 
 - **`skill_manage`** 让 Agent 创建、更新、删除、列出、置顶和取消置顶自己的技能。它写入 `skills/<name>/SKILL.md`（名称由小写字母、数字、`-` 和 `_` 组成，最长 64 个字符）并立即建立索引，因此新技能从下一条消息起即可被匹配；删除操作会移除目录及其索引条目。Agent 在拥有 `permissions.can_install_skills`（默认开启）时获得该工具；没有该权限时，工作区中的技能仍会被读取。
 - **手动安装技能**：将技能目录复制到工作区的 `skills/` 中（默认为网关所属用户的 `~/.local/share/havn/agents/<agent-id>/workspace/skills/`，位于 `workspace_root` 下），将其属主设为工作区的属主（`chown -R --reference=<workspace> <workspace>/skills/<name>`），然后重启 Agent（`havn agent stop <agent-id> && havn agent start <agent-id>`）。手动删除的技能目录仍会留在索引中：请改为让 Agent 通过 `skill_manage` 删除。
@@ -586,7 +587,6 @@ Agent 启动时，运行时读取每个 `skills/*/SKILL.md` 并在 Agent 的数�
 - 每一轮都会在工作区的 `.havn/dreaming/` 中写入一份报告，保留最新的 30 份。
 - 报告列出每处改动及其替换掉的条目，这些条目可交给 `POST /agents/{id}/memory/{key}/undo`。Agent 的设置页面列出上一轮的改动，每处都有撤销按钮（`GET /agents/{id}/dreaming` 以 `last_changes` 给出它们）；同一个键要先撤销较新的改动。以这种方式恢复的条目算作所有者的，此后不会再被改动。要重新确认被标记为仅属推断的事实，在记忆页面上保存它即可。`GET` 还以 `proposals` 给出等待处理的修改建议。
 - 一轮对页面的修改列在报告和 `last_page_changes` 中。要撤销其中一处，在记忆页面上打开该页面，对它的较早版本使用 **edit from this version**，然后保存。此后该页面算作所有者的，在 Agent 再次写入它之前，各轮都不会改动它。
-- 一轮写入的条目会立即生成用于搜索的向量，与 Agent 自己保存的条目一样。
 
 <a id="heartbeat"></a>
 ## 心跳
@@ -627,6 +627,8 @@ Webhook 是一个地址，供其他系统（告警、CI 构建、表单、GitHub
 listen = "127.0.0.1:8080"
 db_path = "~/.local/share/havn/havn.db"
 ```
+
+记忆、技能和过去的聊天都按关键词搜索。早期版本用于向量搜索的 `[embedding]` 自 v0.3.3 起被忽略：仍包含它的配置可以启动，但会给出警告，该段可以删除。
 
 Agent 可用的模型列在 `[[llm.models]]` 中，每项写作 `provider:model`。其中 provider 为 `anthropic`、`openai`、`openrouter`、`gemini` 或 `[llm.endpoints]` 中的某个端点（见下文），决定所用的 API 和凭据；模型名是第一个 `:` 之后的全部内容。未设置自己 `model` 的 Agent 使用 `[llm] default_model`，未设置时使用列表第一项，并随其变化而变化。未列出的模型会被拒绝，因此列表为空时 Agent 无法聊天。`havn model add/remove/default` 和 Dashboard 的模型页面会通过网关编辑此列表，并写回该文件（其他键和注释保持不变）；开启 `trust_header` 时，只能通过该文件修改：
 
@@ -695,7 +697,7 @@ id = "ollama:qwen3:8b"
 context_window = 32768          # 与服务启动时的设置一致
 ```
 
-**将 Claude Code 用作模型。** `api = "claude-cli"` 的端点用 `claude` 命令（Claude Code）作答，所用的是在网关主机上以运行网关的用户身份执行过 `claude /login` 的人的订阅计划（参考 unit 为 root：先 `sudo claude`，再 `/login`）。它使用 `command` 而不是 `base_url`：`PATH` 中的命令名（未设置时为 `claude`）或绝对路径。在 systemd 下，网关的 `PATH` 不包含 Claude Code 安装程序存放它的 `~/.local/bin`，因此请写出该路径（`/root/.local/bin/claude`）；用 npm 安装的还需要该 `PATH` 中有 `node`。Havn 只负责运行该命令：订阅计划是否允许 Agent 在其所有对话中使用它，由登录者依据 [Anthropic 关于 Claude Code 的条款](https://code.claude.com/docs/en/legal-and-compliance) 自行判断。模型是端点名称之后的部分：别名（`sonnet`、`opus`、`haiku`）或模型的完整名称（字母、数字、`.`、`_`、`-`、`[`、`]`）。思考只能按档位设置（`thinking = { style = "effort", levels = ["low", "medium", "high"] }`，档位须是 `claude --effort` 接受的值）；聊天选择的档位以 `--effort` 传入，“关”则不传任何档位，但这不会阻止当前的模型思考。
+**将 Claude Code 用作模型。** `api = "claude-cli"` 的端点用 `claude` 命令（Claude Code）作答，所用的是在网关主机上以运行网关的用户身份执行过 `claude /login` 的人的订阅计划（参考 unit 为 root：先 `sudo claude`，再 `/login`）。它使用 `command` 而不是 `base_url`：`PATH` 中的命令名（未设置时为 `claude`）或绝对路径。在 systemd 下，网关的 `PATH` 不包含 Claude Code 安装程序存放它的 `~/.local/bin`，因此请写出该路径（`/root/.local/bin/claude`）；用 npm 安装的还需要该 `PATH` 中有 `node`。Havn 只负责运行该命令：订阅计划是否允许 Agent 在其所有对话中使用它，由登录者依据 [Anthropic 关于 Claude Code 的条款](https://code.claude.com/docs/en/legal-and-compliance) 自行判断。模型是端点名称之后的部分：别名（`sonnet`、`opus`、`haiku`）或模型的完整名称（字母、数字、`.`、`_`、`-`、`[`、`]`）。思考只能按档位设置（`thinking = { style = "effort", levels = ["low", "medium", "high"] }`，档位须是 `claude --effort` 接受的值）；聊天选择的档位以 `--effort` 传入，“关”则不传任何档位，但这不会阻止当前的模型思考。Claude Code 不提供模型的推理过程，因此聊天中和检查（模型页面或 `havn model check`）中都不会显示推理。
 
 每次调用都在网关用户缓存下的一个独立目录中运行 `claude -p`（`~/.cache/havn/claude-runs`，权限 `0700`，调用结束后删除；网关在此期间停止而遗留的目录会在下次调用时删除）：
 - 仅作为模型：不使用 Claude Code 自己的工具、MCP 服务器、技能、斜杠命令或记忆，不读取任何目录的 `CLAUDE.md`，也不使用用户或项目的设置（`--setting-sources local`），并以 Agent 的提示词取代 Claude Code 自己的提示词；
@@ -793,7 +795,6 @@ header = "X-Forwarded-Email"
 - 运维者创建团队（`havn team add --name <name> --admin <user-id>`）。团队角色定义每个成员的 Agent 能做什么。
 - 团队管理员可以为其团队的角色设置任何策略，包括挂载主机路径的 MCP 服务器。请像任命运维者一样任命他们。
 - 每个 Agent 的策略覆盖只能收窄成员的角色策略。
-- 网关级的 embedding 配置只能在 `config.toml` 中修改。
 
 Cron 任务可以带有 `wake_check` 脚本。它以专用的 `havn-wakecheck` 用户（由 `install.sh` 创建；网关须以 root 运行才能切换到该用户）在主机上运行，环境变量精简到最少。没有该用户时会跳过脚本，任务总是被唤醒。
 
@@ -939,7 +940,7 @@ Agent 只能通过 `[[bindings]]` 绑定给它的渠道账号发送消息。若�
 
 在每个对话中，Agent 一次只回复一条消息。在它回复期间发来的消息会排队，在这次回复之后按顺序回复（最多排队 20 条；渠道用户会被告知消息已排队）。回复进行中时，Dashboard 聊天里有一个停止按钮；在渠道对话中，`/stop`（或 `/stop@botname`）可以停止回复：Agent 会结束正在进行的模型调用或工具调用，并终止正在运行的 shell 命令所启动的进程。保留下来的回复是模型已经写出的文本，后跟一个空行和 `(stopped)`；如果模型还没写出任何内容，则只有 `(stopped)`。这包括进行中的模型调用已经写出的内容：网关停止从提供商读取并保留这些内容，该调用的推理过程与回复的其他步骤放在一起（在 Dashboard 聊天中显示），而它已经指定的工具调用不会执行。在聊天应用中，这需要能边写边显示回复的适配器（从 v0.2.15 起，Telegram 和 Discord）：回复以一条消息（“Replying…”）出现，并随着文本到来而编辑（大约每秒一次，在应用限制机器人编辑次数的地方更少，例如 Telegram 群组），下方有一个 **Stop** 按钮，作用与 `/stop` 相同，能使用它的人也相同；完整的回复取代它，按钮随之消失。超过一条消息长度的回复在下一条中继续；模型在工具调用之前写出的文本单独保留为一条消息，回复在其下方继续。如果模型调用的文本当前没有展示给任何人（没有打开标签页的 Dashboard 聊天、适配器不能边写边显示回复的聊天应用，或在 v0.2.15 之前启动的 Agent），则不会被中途截断：它会执行完毕，其文本被丢弃，与 v0.2.13 之前的网关或 Agent 的行为相同。排队的消息会在之后得到回复。
 
-每个用户可以与一个 Agent 进行多个聊天。Dashboard 聊天会在对话旁按最近时间顺序列出这些聊天：“new chat”会开启一个新聊天；聊天可以重命名或删除：删除时会一并删除其中的消息和在其中发送的文件（用户上传到 Agent 收件箱的文件，连同其文本、转写、为显示而生成的副本以及扫描件的页面图片，除非删除时其他聊天的某条消息引用了它们或它们所属的文件，包括 Agent 已收到、尚未记录的消息；以及 Agent 发送的文件；不会通过链接删除任何文件），但不会删除 Agent 保存到记忆中或写入其工作区其他位置的内容。**export** 会把当前屏幕上的聊天导出为 Markdown，或导出为 JSON（包含每条消息及其携带的文件名），导出内容来自屏幕上显示的分支，最多为最新的 500 条消息。在渠道对话中，`/new`（或 `/new@botname`）会开启一个新聊天，之前的聊天会被保留。每个聊天有各自的历史、队列、停止按钮和“approve for this conversation”批准记录；Agent 在某个聊天中安排的任务会在该聊天中报告，结果也保存在该聊天的历史中；在渠道中发送 `/stop` 会停止该发送者任一聊天中正在进行的回复。删除聊天会停止其回复并丢弃其排队的消息；Agent 的记忆由所有聊天共享。`conversation_search` 查找包含查询中任一词语的过去消息，包含的词越多、词越少见的越靠前（当查询中还有其他词时，“the”、“where”或“在”这类词以及少于三个字母的拉丁字母单词会被略去，数字不会；查询只由这类词组成时，消息须包含全部词语），也查找标题包含全部词语的聊天：对 Agent 的所有者，范围是他发过消息的所有聊天（Dashboard，以及关联到他的聊天应用账号）；对其他人，仅限其本人的聊天；在群中，仅限该对话的聊天（若帖子是独立对话，则为该帖子自己的聊天），所有者也是如此。Agent 保存的每条事实要么是私有的，要么是公开的。关于其所有者的私有事实（他是谁、喜欢什么、在做什么）会出现在所有者在任何渠道上的每个私聊中，但绝不会出现在群聊中；在其他地方，Agent 只能通过 `memory_search` 获取它们，而该工具需要等待所有者审核，除非所有者已允许（见“他人对话中的工具”）。公开事实是任何能与机器人对话的人都可以知道的信息（名字、称呼方式、语言、公开的工作），它们会出现在每个聊天的提示词中，包括他人的聊天和群聊，`SOUL.md` 也是如此——即 Agent 设置页面在“bootstrap files”下编辑的文件（定时任务和 Webhook 只有 `SOUL.md`）：最多 100 条，最近使用的排在前面，每条截断为 2,000 个字符，在 4,000 个字符的总量内能放多少放多少（放不下的一条会被略过，后面的仍然会给出），且它们不会过期。Agent 保存的一切都是私有的。在所有者自己的私聊中，Agent 可以建议将某条事实设为公开（`suggest_public`）；只有所有者能在 Dashboard 上把事实设为公开：在保存该事实的那条回复下方，或在记忆页面（可按私有、建议公开和公开筛选）。Agent 只是重复一遍的事实保持原有可见性；Agent 对公开事实的修改会使其退回私有、建议公开的状态，直到所有者批准新文本；Agent 遗忘的事实不再显示。所有者无论朝哪个方向切换，都会以 `memory.visibility` 记入审计日志；而在事实公开期间别人读到的内容无法收回。以上规则针对的是 Agent 的记忆工具：它的文件工具可以修改它自己的文件（包括 `SOUL.md`），允许运行 shell 命令的 Agent 还能修改其数据库，因此在包含不可信内容的聊天中，文件和 shell 访问权限才是真正的边界。重新设为私有的事实，其完整的生命周期从那时起重新计算。`USER.md` 已不再读取：升级时，非空的 `USER.md` 会变成一条公开的 `identity` 事实（键为 `USER.md`），文件被重命名为 `USER.md.bak`（该名称已被占用时为 `USER.md.bak.1` 等）；如果读取或保存失败（会记录日志），则不会再次尝试，文件保持为 `USER.md` 且不被读取；Agent 的文件工具在任何聊天中仍可读取该文件，因此如果其中的内容不应留在工作区，请删除它。所有者在已关联的聊天应用账号上（群聊之外）发送的消息，会像 Dashboard 中的消息一样被记住。聊天功能出现之前的历史记录，成为了各个对话的第一个聊天。
+每个用户可以与一个 Agent 进行多个聊天。Dashboard 聊天会在对话旁按最近时间顺序列出这些聊天：“new chat”会开启一个新聊天；聊天可以重命名或删除：删除时会一并删除其中的消息和在其中发送的文件（用户上传到 Agent 收件箱的文件，连同其文本、转写、为显示而生成的副本以及扫描件的页面图片，除非删除时其他聊天的某条消息引用了它们或它们所属的文件，包括 Agent 已收到、尚未记录的消息；以及 Agent 发送的文件；不会通过链接删除任何文件），但不会删除 Agent 保存到记忆中或写入其工作区其他位置的内容。**export** 会把当前屏幕上的聊天导出为 Markdown，或导出为 JSON（包含每条消息及其携带的文件名），导出内容来自屏幕上显示的分支，最多为最新的 500 条消息。在渠道对话中，`/new`（或 `/new@botname`）会开启一个新聊天，之前的聊天会被保留。每个聊天有各自的历史、队列、停止按钮和“approve for this conversation”批准记录；Agent 在某个聊天中安排的任务会在该聊天中报告，结果也保存在该聊天的历史中；在渠道中发送 `/stop` 会停止该发送者任一聊天中正在进行的回复。删除聊天会停止其回复并丢弃其排队的消息；Agent 的记忆由所有聊天共享。`conversation_search` 查找包含查询中任一词语的过去消息，与搜索记忆的方式相同：少于三个字母的拉丁字母单词或数字须是完整的词（“IP”不会匹配“ship”），不带空格书写的一串中文或片假名还会按其中每两个相邻字符查找（“我12月那次出差去了哪里”能找到含“出差”的消息）；包含的词越多、词越少见的越靠前（“the”、“where”或“在”这类词会被略去；查询只由这类词组成时，消息须包含全部词语），也查找标题包含全部词语的聊天：对 Agent 的所有者，范围是他发过消息的所有聊天（Dashboard，以及关联到他的聊天应用账号）；对其他人，仅限其本人的聊天；在群中，仅限该对话的聊天（若帖子是独立对话，则为该帖子自己的聊天），所有者也是如此。Agent 保存的每条事实要么是私有的，要么是公开的。关于其所有者的私有事实（他是谁、喜欢什么、在做什么）会出现在所有者在任何渠道上的每个私聊中，但绝不会出现在群聊中；在其他地方，Agent 只能通过 `memory_search` 获取它们，而该工具需要等待所有者审核，除非所有者已允许（见“他人对话中的工具”）。公开事实是任何能与机器人对话的人都可以知道的信息（名字、称呼方式、语言、公开的工作），它们会出现在每个聊天的提示词中，包括他人的聊天和群聊，`SOUL.md` 也是如此——即 Agent 设置页面在“bootstrap files”下编辑的文件（定时任务和 Webhook 只有 `SOUL.md`）：最多 100 条，最近使用的排在前面，每条截断为 2,000 个字符，在 4,000 个字符的总量内能放多少放多少（放不下的一条会被略过，后面的仍然会给出），且它们不会过期。Agent 保存的一切都是私有的。在所有者自己的私聊中，Agent 可以建议将某条事实设为公开（`suggest_public`）；只有所有者能在 Dashboard 上把事实设为公开：在保存该事实的那条回复下方，或在记忆页面（可按私有、建议公开和公开筛选）。Agent 只是重复一遍的事实保持原有可见性；Agent 对公开事实的修改会使其退回私有、建议公开的状态，直到所有者批准新文本；Agent 遗忘的事实不再显示。所有者无论朝哪个方向切换，都会以 `memory.visibility` 记入审计日志；而在事实公开期间别人读到的内容无法收回。以上规则针对的是 Agent 的记忆工具：它的文件工具和 shell 命令可以修改它自己的文件（包括 `SOUL.md`），并且除非 Agent 在启用 Landlock 的命名空间 spawner 下运行，还能修改其数据库（数据库位于工作区之外，Landlock 使工具无法访问它），因此在包含不可信内容的聊天中，文件和 shell 访问权限才是真正的边界。重新设为私有的事实，其完整的生命周期从那时起重新计算。`USER.md` 已不再读取：升级时，非空的 `USER.md` 会变成一条公开的 `identity` 事实（键为 `USER.md`），文件被重命名为 `USER.md.bak`（该名称已被占用时为 `USER.md.bak.1` 等）；如果读取或保存失败（会记录日志），则不会再次尝试，文件保持为 `USER.md` 且不被读取；Agent 的文件工具在任何聊天中仍可读取该文件，因此如果其中的内容不应留在工作区，请删除它。所有者在已关联的聊天应用账号上（群聊之外）发送的消息，会像 Dashboard 中的消息一样被记住。聊天功能出现之前的历史记录，成为了各个对话的第一个聊天。
 
 在 Dashboard 聊天中，可以编辑消息，也可以重新生成回复。两者都会开启一个分支：该点之后的消息仍保存在它们自己的分支上，消息下方的 `‹ 2/3 ›` 用于在不同版本之间切换，Agent 只能看到屏幕上显示的分支。在渠道对话中，`/retry`（或 `/retry@botname`）会重新回复最后一条消息。分支不会撤销工具已经做过的事：已写入的文件、已发送的消息和已保存的记忆都会保留。
 
@@ -1184,6 +1185,7 @@ bot_username = "acme_bot"    # Telegram 机器人的用户名，用于 https://t
 |------|-----------|-------------|
 | Browser | [havn-pack-browser](https://github.com/amplimit/havn-pack-browser) | Playwright CLI + Chromium，用于网页浏览 |
 | Video | [havn-pack-video](https://github.com/amplimit/havn-pack-video) | `/watch` 技能（claude-video）+ ffmpeg：视频的帧、缩略图拼图和字幕，提取声音供 `transcribe` 转写，以及截取片段 |
+| Semantic | [havn-pack-semantic](https://github.com/amplimit/havn-pack-semantic) | `search_files` 和 `search_chats`：按含义和词语搜索工作区的文本文件和所有者过去的聊天，支持任何语言（multilingual-e5-small，在 CPU 上运行；需要 Havn 0.3.3 或更高版本） |
 
 <a id="contributing"></a>
 ## 贡献
