@@ -133,7 +133,7 @@ regex = "1"
 # Credential encryption-at-rest (spec §13 Phase 3). Symmetric passphrase
 # mode (scrypt-based); operator owns the lifecycle of HAVN_AGE_KEY env.
 # rust-age library, NOT the rage CLI.
-age = "0.11"
+age = "0.13"
 secrecy = "0.10"
 
 # Model Context Protocol client (spec §13 Phase 3). The agent runtime
