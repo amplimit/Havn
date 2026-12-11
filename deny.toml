@@ -14,13 +14,6 @@ ignore = [
     # and sqlx depend on it, so it stays until they move (#376). Time zones are
     # jiff's (#201).
     "RUSTSEC-2026-0543",
-    # curve25519-dalek's AVX-512 backend miscomputes scalar multiplication
-    # (RUSTSEC-2026-0620). Its only user is x25519-dalek under age, which pins
-    # curve25519-dalek ^4 (age 0.12 too); 4.x uses that backend only when built
-    # with nightly, and Havn builds with stable (rust-toolchain.toml). x25519's
-    # x-only multiplication is not affected either way. Remove when age moves to
-    # curve25519-dalek >= 5.1.
-    "RUSTSEC-2026-0620",
 ]
 
 [licenses]
