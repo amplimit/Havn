@@ -279,9 +279,11 @@ export type ChangedFile = {
   restorable: boolean;
   /** Why it is not put back unless chosen. */
   why?: "not_kept" | "blocked" | "uncertain" | "moved" | "between" | "since" | "partial" | "only_copy";
-  /** Files that held before what this one does now, when no file that is not
-   * listed does. */
-  holds?: string[];
+  /** Those listed, by their place, that held before what this one does now,
+   * when no file that is not listed does. */
+  holds?: number[];
+  /** The same of what something else wrote, or one that is not listed held. */
+  holds_foreign?: boolean;
 };
 
 /** Files to put back from `turn` of a chat on, or a restore to undo. */

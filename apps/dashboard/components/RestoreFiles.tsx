@@ -56,10 +56,15 @@ export function RestoreFilesDialog({
   // Put back without any of the files that held it, what this one holds would
   // be gone from the workspace, unless another that holds it too stays.
   const content = (f: ChangedFile) => f.now.slice(f.now.lastIndexOf(":") + 1);
+  const staying = new Map<string, number>();
+  for (const f of files) {
+    if (!chosen.has(f.path)) staying.set(content(f), (staying.get(content(f)) ?? 0) + 1);
+  }
   const onlyCopy = (f: ChangedFile) =>
     (chosen.has(f.path) || f.why === "only_copy") &&
-    f.holds?.every((p) => !chosen.has(p)) === true &&
-    !files.some((o) => o.path !== f.path && !chosen.has(o.path) && content(o) === content(f));
+    (f.holds_foreign || (f.holds?.length ?? 0) > 0) &&
+    !f.holds?.some((at) => chosen.has(files[at].path)) &&
+    (staying.get(content(f)) ?? 0) === (chosen.has(f.path) ? 0 : 1);
   return (
     <dialog
       ref={dialog}
@@ -122,7 +127,9 @@ export function RestoreFilesDialog({
                     )}
                     {onlyCopy(f) && (
                       <span className="block text-xs" style={{ color: "var(--color-ruby)" }}>
-                        {t("onlyCopy", { file: f.holds![0] })}
+                        {f.holds?.length
+                          ? t("onlyCopy", { file: files[f.holds[0]].path })
+                          : t("onlyCopyForeign")}
                       </span>
                     )}
                   </span>
@@ -168,6 +175,7 @@ export function RestoredNote({
 }) {
   const t = useTranslations("widgets.restore");
   const [state, setState] = useState<"done" | "undoing" | "undone" | "gone">("done");
+  const [aside, setAside] = useState<string[]>([]);
   const [changed, setChanged] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const rest = files.filter((f) => !changed.includes(f));
@@ -176,6 +184,7 @@ export function RestoredNote({
     setError(null);
     try {
       const r = await api.chats.restoreFiles(agentId, chat, { kind: "undo", id, except: changed });
+      setAside(r.aside);
       if (r.skipped.length > 0) {
         setChanged([...changed, ...r.skipped]);
         setState("done");
@@ -211,6 +220,7 @@ export function RestoredNote({
           </button>
         )}
       </p>
+      {aside.length > 0 && <p className="wrap-anywhere">{t("leftAside", { files: aside.join(", ") })}</p>}
       {state === "gone" && <p>{t("gone")}</p>}
       {changed.length > 0 && <p className="wrap-anywhere">{t("skipped", { files: changed.join(", ") })}</p>}
       {error && <p style={{ color: "var(--color-ruby)" }}>{error}</p>}

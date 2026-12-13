@@ -91,6 +91,8 @@ type Bubble = {
   anchor?: string;
   /** A note of files put back in the workspace for a chat. */
   restored?: { chat: string; id: string; files: string[] };
+  /** A note of what came of replacing what was above it. */
+  stays?: boolean;
   /** A question the agent asked (issue #204): buttons, or a poll of
    * several answers, and whether it was answered here. */
   buttons?: ChoiceButton[][];
@@ -344,6 +346,7 @@ export default function ChatPage() {
 
 function Chat({ id }: { id: string }) {
   const t = useTranslations("agentChat");
+  const tRestore = useTranslations("widgets.restore");
   // For the socket's handlers, which outlive a render.
   const words = useRef(t);
   useEffect(() => {
@@ -1275,9 +1278,17 @@ function Chat({ id }: { id: string }) {
         } catch (e) {
           // As it was before there was anything to ask.
           console.warn("[chat] changed files unavailable", e);
+          if (here()) pushBubble("system", t("notice.filesUnknown"), { stays: true });
           return sendable(false);
         }
-        if (told.files.length === 0 || !here()) return sendable(false);
+        if (told.files.length === 0 || !here()) {
+          // Said where there may have been any: a reply that used tools.
+          const at = bubbles.findIndex((b) => b.turn === turn);
+          if (told.partial && here() && bubbles.slice(at).some((b) => (b.trace?.steps ?? 0) > 0)) {
+            pushBubble("system", t("notice.filesForgotten"), { stays: true });
+          }
+          return sendable(false);
+        }
         const chosen = await new Promise<FilesAnswer>((answer) => setFilesAsked({ changed: told, refused, answer }));
         setFilesAsked(null);
         if (chosen === null || !sendable(false)) return false;
@@ -1288,7 +1299,7 @@ function Chat({ id }: { id: string }) {
           files: chosen.map(({ path, now }) => ({ path, now })),
         });
         if (done.aside.length > 0 && here()) {
-          pushBubble("system", t("notice.leftAside", { files: done.aside.join(", ") }));
+          pushBubble("system", tRestore("leftAside", { files: done.aside.join(", ") }), { stays: true });
         }
         if (done.id) {
           if (here()) pushBubble("system", "", { restored: { chat: of, id: done.id, files: done.restored } });
@@ -1312,7 +1323,7 @@ function Chat({ id }: { id: string }) {
   function leaveFrom(turn: string) {
     setBubbles((prev) => {
       const at = prev.findIndex((b) => b.turn === turn);
-      return at < 0 ? prev : [...prev.slice(0, at), ...prev.slice(at).filter((b) => b.memory || b.restored)];
+      return at < 0 ? prev : [...prev.slice(0, at), ...prev.slice(at).filter((b) => b.memory || b.restored || b.stays)];
     });
   }
 

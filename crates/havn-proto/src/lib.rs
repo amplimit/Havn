@@ -709,9 +709,9 @@ pub enum DataQuery {
     /// its branch to the newest, changed in the workspace (issue #441):
     /// `{"files": [...], "more": n, "partial": bool}`, each with its `path`,
     /// what they `did` to it, what it is `now`, whether it is `restorable`,
-    /// `why` it is not to be put back unless chosen, and what it alone
-    /// `holds`; `more` are not listed, and `partial` says that what some of
-    /// the turns changed is forgotten.
+    /// `why` it is not to be put back unless chosen, and what it alone holds
+    /// (`holds`, `holds_foreign`); `more` are not listed, and `partial` says
+    /// that what some of the turns changed is not known.
     ChangedFiles {
         channel_id: String,
         conversation: String,

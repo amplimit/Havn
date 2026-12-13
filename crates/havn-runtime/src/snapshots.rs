@@ -51,6 +51,11 @@ const BATCH_FILES: usize = 64;
 const BATCH_BYTES: usize = 4 * 1024 * 1024;
 /// Files a dialog lists.
 const MAX_TOLD: usize = 2000;
+/// Bytes of their names, so that an answer fits in a frame.
+const MAX_TOLD_BYTES: usize = 1024 * 1024;
+/// The path under which it is recorded that a reply changed what is not
+/// known.
+const UNKNOWN: &str = "";
 /// Seconds a file's time may be behind, and it be written just now.
 const CLOCKS: i64 = 2;
 /// Folders made again from other files, and the agent's own, wherever they
@@ -121,6 +126,8 @@ struct Active {
     /// Approvals its tools wait for.
     waiting: usize,
     changes: BTreeMap<String, Change>,
+    /// Hashes of what files held meanwhile that may be another's.
+    foreign: HashSet<String>,
 }
 
 /// Follows what changes in a workspace.
@@ -822,11 +829,14 @@ pub struct Told {
     /// file held that is not put back.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub why: Option<&'static str>,
-    /// Files that held before what this one does now, when no file that is
-    /// not listed does: were this one put back and none of them, that would
-    /// be gone.
+    /// Those listed, by their place, that held before what this one does
+    /// now, when no file that is not listed does: were this one put back and
+    /// none of them, that would be gone.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub holds: Vec<String>,
+    pub holds: Vec<usize>,
+    /// The same of what something else wrote, or one that is not listed held.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub holds_foreign: bool,
 }
 
 /// What replies changed.
@@ -849,9 +859,35 @@ struct Net {
     between: bool,
 }
 
-fn net(changes: impl IntoIterator<Item = Change>) -> BTreeMap<String, Net> {
-    let mut all: BTreeMap<String, Net> = BTreeMap::new();
+/// What turns changed, by path.
+#[derive(Debug, Default)]
+struct Since {
+    all: BTreeMap<String, Net>,
+    /// Hashes of what a file held meanwhile that the turns did not write, or
+    /// may not have.
+    foreign: HashSet<String>,
+    /// What some of them changed is not known.
+    partial: bool,
+}
+
+fn net(changes: impl IntoIterator<Item = Change>) -> Since {
+    let mut since = Since::default();
+    let Since {
+        all,
+        foreign,
+        partial,
+    } = &mut since;
     for c in changes {
+        if c.path == UNKNOWN {
+            *partial = true;
+            continue;
+        }
+        if c.doubt.is_some() {
+            foreign.extend(content_of(&c.after));
+        }
+        if all.get(&c.path).is_some_and(|old| old.after != c.before) {
+            foreign.extend(content_of(&c.before));
+        }
         match all.entry(c.path) {
             Entry::Vacant(new) => {
                 new.insert(Net {
@@ -869,7 +905,7 @@ fn net(changes: impl IntoIterator<Item = Change>) -> BTreeMap<String, Net> {
             }
         }
     }
-    all
+    since
 }
 
 /// The graver of two doubts.
@@ -938,6 +974,7 @@ impl Files {
                 crowded: true,
                 waiting: 0,
                 changes: BTreeMap::new(),
+                foreign: HashSet::new(),
             },
         );
         match looked {
@@ -957,10 +994,18 @@ impl Files {
         let looked = self.look(&mut known, &HashSet::new()).await;
         // Still at work until what it did is recorded: what it needs is
         // kept till then.
-        let changes = match (of, self.active().get(&key)) {
-            (Some(_), Some(turn)) => settled(&turn.changes, looked.is_err()),
+        let mut changes = match (of, self.active().get(&key)) {
+            (Some(_), Some(turn)) => settled(turn, looked.is_err()),
             _ => Vec::new(),
         };
+        if looked.is_err() {
+            changes.push(Change {
+                path: UNKNOWN.into(),
+                before: State::Absent,
+                after: State::Absent,
+                doubt: Some(Doubt::Others),
+            });
+        }
         let recorded = match of {
             Some((chat, turn)) if !changes.is_empty() => {
                 files::record(&self.pool, chat, turn, &changes).await
@@ -1202,6 +1247,9 @@ impl Files {
                 } else {
                     None
                 };
+                if doubt == Some(Doubt::Others) {
+                    turn.foreign.extend(content_of(&c.after));
+                }
                 match turn.changes.entry(c.path.clone()) {
                     Entry::Vacant(new) => {
                         new.insert(Change { doubt, ..c.clone() });
@@ -1210,6 +1258,9 @@ impl Files {
                         let old = old.get_mut();
                         // Not as it left it: files put back meanwhile.
                         let broken = (old.after != c.before).then_some(Doubt::Others);
+                        if broken.is_some() {
+                            turn.foreign.extend(content_of(&c.before));
+                        }
                         old.doubt = either(either(old.doubt, doubt), broken);
                         old.after = c.after.clone();
                     }
@@ -1239,11 +1290,25 @@ impl Files {
     /// before them.
     pub async fn told(&self, chat: &str, turn: &str) -> anyhow::Result<Changed> {
         let mut known = self.known.lock().await;
-        let (mut all, partial) = self.changed_from(&mut known, chat, turn).await?;
+        let Since {
+            mut all,
+            foreign,
+            partial,
+        } = self.changed_from(&mut known, chat, turn).await?;
         let states = known.states.get_or_insert_default();
         let now = |path: &str| states.get(path).map_or(State::Absent, |l| l.state.clone());
         all.retain(|path, net| now(path) != net.before);
-        let more = all.len().saturating_sub(MAX_TOLD);
+        let mut bytes = 0;
+        let most = all
+            .keys()
+            .take(MAX_TOLD)
+            .take_while(|path| {
+                // Some characters are sent escaped.
+                bytes += path.escape_debug().count().max(path.len());
+                bytes <= MAX_TOLD_BYTES
+            })
+            .count();
+        let more = all.len() - most;
         let leaving: HashSet<String> = all
             .iter()
             .filter(|(_, net)| net.before == State::Absent)
@@ -1251,7 +1316,7 @@ impl Files {
             .collect();
         let absent: Vec<String> = all
             .keys()
-            .take(MAX_TOLD)
+            .take(most)
             .filter(|path| now(path) == State::Absent)
             .cloned()
             .collect();
@@ -1269,7 +1334,7 @@ impl Files {
             .collect();
         let mut told = Vec::new();
         let mut db = self.pool.acquire().await?;
-        for (path, net) in all.into_iter().take(MAX_TOLD) {
+        for (path, net) in all.into_iter().take(most) {
             let now = now(&path);
             let kept = !matches!(now, State::Unkept { .. })
                 && match &net.before {
@@ -1303,10 +1368,11 @@ impl Files {
                 restorable: !matches!(why, Some("not_kept" | "blocked")),
                 why,
                 holds: Vec::new(),
+                holds_foreign: false,
                 path,
             });
         }
-        keep_only_copies(&mut told, &before, states);
+        keep_only_copies(&mut told, &before, &foreign, states);
         Ok(Changed {
             files: told,
             more,
@@ -1319,19 +1385,21 @@ impl Files {
         known: &mut Known,
         chat: &str,
         turn: &str,
-    ) -> anyhow::Result<(BTreeMap<String, Net>, bool)> {
+    ) -> anyhow::Result<Since> {
         let mut changes = Vec::new();
         let turns = files::leaving(&self.pool, chat, turn)
             .await?
             .unwrap_or_default();
-        let partial = files::forgotten(&self.pool, &turns).await?;
+        let forgotten = files::forgotten(&self.pool, &turns).await?;
         for turn in turns {
             changes.extend(files::changes_of(&self.pool, chat, &turn).await?);
         }
         if !changes.is_empty() {
             self.look(known, &HashSet::new()).await?;
         }
-        Ok((net(changes), partial))
+        let mut since = net(changes);
+        since.partial |= forgotten;
+        Ok(since)
     }
 
     /// Put the files in `chosen` (a path, and what it was shown to be now)
@@ -1344,7 +1412,7 @@ impl Files {
         chosen: Vec<(String, String)>,
     ) -> anyhow::Result<Restored> {
         let mut known = self.known.lock().await;
-        let (mut all, _) = self.changed_from(&mut known, chat, turn).await?;
+        let mut all = self.changed_from(&mut known, chat, turn).await?.all;
         let mut wanted = Vec::new();
         let mut skipped = Vec::new();
         for (path, shown) in chosen {
@@ -1471,72 +1539,98 @@ impl Files {
     }
 }
 
+/// The hash of a content that could be missed: not of an empty file.
+fn content_of(state: &State) -> Option<String> {
+    match state {
+        State::Kept { hash, .. } if *hash != hash_of(b"") => Some(hash.clone()),
+        _ => None,
+    }
+}
+
 /// Leave a file of `told` alone, unless chosen, when it is the last to hold
-/// what one had `before` that is not put back: moved there, say, and its old
-/// place taken since. `states` is the workspace as it is.
+/// what one had `before` that is not put back (moved there, say, and its old
+/// place taken since), or what is `foreign`, not written by the replies.
+/// `states` is the workspace as it is.
 fn keep_only_copies(
     told: &mut [Told],
     before: &HashMap<String, State>,
+    foreign: &HashSet<String>,
     states: &BTreeMap<String, Looked>,
 ) {
     /// Files named for one.
     const MOST: usize = 20;
-    let empty = hash_of(b"");
-    let hash = |state: Option<&State>| match state {
-        Some(State::Kept { hash, .. }) if *hash != empty => Some(hash.clone()),
-        _ => None,
-    };
-    let now = |path: &str| hash(states.get(path).map(|l| &l.state));
-    let was = |path: &str| hash(before.get(path));
-    let listed: HashSet<String> = told.iter().map(|t| t.path.clone()).collect();
-    let mut held: HashMap<String, Vec<String>> = HashMap::new();
-    for path in before.keys() {
-        if let Some(hash) = was(path) {
-            held.entry(hash).or_default().push(path.clone());
-        }
-    }
+    /// Rounds it is looked for exactly.
+    const ROUNDS: usize = 100;
+    let now: Vec<Option<String>> = told
+        .iter()
+        .map(|t| states.get(&t.path).and_then(|l| content_of(&l.state)))
+        .collect();
+    let was: Vec<Option<String>> = told
+        .iter()
+        .map(|t| before.get(&t.path).and_then(content_of))
+        .collect();
+    let listed: HashSet<&str> = told.iter().map(|t| t.path.as_str()).collect();
     let elsewhere: HashSet<String> = states
         .iter()
-        .filter(|(path, _)| !listed.contains(*path))
-        .filter_map(|(_, l)| hash(Some(&l.state)))
+        .filter(|(path, _)| !listed.contains(path.as_str()))
+        .filter_map(|(_, l)| content_of(&l.state))
         .collect();
-    for t in told.iter_mut() {
-        if let Some(hash) = now(&t.path).filter(|hash| !elsewhere.contains(hash))
-            && let Some(paths) = held.get(&hash)
-        {
-            t.holds = paths.iter().filter(|p| **p != t.path).cloned().collect();
-            t.holds.sort();
-            t.holds.truncate(MOST);
+    let unlisted: HashSet<String> = before
+        .iter()
+        .filter(|(path, _)| !listed.contains(path.as_str()))
+        .filter_map(|(_, state)| content_of(state))
+        .collect();
+    let mut held: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (at, hash) in was.iter().enumerate() {
+        if let Some(hash) = hash {
+            held.entry(hash).or_default().push(at);
         }
+    }
+    for (at, t) in told.iter_mut().enumerate() {
+        // With another mode only, it holds the same put back.
+        let Some(hash) = now[at].as_ref().filter(|_| now[at] != was[at]) else {
+            continue;
+        };
+        if elsewhere.contains(hash) {
+            continue;
+        }
+        if let Some(files) = held.get(hash.as_str()) {
+            t.holds = files.iter().copied().take(MOST).collect();
+        }
+        t.holds_foreign = foreign.contains(hash) || unlisted.contains(hash);
     }
     // One left alone may hold what another does, and may leave what it held
     // itself to a third: until none changes.
-    loop {
-        let back: HashSet<String> = told
-            .iter()
-            .filter(|t| t.why.is_none())
-            .filter_map(|t| was(&t.path))
-            .collect();
-        let stays: HashSet<String> = told
-            .iter()
-            .filter(|t| t.why.is_some())
-            .filter_map(|t| now(&t.path))
-            .collect();
-        let only = told.iter_mut().find(|t| {
-            t.why.is_none()
-                && !t.holds.is_empty()
-                && now(&t.path).is_some_and(|hash| !back.contains(&hash) && !stays.contains(&hash))
-        });
-        match only {
-            Some(only) => only.why = Some("only_copy"),
-            None => return,
+    for round in 0.. {
+        let mut safe: HashSet<&str> = HashSet::new();
+        for (at, t) in told.iter().enumerate() {
+            let hash = if t.why.is_none() { &was[at] } else { &now[at] };
+            safe.extend(hash.as_deref());
+        }
+        let mut changed = false;
+        for (at, t) in told.iter_mut().enumerate() {
+            if t.why.is_none()
+                && (!t.holds.is_empty() || t.holds_foreign)
+                && let Some(hash) = now[at].as_deref()
+                && (round > ROUNDS || !safe.contains(hash))
+            {
+                t.why = Some("only_copy");
+                // Another that holds it may go.
+                safe.insert(hash);
+                changed = true;
+            }
+        }
+        if !changed {
+            return;
         }
     }
 }
 
 /// What a turn comes to: its changes but those that changed nothing, all in
-/// doubt when the last look failed.
-fn settled(changes: &BTreeMap<String, Change>, failed: bool) -> Vec<Change> {
+/// doubt when the last look failed. So is one that holds what may be
+/// another's: moved there by the turn.
+fn settled(turn: &Active, failed: bool) -> Vec<Change> {
+    let changes = &turn.changes;
     // A file given another name is as old as it was.
     let left: HashSet<&str> = changes
         .values()
@@ -1545,14 +1639,23 @@ fn settled(changes: &BTreeMap<String, Change>, failed: bool) -> Vec<Change> {
             _ => None,
         })
         .collect();
+    // What may be another's and is still where it was found was not moved:
+    // a file that holds the same is the turn's own.
+    let stays: HashSet<String> = changes
+        .values()
+        .filter(|c| c.doubt == Some(Doubt::Others))
+        .filter_map(|c| content_of(&c.after))
+        .collect();
     changes
         .values()
         .filter(|c| c.before != c.after)
         .map(|c| {
             let renamed = c.doubt == Some(Doubt::Moved)
                 && matches!(&c.after, State::Kept { hash, .. } if left.contains(hash.as_str()));
+            let foreign = content_of(&c.after)
+                .is_some_and(|hash| turn.foreign.contains(&hash) && !stays.contains(&hash));
             Change {
-                doubt: if failed {
+                doubt: if failed || foreign {
                     Some(Doubt::Others)
                 } else {
                     c.doubt.filter(|_| !renamed)
@@ -1909,9 +2012,112 @@ mod tests {
                 ("h", None),
             ]
         );
-        assert_eq!(told[1].holds, ["a"]);
-        assert_eq!(told[5].holds, ["g"]);
+        assert_eq!(told[1].holds, [0]);
+        assert_eq!(told[5].holds, [4]);
         assert!(told[0].holds.is_empty() && told[4].holds.is_empty());
+        assert!(!told[1].holds_foreign);
+    }
+
+    #[tokio::test]
+    async fn what_the_owner_wrote_is_left_alone_where_a_reply_moved_it() {
+        // A draft of the reply's, changed by hand, then renamed on request.
+        let case = Case::new().await;
+        let mv = |from: &str, to: &str| {
+            std::fs::rename(case.path(from), case.path(to)).unwrap();
+        };
+        let (asked, _) = case
+            .reply(|case| {
+                case.write("draft", "the reply's");
+                case.write("other", "its own");
+            })
+            .await;
+        case.write("draft", "by hand");
+        case.reply(|_| {
+            mv("draft", "final");
+            mv("other", "moved");
+        })
+        .await;
+        assert_eq!(
+            case.told(&asked).await,
+            [
+                ("final".to_string(), "added", Some("only_copy")),
+                ("moved".to_string(), "added", None),
+            ]
+        );
+
+        // The same of a file that was there, changed by hand in between.
+        let case = Case::new().await;
+        let mv = |from: &str, to: &str| {
+            std::fs::rename(case.path(from), case.path(to)).unwrap();
+        };
+        case.write("f", "0");
+        let (asked, _) = case.reply(|case| case.write("f", "1")).await;
+        case.write("f", "by hand");
+        case.reply(|_| mv("f", "g")).await;
+        assert_eq!(
+            case.told(&asked).await,
+            [
+                ("f".to_string(), "deleted", Some("between")),
+                ("g".to_string(), "added", Some("only_copy")),
+            ]
+        );
+
+        // Or while an approval was waited for.
+        let case = Case::new().await;
+        case.write("f", "0");
+        let turn = case.turn();
+        TURN.scope(Arc::clone(&turn), async {
+            before("shell").await;
+            while_waiting(async { case.write("f", "by hand") }).await;
+            std::fs::rename(case.path("f"), case.path("g")).unwrap();
+        })
+        .await;
+        let (_, reply) = case.done(&turn).await;
+        let told = case.files.told(&case.chat, &reply).await.unwrap().files;
+        assert_eq!(told[0].why, Some("uncertain"));
+        assert_eq!(
+            (told[1].path.as_str(), told[1].why),
+            ("g", Some("uncertain"))
+        );
+        assert!(told[1].holds_foreign && told[1].holds.is_empty());
+    }
+
+    #[test]
+    fn many_only_copies_are_found_in_little_time() {
+        let kept = |n: usize| State::Kept {
+            mode: 0o644,
+            hash: hash_of(&n.to_le_bytes()),
+        };
+        // Each new file holds what the one after it held before.
+        let mut before = HashMap::new();
+        let mut states = BTreeMap::new();
+        let mut told = Vec::new();
+        for n in 0..MAX_TOLD {
+            let path = format!("{n:05}");
+            before.insert(path.clone(), kept(n));
+            let state = kept(n + 1);
+            states.insert(
+                path.clone(),
+                Looked {
+                    stamp: String::new(),
+                    state: state.clone(),
+                    size: 1,
+                },
+            );
+            told.push(Told {
+                path,
+                did: "changed",
+                now: state.to_string(),
+                restorable: true,
+                why: (n + 1 == MAX_TOLD).then_some("since"),
+                holds: Vec::new(),
+                holds_foreign: false,
+            });
+        }
+        let begun = Instant::now();
+        keep_only_copies(&mut told, &before, &HashSet::new(), &states);
+        assert!(told.iter().all(|t| t.why.is_some()));
+        assert!(begun.elapsed() < Duration::from_secs(2));
     }
 
     #[tokio::test]
@@ -2134,6 +2340,9 @@ mod tests {
             case.told(&reply).await,
             [("f".to_string(), "changed", Some("uncertain"))]
         );
+        // And that there may be more.
+        let told = case.files.told(&case.chat, &reply).await.unwrap();
+        assert!(told.partial);
 
         // Nor is what a folder holds that cannot be listed.
         case.write("shut/f", "0");

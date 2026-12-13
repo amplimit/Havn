@@ -64,6 +64,8 @@ const widgets = {
     gone: "This cannot be undone any more: it was undone already, or is too long ago.",
     partial: "It may have been different before all of these replies.",
     partialAll: "Some of these replies are older than what is kept: files they changed may be missing here, or be put back to how a later reply found them.",
+    leftAside: "Something else took their names meanwhile, so these were left beside them: {files}",
+    onlyCopyForeign: "It holds what these replies did not write, changed by you perhaps: put back, no file in the workspace has that any more.",
     onlyCopy: "It holds what was in {file}, which you leave as it is: put back, no file in the workspace has that any more.",
     refused: "Nothing was put back, as these changed meanwhile or could not be written: {files}. Choose again.",
     more: "{count} more files changed. They are not listed and stay as they are.",
