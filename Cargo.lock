@@ -1603,7 +1603,7 @@ dependencies = [
 
 [[package]]
 name = "havn-cli"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1626,7 +1626,7 @@ dependencies = [
 
 [[package]]
 name = "havn-core"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "chrono",
  "jiff",
@@ -1643,7 +1643,7 @@ dependencies = [
 
 [[package]]
 name = "havn-db"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "chrono",
  "getrandom 0.4.3",
@@ -1662,7 +1662,7 @@ dependencies = [
 
 [[package]]
 name = "havn-gateway"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "age",
  "aho-corasick",
@@ -1727,7 +1727,7 @@ dependencies = [
 
 [[package]]
 name = "havn-init"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "havn-spawner",
  "libc",
@@ -1735,7 +1735,7 @@ dependencies = [
 
 [[package]]
 name = "havn-proto"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "chrono",
  "havn-core",
@@ -1747,7 +1747,7 @@ dependencies = [
 
 [[package]]
 name = "havn-runtime"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -1783,7 +1783,7 @@ dependencies = [
 
 [[package]]
 name = "havn-spawner"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "async-trait",
  "havn-core",
