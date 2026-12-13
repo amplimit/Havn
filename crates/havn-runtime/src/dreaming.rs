@@ -1776,6 +1776,16 @@ pub fn proposal_id(file: &str, old: &str, new: &str, why: &str, turn: &str) -> S
 /// (issue #412), and the file's own name: what the agent's tools put on
 /// its way after it was checked is not followed either.
 fn folder_of(workspace: &Path, file: &str) -> std::io::Result<(std::os::fd::OwnedFd, CString)> {
+    folder_in(workspace, file, false)
+}
+
+/// [`folder_of`], with the folders on the way that are not there made when
+/// `make` says so.
+pub(crate) fn folder_in(
+    workspace: &Path,
+    file: &str,
+    make: bool,
+) -> std::io::Result<(std::os::fd::OwnedFd, CString)> {
     use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
     use std::os::unix::ffi::OsStrExt as _;
     let refused = || std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a plain path");
@@ -1801,6 +1811,11 @@ fn folder_of(workspace: &Path, file: &str) -> std::io::Result<(std::os::fd::Owne
     let name = name_of(parts.pop().ok_or_else(refused)?)?;
     for part in parts {
         let part = name_of(part)?;
+        if make {
+            // SAFETY: an open folder and a valid C string. One that is there
+            // already, or cannot be made, is for the opening to tell.
+            unsafe { libc::mkdirat(folder.as_raw_fd(), part.as_ptr(), 0o777) };
+        }
         // SAFETY: an open folder and a valid C string.
         folder = opened(unsafe {
             libc::openat(folder.as_raw_fd(), part.as_ptr(), flags | libc::O_NOFOLLOW)

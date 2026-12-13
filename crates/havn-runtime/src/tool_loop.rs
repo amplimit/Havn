@@ -365,11 +365,12 @@ pub async fn run_typed(
 ) -> Result<String, RunError> {
     if handle.messages_mirror {
         let mirror = Arc::new(RwLock::new(Vec::new()));
-        return FORK_FROM
-            .scope(mirror, rounds(handle, context, messages, system_prompt))
-            .await;
+        return crate::snapshots::within(
+            FORK_FROM.scope(mirror, rounds(handle, context, messages, system_prompt)),
+        )
+        .await;
     }
-    rounds(handle, context, messages, system_prompt).await
+    crate::snapshots::within(rounds(handle, context, messages, system_prompt)).await
 }
 
 async fn rounds(
@@ -750,9 +751,13 @@ async fn execute_tool_use(
     if traced(context) {
         show_step(handle, name, &input);
     }
-    let call = handle
-        .registry
-        .execute_for(context, name, input, &handle.tool_env);
+    let call = async {
+        crate::snapshots::before(name).await;
+        handle
+            .registry
+            .execute_for(context, name, input, &handle.tool_env)
+            .await
+    };
     let (result, inner) = if is_subagent(block) {
         let own = Arc::new(std::sync::Mutex::new(Trace::default()));
         let result = TRACE.scope(Arc::clone(&own), call).await;

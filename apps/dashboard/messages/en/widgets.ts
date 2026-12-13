@@ -1,4 +1,4 @@
-// The dashboard's English words for components: Confirm, SetupChecklist, Widgets, Markdown, SkeletonList: the keys every language has.
+// The dashboard's English words for components: Confirm, SetupChecklist, Widgets, RestoreFiles, Markdown, SkeletonList: the keys every language has.
 const widgets = {
   confirm: {
     typeToConfirm: "Type <code>{name}</code> to confirm.",
@@ -39,6 +39,25 @@ const widgets = {
   sheet: {
     close: "Close",
     done: "done",
+  },
+  restore: {
+    title: "Put the files back?",
+    body: "The replies this replaces changed these files of the workspace. What is put back can be undone here; messages sent and changes elsewhere are not taken back.",
+    added: "added",
+    changed: "changed",
+    deleted: "deleted",
+    notKept: "Too large to keep: what it was, or what it is now, cannot be brought back.",
+    uncertain: "Something else was at work at the same time and may have changed it.",
+    between: "Something else changed it between these replies.",
+    since: "Changed again after these replies.",
+    cancel: "cancel",
+    keep: "keep the files",
+    restore: "put {count} back",
+    restored: "{count} put back: {files}",
+    undo: "undo",
+    undoing: "undoing…",
+    undone: "The files are as they were before they were put back.",
+    skipped: "Left alone, as they changed meanwhile or could not be written: {files}",
   },
   markdown: {
     copy: "copy",

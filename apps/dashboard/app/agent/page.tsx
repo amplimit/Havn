@@ -8,6 +8,7 @@ import {
   api,
   type AgentView,
   type AgentModels,
+  type ChangedFile,
   type ChatCommand,
   type ChatSearch,
   thinkingChoices,
@@ -16,6 +17,7 @@ import {
   type ChatSummary,
   type ConversationTurn,
   type MeView,
+  type RestoredFiles,
   type SentFile,
   type TraceItem,
   type TraceSummary,
@@ -24,6 +26,7 @@ import {
 import { openChat, type ChatHandle } from "@/lib/websocket";
 import { EMPTY_DRAFT, forgetOldDrafts, keepDraft, NEW_CHAT, readDraft } from "@/lib/drafts";
 import { Markdown } from "@/components/Markdown";
+import { RestoredNote, RestoreFilesDialog, type FilesAnswer } from "@/components/RestoreFiles";
 import { useCopy } from "@/components/Widgets";
 import type {
   Attachment,
@@ -87,6 +90,8 @@ type Bubble = {
    * reply's stored turn, which it stays under. */
   memory?: MemoryChange[];
   anchor?: string;
+  /** A note of files put back in the workspace for a chat. */
+  restored?: RestoredFiles & { chat: string };
   /** A question the agent asked (issue #204): buttons, or a poll of
    * several answers, and whether it was answered here. */
   buttons?: ChoiceButton[][];
@@ -1083,8 +1088,8 @@ function Chat({ id }: { id: string }) {
         return;
       }
       if (known?.name === "retry") {
-        const last = [...bubbles].map((b, i) => [b, i] as const).reverse().find(([b]) => b.role === "agent" && b.turn);
-        if (last) regenerate(last[1], last[0].turn!);
+        const last = [...bubbles].reverse().find((b) => b.role === "agent" && b.turn);
+        if (last) void regenerate(last.turn!);
         else pushBubble("system", t("notice.noReply"));
         return;
       }
@@ -1204,24 +1209,72 @@ function Chat({ id }: { id: string }) {
     chatRef.current?.stop(chatIdRef.current ?? undefined);
   }
 
-  // A new version of the user turn at `idx`: what came after it leaves
-  // the screen, and stays stored on its own branch.
-  function editMessage(idx: number, turn: string, text: string, files: Attachment[]) {
-    if ((!text.trim() && files.length === 0) || !chatRef.current || wsState !== "open") return;
-    // Memory notes stay: what the replies changed is still in memory.
-    setBubbles((prev) => [...prev.slice(0, idx), ...prev.slice(idx).filter((b) => b.memory)]);
+  // The files the replies that leave the chat changed, asked about.
+  const [filesAsked, setFilesAsked] = useState<{
+    files: ChangedFile[];
+    answer: (a: FilesAnswer) => void;
+  } | null>(null);
+
+  // Whether to go on and replace the chat from `turn` on, once the person
+  // said what becomes of the files that changed (issue #441).
+  async function filesSettled(turn: string): Promise<boolean> {
+    const of = chatIdRef.current;
+    if (!of) return true;
+    let files: ChangedFile[];
+    try {
+      files = (await api.chats.changedFiles(id, of, turn)).files;
+    } catch (e) {
+      // As it was before there was anything to ask.
+      console.warn("[chat] changed files unavailable", e);
+      return true;
+    }
+    if (files.length === 0) return chatIdRef.current === of;
+    const chosen = await new Promise<FilesAnswer>((answer) => setFilesAsked({ files, answer }));
+    setFilesAsked(null);
+    if (chosen === null || chatIdRef.current !== of) return false;
+    if (chosen.length === 0) return true;
+    try {
+      const done = await api.chats.restoreFiles(id, of, {
+        kind: "from",
+        turn,
+        files: chosen.map(({ path, now }) => ({ path, now })),
+      });
+      pushBubble("system", "", { restored: { ...done, chat: of } });
+      return true;
+    } catch (e) {
+      pushBubble("system", t("errorLine", { message: e instanceof Error ? e.message : String(e) }));
+      return false;
+    }
+  }
+
+  // What came from `turn` on leaves the screen, and stays stored on its own
+  // branch. Notes stay: what the replies saved is still in memory, and files
+  // put back are.
+  function leaveFrom(turn: string) {
+    setBubbles((prev) => {
+      const at = prev.findIndex((b) => b.turn === turn);
+      return at < 0 ? prev : [...prev.slice(0, at), ...prev.slice(at).filter((b) => b.memory || b.restored)];
+    });
+  }
+
+  // A new version of user turn `turn`; whether it was sent.
+  async function editMessage(turn: string, text: string, files: Attachment[]): Promise<boolean> {
+    if ((!text.trim() && files.length === 0) || !chatRef.current || wsState !== "open") return false;
+    if (!(await filesSettled(turn)) || !chatRef.current) return false;
+    leaveFrom(turn);
     pushBubble("you", joinMessage(text, files));
     chatRef.current.send(text, chatIdRef.current ?? undefined, turn, files);
     // Text left from a stopped reply goes before a new one starts.
     if (waiting === 0) clearLive();
     setWaiting((n) => n + 1);
+    return true;
   }
 
-  // Another reply in place of the one at `idx`.
-  function regenerate(idx: number, turn: string) {
+  // Another reply in place of reply `turn`.
+  async function regenerate(turn: string) {
     if (!chatRef.current || wsState !== "open") return;
-    // Memory notes stay: what the replies changed is still in memory.
-    setBubbles((prev) => [...prev.slice(0, idx), ...prev.slice(idx).filter((b) => b.memory)]);
+    if (!(await filesSettled(turn)) || !chatRef.current) return;
+    leaveFrom(turn);
     chatRef.current.regenerate(chatIdRef.current ?? undefined, turn);
     // Text left from a stopped reply goes before a new one starts.
     if (waiting === 0) clearLive();
@@ -1596,6 +1649,15 @@ function Chat({ id }: { id: string }) {
                     if (el && atBottom.current) el.scrollTop = el.scrollHeight;
                   }}
                 />
+              ) : b.restored ? (
+                <RestoredNote
+                  key={b.id}
+                  agentId={id}
+                  chat={b.restored.chat}
+                  id={b.restored.id}
+                  files={b.restored.restored}
+                  skipped={b.restored.skipped}
+                />
               ) : b.memory ? (
                 <MemoryNote key={b.id} agentId={id} changes={b.memory} />
               ) : (
@@ -1611,11 +1673,11 @@ function Chat({ id }: { id: string }) {
                 onEdit={
                   // A chat-app chat is read-only here.
                   b.role === "you" && b.turn && !scope
-                    ? (text, files) => editMessage(idx, b.turn!, text, files)
+                    ? (text, files) => editMessage(b.turn!, text, files)
                     : undefined
                 }
                 onRegenerate={
-                  b.role === "agent" && b.turn && !scope ? () => regenerate(idx, b.turn!) : undefined
+                  b.role === "agent" && b.turn && !scope ? () => void regenerate(b.turn!) : undefined
                 }
                 onVersion={(turn) => void showVersion(turn)}
                 onChoose={
@@ -1750,6 +1812,8 @@ function Chat({ id }: { id: string }) {
               </button>
             </div>
           )}
+
+        {filesAsked && <RestoreFilesDialog files={filesAsked.files} onAnswer={filesAsked.answer} />}
 
         {/* Composer; a channel chat continues in its app, or moves here */}
         {scope ? (
@@ -2207,7 +2271,8 @@ function Bubble({
   /** The message a search led to: marked for a moment. */
   found?: boolean;
   onRetry?: () => void;
-  onEdit?: (text: string, files: Attachment[]) => void;
+  /** Whether it was sent: the editor stays open when not. */
+  onEdit?: (text: string, files: Attachment[]) => Promise<boolean>;
   onUpload: (picked: File[], room: number, done: (a: Attachment) => void) => Promise<void>;
   onRegenerate?: () => void;
   onVersion: (turn: string) => void;
@@ -2230,9 +2295,9 @@ function Bubble({
           busy={busy}
           onUpload={onUpload}
           onCancel={() => setEditing(false)}
-          onSend={(text, files) => {
-            setEditing(false);
-            onEdit?.(text, files);
+          onSend={async (text, files) => {
+            // Cancelled, the editor and what was written in it stay.
+            if (await onEdit?.(text, files)) setEditing(false);
           }}
         />
       </div>

@@ -29,6 +29,7 @@ mod sandbox;
 mod seccomp;
 mod secrets;
 mod skills;
+mod snapshots;
 mod steps;
 mod system_prompt;
 mod tool_loop;
@@ -47,7 +48,8 @@ use havn_proto::{
     AdminOutcome, AgentQueryOutcome, AgentQueryResponse, AgentToGateway, BROADCAST_TO,
     ChatCommandKind, CronOutcome, CronResult, CronTick, DataQuery, DataRequest, DataResponse,
     GatewayToAgent, HeartbeatTick, IncomingQuery, MemoryForgetRequest, MemoryForgetResponse,
-    PROTOCOL_VERSION, SkillPinRequest, SkillPinResponse, WebhookCall, read_frame, write_frame,
+    PROTOCOL_VERSION, RestoreWhat, SkillPinRequest, SkillPinResponse, WebhookCall, read_frame,
+    write_frame,
 };
 use sqlx::SqlitePool;
 use tokio::io::BufReader;
@@ -459,6 +461,7 @@ async fn run(
     if let Err(e) = library.refresh(&args.workspace, &pool).await {
         warn!(error = %e, "indexing skills failed");
     }
+    snapshots::follow(args.workspace.clone(), pool.clone());
 
     // 2c. (Sandbox application moved to step 3b — see comment there.
     //     The Welcome carries the mounts its rules allow.)
@@ -3023,6 +3026,14 @@ fn send_text(ctx: &Ctx, channel_id: String, conversation: Option<String>, text: 
     }
 }
 
+/// `work` with what it changes in the workspace followed as `turn`'s.
+async fn followed<T>(turn: Option<Arc<snapshots::Turn>>, work: impl Future<Output = T>) -> T {
+    match turn {
+        Some(turn) => snapshots::TURN.scope(turn, work).await,
+        None => work.await,
+    }
+}
+
 /// Record `text`, a person's message, in chat `chat`, or branch the chat
 /// off as `branch` says: the user turn the reply answers, `None` when the
 /// chat or the turn is not there. Not while a chat is deleted with its
@@ -3398,6 +3409,8 @@ async fn handle_inbound(
     });
     // Where this turn's own messages start.
     let turn_start = messages.len();
+    // What it changes in the workspace, to put back (issue #441).
+    let in_files = snapshots::files().map(snapshots::Turn::new);
     let mut final_text_failed: Option<String> = None;
     // A group is shared (issue #263): its chats are not the owner's own,
     // though they write there too.
@@ -3432,15 +3445,18 @@ async fn handle_inbound(
                                         answered.clone(),
                                         tool_loop::TRACE.scope(
                                             Arc::clone(&turn_trace),
-                                            run_tool_loop(
-                                                &ctx,
-                                                crate::tools::context::WEBCHAT,
-                                                &mut messages,
-                                                &augmented,
-                                                Some(stop),
-                                                chat_model,
-                                                chat_thinking,
-                                                segments.clone(),
+                                            followed(
+                                                in_files.clone(),
+                                                run_tool_loop(
+                                                    &ctx,
+                                                    crate::tools::context::WEBCHAT,
+                                                    &mut messages,
+                                                    &augmented,
+                                                    Some(stop),
+                                                    chat_model,
+                                                    chat_thinking,
+                                                    segments.clone(),
+                                                ),
                                             ),
                                         ),
                                     ),
@@ -3533,10 +3549,21 @@ async fn handle_inbound(
         conversations::record_reply(&ctx.pool, &chat, &answered, &final_text).await
     };
     let reply_turn = match recorded {
+        // What it changed is kept for its chat; only the owner's web chat
+        // asks about it.
+        //
         // Facts are flushed to memory from the owner's chats only, on any
         // channel (issue #218): memory is the agent's, and a channel may be
         // someone else.
         Ok(Some(turn)) => {
+            if let Some(in_files) = &in_files {
+                let changes = in_files.end().await;
+                if let Err(e) =
+                    havn_db::agent::files::record(&ctx.pool, &chat, &turn, &changes).await
+                {
+                    warn!(error = %e, "could not keep what the turn changed");
+                }
+            }
             // What the turn said and did on the way, for later turns.
             // What the turn did before it failed is kept too: later turns
             // know what ran.
@@ -5185,6 +5212,48 @@ async fn answer_data_request(req: DataRequest, ctx: &Ctx) -> DataResponse {
                     None => None,
                 };
                 Ok(serde_json::json!({ "trace": trace }))
+            }
+            DataQuery::ChangedFiles {
+                channel_id,
+                conversation,
+                turn,
+            } => {
+                let chat =
+                    conversations::existing_chat(&ctx.pool, &channel_id, Some(&conversation))
+                        .await
+                        .map_err(|e| e.to_string())?;
+                let files = match (chat, snapshots::files()) {
+                    (Some(chat), Some(files)) => files
+                        .told(&chat, &turn)
+                        .await
+                        .map_err(|e| format!("{e:#}"))?,
+                    _ => Vec::new(),
+                };
+                Ok(serde_json::json!({ "files": files }))
+            }
+            DataQuery::RestoreFiles {
+                channel_id,
+                conversation,
+                what,
+            } => {
+                let chat =
+                    conversations::existing_chat(&ctx.pool, &channel_id, Some(&conversation))
+                        .await
+                        .map_err(|e| e.to_string())?
+                        .ok_or("no such chat")?;
+                let files = snapshots::files().ok_or("files are not followed")?;
+                let done = match what {
+                    RestoreWhat::From {
+                        turn,
+                        files: chosen,
+                    } => {
+                        let chosen = chosen.into_iter().map(|f| (f.path, f.now)).collect();
+                        files.restore(&chat, &turn, chosen).await
+                    }
+                    RestoreWhat::Undo { id } => files.undo(&chat, &id).await,
+                }
+                .map_err(|e| format!("{e:#}"))?;
+                serde_json::to_value(done).map_err(|e| e.to_string())
             }
             DataQuery::RenameChat {
                 channel_id,

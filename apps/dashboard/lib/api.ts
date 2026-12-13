@@ -269,6 +269,25 @@ export type MemoryListResponse = {
   uninitialised: boolean;
 };
 
+/** A file of the workspace that replies changed (issue #441). */
+export type ChangedFile = {
+  path: string;
+  did: "added" | "changed" | "deleted";
+  /** What it is now, given back with the answer. */
+  now: string;
+  /** What it was is kept. */
+  restorable: boolean;
+  /** Why it is not put back unless chosen. */
+  why?: "not_kept" | "uncertain" | "between" | "since";
+};
+
+/** Files to put back from `turn` of a chat on, or a restore to undo. */
+export type RestoreWhat =
+  | { kind: "from"; turn: string; files: { path: string; now: string }[] }
+  | { kind: "undo"; id: string };
+
+export type RestoredFiles = { id: string | null; restored: string[]; skipped: string[] };
+
 export type SkillView = {
   name: string;
   description: string;
@@ -1293,6 +1312,17 @@ export const api = {
           (scope ? `?scope=${encodeURIComponent(scope)}` : ""),
       ),
     /** Continue `chat` from the branch of `turn`, at its newest turn. */
+    /** What the chat's replies changed in the workspace from `turn` on;
+     * the agent's owner only. */
+    changedFiles: (agentId: string, chat: string, turn: string) =>
+      request<{ files: ChangedFile[] }>(
+        `/agents/${agentId}/chats/${encodeURIComponent(chat)}/files?turn=${encodeURIComponent(turn)}`,
+      ),
+    restoreFiles: (agentId: string, chat: string, what: RestoreWhat) =>
+      request<RestoredFiles>(`/agents/${agentId}/chats/${encodeURIComponent(chat)}/files`, {
+        method: "POST",
+        body: JSON.stringify(what),
+      }),
     branch: (agentId: string, chat: string, turn: string, scope?: string) =>
       request<void>(`/agents/${agentId}/chats/${encodeURIComponent(chat)}/branch`, {
         method: "POST",

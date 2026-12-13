@@ -816,6 +816,10 @@ async fn serve() -> anyhow::Result<()> {
             post(api::conversation::chat_branch),
         )
         .route(
+            "/agents/{id}/chats/{chat}/files",
+            get(api::conversation::changed_files).post(api::conversation::restore_files),
+        )
+        .route(
             "/agents/{id}/chats/{chat}/turns/{turn}/trace",
             get(api::conversation::turn_trace),
         )

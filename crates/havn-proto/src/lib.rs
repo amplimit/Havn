@@ -704,6 +704,23 @@ pub enum DataQuery {
         query: String,
         limit: u32,
     },
+    /// What the turns of chat `conversation` of `channel_id`, from `turn` on
+    /// its branch to the newest, changed in the workspace (issue #441):
+    /// `{"files": [...]}`, each with its `path`, what they `did` to it, what
+    /// it is `now`, whether it is `restorable`, and `why` it is not to be
+    /// put back unless chosen.
+    ChangedFiles {
+        channel_id: String,
+        conversation: String,
+        turn: String,
+    },
+    /// Put files back: `{"id": string | null, "restored": [...],
+    /// "skipped": [...]}`, `id` to undo it by.
+    RestoreFiles {
+        channel_id: String,
+        conversation: String,
+        what: RestoreWhat,
+    },
     /// Rename chat `conversation` of `channel_id`: `{"found": bool}`.
     RenameChat {
         channel_id: String,
@@ -1025,6 +1042,26 @@ pub enum AgentQueryOutcome {
     /// `timeout_seconds` elapsed before the target replied. Distinct
     /// from `Error` so the LLM can decide to retry vs. give up.
     Timeout,
+}
+
+/// Which files of the workspace to put back (issue #441).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RestoreWhat {
+    /// `files`, to what they were before `turn` of the chat's branch.
+    From {
+        turn: String,
+        files: Vec<ChosenFile>,
+    },
+    /// What restore `id` changed, to what it was before.
+    Undo { id: String },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChosenFile {
+    pub path: String,
+    /// What it was shown to be: it is left alone when it is not that.
+    pub now: String,
 }
 
 /// Common shape for dashboard-initiated admin RPCs. Mirrors `LlmOutcome`

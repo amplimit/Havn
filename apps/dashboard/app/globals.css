@@ -1123,6 +1123,9 @@
   dialog.sheet.confirm {
     width: min(440px, calc(100vw - 32px));
   }
+  dialog.sheet.confirm.restore-files {
+    width: min(560px, calc(100vw - 32px));
+  }
   .confirm form {
     display: flex;
     flex-direction: column;

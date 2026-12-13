@@ -1749,6 +1749,7 @@ dependencies = [
  "async-trait",
  "chrono",
  "clap",
+ "flate2",
  "futures-util",
  "havn-core",
  "havn-db",

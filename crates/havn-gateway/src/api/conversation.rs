@@ -189,6 +189,86 @@ pub async fn turn_trace(
         .ok_or(ApiError::NotFound)
 }
 
+#[derive(Debug, Deserialize)]
+pub struct ChangedFilesQuery {
+    /// The message to be edited, or the reply to be written again.
+    pub turn: String,
+}
+
+/// `GET /agents/:id/chats/:chat/files?turn=`: what the caller's chat changed
+/// in the workspace from `turn` on (issue #441), for the agent's owner to
+/// put back; nothing to anyone else.
+pub async fn changed_files(
+    State(state): State<AppState>,
+    user: AuthedUser,
+    Path((id, chat)): Path<(String, String)>,
+    Query(q): Query<ChangedFilesQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let agent = crate::api::agents::resolve_agent(&id, &user, &state).await?;
+    if agent.owner_id != user.id {
+        return Ok(Json(serde_json::json!({ "files": [] })));
+    }
+    let told = crate::api::agents::agent_data(
+        &state,
+        user.id,
+        agent.id,
+        havn_proto::DataQuery::ChangedFiles {
+            channel_id: scope_of(&state, &user, agent.id, None).await?,
+            conversation: chat_param(Some(chat))?.unwrap_or_default(),
+            turn: chat_param(Some(q.turn))?.unwrap_or_default(),
+        },
+        false,
+    )
+    .await?;
+    Ok(Json(told))
+}
+
+/// `POST /agents/:id/chats/:chat/files`: put files back, or undo that. What
+/// it answers names those put back and those left alone.
+pub async fn restore_files(
+    State(state): State<AppState>,
+    user: AuthedUser,
+    Path((id, chat)): Path<(String, String)>,
+    Json(what): Json<havn_proto::RestoreWhat>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let agent = crate::api::agents::resolve_agent(&id, &user, &state).await?;
+    if agent.owner_id != user.id {
+        return Err(ApiError::Forbidden(
+            "only the agent's owner puts its files back".into(),
+        ));
+    }
+    let chat = chat_param(Some(chat))?.unwrap_or_default();
+    let undo = matches!(what, havn_proto::RestoreWhat::Undo { .. });
+    let done: serde_json::Value = crate::api::agents::agent_data(
+        &state,
+        user.id,
+        agent.id,
+        havn_proto::DataQuery::RestoreFiles {
+            channel_id: scope_of(&state, &user, agent.id, None).await?,
+            conversation: chat.clone(),
+            what,
+        },
+        false,
+    )
+    .await?;
+    // How many, not which: a team's admins read the log, not the files.
+    let count = |key: &str| done[key].as_array().map_or(0, Vec::len);
+    crate::audit::record_agent_action(
+        &state.db,
+        user.id,
+        agent.id,
+        "agent.files.restored",
+        serde_json::json!({
+            "chat": chat,
+            "undo": undo,
+            "restored": count("restored"),
+            "skipped": count("skipped"),
+        }),
+    )
+    .await;
+    Ok(Json(done))
+}
+
 #[derive(Debug, Serialize)]
 pub struct ConversationResponse {
     pub agent_id: String,
