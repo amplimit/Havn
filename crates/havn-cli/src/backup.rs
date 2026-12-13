@@ -835,7 +835,8 @@ pub fn restore(install: &Install, archive: &Path, force: bool) -> anyhow::Result
     {
         bail!(
             "{} is a link, which the backup's skills for every agent would not go through: \
-             remove it first (what it leads to stays), and put it back after",
+             remove it first (what it leads to stays). To link there again after, move what is \
+             restored to where it leads first",
             link.display()
         );
     }

@@ -715,7 +715,6 @@ mod tests {
             max_output_tokens: None,
             vision: None,
             video: None,
-            images: None,
             thinking: None,
             context_window: None,
             fallback: Vec::new(),
