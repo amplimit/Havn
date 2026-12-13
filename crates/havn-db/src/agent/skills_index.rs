@@ -38,7 +38,7 @@ pub struct CuratableSkill {
     pub pinned: bool,
     pub last_used_at: Option<DateTime<Utc>>,
     pub use_count: i64,
-    /// When it was installed, or came back from the archive.
+    /// When it was installed, or last changed or put back.
     #[serde(default)]
     pub installed_at: Option<DateTime<Utc>>,
     /// Its directory under the workspace's `skills/`.
@@ -47,8 +47,7 @@ pub struct CuratableSkill {
 }
 
 impl CuratableSkill {
-    /// Since when it has not been used: its last use, or when it was
-    /// installed if that is later.
+    /// Since when nobody has used or changed it.
     #[must_use]
     pub fn idle_since(&self) -> Option<DateTime<Utc>> {
         self.last_used_at.max(self.installed_at)
@@ -79,7 +78,7 @@ const COLUMNS: &str = "id, name, description, body, source, pinned, last_used_at
 const GONE: &str = "its directory is gone";
 
 /// Put `skill` in the index, or what changed of it. Its uses and pin are
-/// kept; one that was archived is active again, as installed now.
+/// kept; one that was archived or gone is active again, as installed now.
 pub async fn put(db: impl sqlx::SqliteExecutor<'_>, skill: Installed<'_>) -> Result<bool> {
     let res = sqlx::query(
         "INSERT INTO skills_index (id, name, description, body, source, dir) \
@@ -90,7 +89,10 @@ pub async fn put(db: impl sqlx::SqliteExecutor<'_>, skill: Installed<'_>) -> Res
            source       = excluded.source, \
            dir          = excluded.dir, \
            unusable     = NULL, \
-           installed_at = iif(archived_at IS NULL, installed_at, excluded.installed_at), \
+           installed_at = iif(archived_at IS NULL AND unusable IS NOT ?6 \
+                              AND description IS excluded.description \
+                              AND body IS excluded.body, \
+                              installed_at, excluded.installed_at), \
            archived_at  = NULL \
          WHERE description IS NOT excluded.description OR body IS NOT excluded.body \
             OR dir IS NOT excluded.dir OR unusable IS NOT NULL OR archived_at IS NOT NULL",
@@ -100,6 +102,7 @@ pub async fn put(db: impl sqlx::SqliteExecutor<'_>, skill: Installed<'_>) -> Res
     .bind(skill.description)
     .bind(skill.body)
     .bind(skill.dir)
+    .bind(GONE)
     .execute(db)
     .await?;
     Ok(res.rows_affected() > 0)
@@ -115,6 +118,25 @@ pub async fn sync(
 ) -> Result<()> {
     let mut tx = pool.begin().await?;
     for skill in installed {
+        // One given another name where it is stays the skill it was.
+        let before: Option<String> = sqlx::query_scalar(
+            "SELECT name FROM skills_index \
+             WHERE dir = ?1 AND source = 'workspace' AND archived_at IS NULL \
+               AND unusable IS NOT ?2 \
+               AND NOT EXISTS (SELECT 1 FROM skills_index WHERE name = ?3)",
+        )
+        .bind(skill.dir)
+        .bind(GONE)
+        .bind(skill.name)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some(before) = before.filter(|b| installed.iter().all(|s| s.name != *b)) {
+            sqlx::query("UPDATE skills_index SET name = ?1 WHERE name = ?2")
+                .bind(skill.name)
+                .bind(before)
+                .execute(&mut *tx)
+                .await?;
+        }
         put(&mut *tx, *skill).await?;
     }
     let rows: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(
@@ -143,14 +165,14 @@ pub async fn sync(
     Ok(())
 }
 
-/// The directory of skill `name` under `skills/`, when the index has it.
-pub async fn dir_of(pool: &SqlitePool, name: &str) -> Result<Option<String>> {
-    let dir: Option<Option<String>> =
-        sqlx::query_scalar("SELECT dir FROM skills_index WHERE name = ?1 AND archived_at IS NULL")
-            .bind(name)
-            .fetch_optional(pool)
-            .await?;
-    Ok(dir.flatten())
+/// Whether the index holds a skill `name` that is not archived, used or not.
+pub async fn holds(pool: &SqlitePool, name: &str) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM skills_index WHERE name = ?1 AND archived_at IS NULL)",
+    )
+    .bind(name)
+    .fetch_one(pool)
+    .await?)
 }
 
 /// Take skill `name` out of the index; whether it was there. An archived

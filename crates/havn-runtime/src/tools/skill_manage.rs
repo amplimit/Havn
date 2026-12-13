@@ -22,7 +22,7 @@ use sqlx::SqlitePool;
 use tokio::fs;
 use tracing::{info, warn};
 
-use crate::skills::{self, MAX_BODY_BYTES, SkillSource, parse_skill, yaml};
+use crate::skills::{self, Found, LoadedSkill, MAX_BODY_BYTES, SkillSource, parse_skill, yaml};
 use havn_db::agent::skills_index;
 
 use super::{Tool, ToolCtx, ToolResult};
@@ -167,6 +167,17 @@ async fn set_pinned(ctx: &ToolCtx, name: &str, pinned: bool) -> ToolResult {
     if let Err(e) = validate_name(name) {
         return ToolResult::Error(e);
     }
+    let skills = match skills::load_workspace(&ctx.workspace_dir).await {
+        Ok(skills) => skills,
+        Err(e) => return ToolResult::Error(format!("reading the skills: {e}")),
+    };
+    let Found::In(dir, skill) = skills.find(name) else {
+        return ToolResult::Error(format!("skill {name:?} not found"));
+    };
+    // One put there this turn is not indexed yet.
+    if let Err(e) = skills_index::put(&ctx.agent_db, skill.installed(dir)).await {
+        return ToolResult::Error(format!("indexing {name:?} failed: {e}"));
+    }
     match skills_index::set_pinned(&ctx.agent_db, name, pinned).await {
         Ok(true) => ToolResult::Ok(format!(
             "{} skill {name:?}",
@@ -201,16 +212,6 @@ fn skill_dir(workspace: &Path, name: &str) -> PathBuf {
     workspace.join("skills").join(name)
 }
 
-/// The directory of skill `name` under `skills/`: where the index found it,
-/// else the one of its name.
-async fn dir_of(ctx: &ToolCtx, name: &str) -> String {
-    skills_index::dir_of(&ctx.agent_db, name)
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| name.to_string())
-}
-
 fn skill_path(workspace: &Path, name: &str) -> PathBuf {
     skill_dir(workspace, name).join("SKILL.md")
 }
@@ -224,7 +225,7 @@ fn render_skill_md(
 ) -> String {
     let mut out = String::with_capacity(256 + body.len());
     out.push_str("---\n");
-    out.push_str(&format!("name: {name}\n"));
+    out.push_str(&format!("name: {}\n", yaml(name)));
     out.push_str(&format!("description: {}\n", yaml(description)));
     if let Some(v) = version {
         // Quoted: `1.10` is not the number 1.1.
@@ -247,6 +248,27 @@ fn render_skill_md(
     out.push_str(body.trim_end());
     out.push('\n');
     out
+}
+
+/// The skill `content` reads back as, when that is the one meant.
+fn read_back(
+    content: &str,
+    name: &str,
+    description: &str,
+    version: Option<&str>,
+    triggers: &[String],
+) -> Result<LoadedSkill, String> {
+    let read = parse_skill(content, SkillSource::Workspace)
+        .map_err(|e| format!("the skill would not read back: {e}"))?;
+    if read.name == name
+        && read.description == description
+        && read.version.as_deref() == version
+        && read.triggers == triggers
+    {
+        Ok(read)
+    } else {
+        Err("the skill would not read back as given; use plainer text in its fields".into())
+    }
 }
 
 async fn create(
@@ -273,21 +295,43 @@ async fn create(
         ));
     }
 
+    let skills = match skills::load_workspace(&ctx.workspace_dir).await {
+        Ok(skills) => skills,
+        Err(e) => return ToolResult::Error(format!("reading the skills: {e}")),
+    };
+    match skills.find(name) {
+        Found::Nowhere => {}
+        Found::In(..) => {
+            return ToolResult::Error(format!(
+                "skill {name:?} already exists; use update to modify"
+            ));
+        }
+        Found::Other(other) => {
+            return ToolResult::Error(format!(
+                "`skills/{name}/` holds the skill {other:?} already; choose another name"
+            ));
+        }
+        Found::Unusable(why) => {
+            return ToolResult::Error(format!(
+                "`skills/{name}/` already exists and cannot be used ({why}); fix its \
+                 SKILL.md or delete it first"
+            ));
+        }
+    }
+    let content = render_skill_md(name, description, body, version, triggers);
+    let skill = match read_back(&content, name, description, version, triggers) {
+        Ok(skill) => skill,
+        Err(e) => return ToolResult::Error(e),
+    };
     let dir = skill_dir(&ctx.workspace_dir, name);
     let path = skill_path(&ctx.workspace_dir, name);
-    if fs::try_exists(&path).await.unwrap_or(false) {
-        return ToolResult::Error(format!(
-            "skill {name:?} already exists; use update to modify"
-        ));
-    }
     if let Err(e) = fs::create_dir_all(&dir).await {
         return ToolResult::Error(format!("creating skill dir: {e}"));
     }
-    let content = render_skill_md(name, description, body, version, triggers);
     if let Err(e) = fs::write(&path, &content).await {
         return ToolResult::Error(format!("writing SKILL.md: {e}"));
     }
-    if let Err(e) = reindex_one(&ctx.agent_db, name, &content).await {
+    if let Err(e) = skills_index::put(&ctx.agent_db, skill.installed(name)).await {
         warn!(name, error = %e, "skill written but FTS index update failed");
     }
     info!(name, "skill created");
@@ -307,19 +351,23 @@ async fn update(
     if let Err(e) = validate_name(name) {
         return ToolResult::Error(e);
     }
-    let dir = dir_of(ctx, name).await;
-    let path = skill_path(&ctx.workspace_dir, &dir);
-    if !fs::try_exists(&path).await.unwrap_or(false) {
-        return ToolResult::Error(format!("skill {name:?} does not exist"));
+    if description.is_some_and(|d| d.trim().is_empty()) {
+        return ToolResult::Error("description must be non-empty".into());
     }
-    let existing = match fs::read_to_string(&path).await {
-        Ok(c) => c,
-        Err(e) => return ToolResult::Error(format!("reading existing SKILL.md: {e}")),
+    let skills = match skills::load_workspace(&ctx.workspace_dir).await {
+        Ok(skills) => skills,
+        Err(e) => return ToolResult::Error(format!("reading the skills: {e}")),
     };
-    let parsed = match parse_skill(&existing, SkillSource::Workspace) {
-        Ok(p) => p,
-        Err(e) => return ToolResult::Error(format!("existing SKILL.md is malformed: {e}")),
+    let (dir, parsed) = match skills.find(name) {
+        Found::In(dir, skill) => (dir, skill.clone()),
+        Found::Unusable(why) => {
+            return ToolResult::Error(format!("existing SKILL.md is malformed: {why}"));
+        }
+        Found::Other(_) | Found::Nowhere => {
+            return ToolResult::Error(format!("skill {name:?} does not exist"));
+        }
     };
+    let path = skill_path(&ctx.workspace_dir, dir);
     let new_description = description.unwrap_or(&parsed.description);
     let new_body = body.unwrap_or(&parsed.body);
     let new_version = version.map(str::to_string).or(parsed.version);
@@ -337,10 +385,20 @@ async fn update(
         new_version.as_deref(),
         &new_triggers,
     );
+    let skill = match read_back(
+        &content,
+        name,
+        new_description,
+        new_version.as_deref(),
+        &new_triggers,
+    ) {
+        Ok(skill) => skill,
+        Err(e) => return ToolResult::Error(e),
+    };
     if let Err(e) = fs::write(&path, &content).await {
         return ToolResult::Error(format!("writing SKILL.md: {e}"));
     }
-    if let Err(e) = reindex_one(&ctx.agent_db, &dir, &content).await {
+    if let Err(e) = skills_index::put(&ctx.agent_db, skill.installed(dir)).await {
         warn!(name, error = %e, "skill updated but FTS index update failed");
     }
     info!(name, "skill updated");
@@ -351,9 +409,20 @@ async fn delete(ctx: &ToolCtx, name: &str) -> ToolResult {
     if let Err(e) = validate_name(name) {
         return ToolResult::Error(e);
     }
-    let dir = skill_dir(&ctx.workspace_dir, &dir_of(ctx, name).await);
-    let there = fs::try_exists(&dir).await.unwrap_or(false);
-    if there && let Err(e) = fs::remove_dir_all(&dir).await {
+    let skills = match skills::load_workspace(&ctx.workspace_dir).await {
+        Ok(skills) => skills,
+        Err(e) => return ToolResult::Error(format!("reading the skills: {e}")),
+    };
+    // By what the files say now: a directory may hold another skill than
+    // the index last found there.
+    let dir = match skills.find(name) {
+        Found::In(dir, _) => Some(dir),
+        Found::Unusable(_) => Some(name),
+        Found::Other(_) | Found::Nowhere => None,
+    };
+    if let Some(dir) = dir
+        && let Err(e) = fs::remove_dir_all(skill_dir(&ctx.workspace_dir, dir)).await
+    {
         return ToolResult::Error(format!("removing skill dir: {e}"));
     }
     let indexed = match skills_index::remove(&ctx.agent_db, name).await {
@@ -363,7 +432,7 @@ async fn delete(ctx: &ToolCtx, name: &str) -> ToolResult {
             false
         }
     };
-    if !there && !indexed {
+    if dir.is_none() && !indexed {
         return ToolResult::Ok(format!("skill {name:?} did not exist (no-op)"));
     }
     info!(name, "skill deleted");
@@ -537,6 +606,72 @@ mod tests {
             .await
             .expect("list");
         assert!(left.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_directory_that_holds_another_skill_now_is_left_alone() {
+        let ctx = ctx().await;
+        let tool = SkillManageTool;
+        let write = |dir: &str, name: &str| {
+            let dir = ctx.workspace_dir.join("skills").join(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let text = format!("---\nname: {name}\ndescription: d\n---\nbody of {name}");
+            std::fs::write(dir.join("SKILL.md"), text).unwrap();
+            dir
+        };
+        let library = skills::Library::default();
+        let brew = write("brew", "tea");
+        library
+            .refresh(&ctx.workspace_dir, &ctx.agent_db)
+            .await
+            .expect("refresh");
+        write("brew", "puer");
+        let cup = write("cup", "mug");
+        for (action, name) in [
+            ("delete", "tea"),
+            ("update", "tea"),
+            ("delete", "cup"),
+            ("update", "cup"),
+            ("create", "cup"),
+            ("create", "puer"),
+        ] {
+            let input = json!({"action": action, "name": name, "description": "x", "body": "y"});
+            let r = tool.execute(&ctx, input).await;
+            assert!(action == "delete" || r.is_error(), "{action} {name}");
+            let kept = |dir: &Path| std::fs::read_to_string(dir.join("SKILL.md")).unwrap();
+            assert!(kept(&brew).contains("body of puer"), "{action} {name}");
+            assert!(kept(&cup).contains("body of mug"), "{action} {name}");
+        }
+        // One put there this turn can be pinned and deleted by its name.
+        for action in ["pin", "delete"] {
+            let r = tool
+                .execute(&ctx, json!({"action": action, "name": "puer"}))
+                .await;
+            assert!(!r.is_error(), "{action}: {}", r.text());
+        }
+        assert!(!brew.exists());
+    }
+
+    #[tokio::test]
+    async fn what_would_not_read_back_is_not_written() {
+        let ctx = ctx().await;
+        let tool = SkillManageTool;
+        let create = |name: &str, description: &str| json!({"action": "create", "name": name, "description": description, "body": "b"});
+        for (name, description) in [("null", "Fix: it"), ("-", "odd \u{9b}"), ("1-0", "yes")] {
+            let r = tool.execute(&ctx, create(name, description)).await;
+            assert!(!r.is_error(), "{name}: {}", r.text());
+        }
+        let skills = skills::load_workspace(&ctx.workspace_dir).await.unwrap();
+        assert_eq!(skills.installed.len(), 3, "{:?}", skills.problems);
+        let r = tool
+            .execute(
+                &ctx,
+                json!({"action": "update", "name": "null", "description": " "}),
+            )
+            .await;
+        assert!(r.is_error());
+        let skills = skills::load_workspace(&ctx.workspace_dir).await.unwrap();
+        assert_eq!(skills.installed.len(), 3);
     }
 
     #[tokio::test]

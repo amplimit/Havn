@@ -890,6 +890,7 @@ async fn run(
     let curator_bridge = curator::Bridge {
         pool: pool.clone(),
         workspace_dir: Arc::clone(&workspace_dir),
+        library: Arc::clone(&library),
         writer_tx: writer_tx.clone(),
         pending: Arc::clone(&pending),
         // The agent's own model, or empty for the gateway's default: one
@@ -5017,7 +5018,15 @@ async fn answer_data_request(req: DataRequest, ctx: &Ctx) -> DataResponse {
                     .library
                     .refresh(&ctx.workspace_dir, &ctx.pool)
                     .await
-                    .map_err(|e| e.to_string())?;
+                    .unwrap_or_else(|e| {
+                        // Those indexed are still used, and told with why
+                        // no others are.
+                        warn!(error = %e, "looking at the workspace's skills failed");
+                        vec![skills_index::SkillProblem {
+                            dir: String::new(),
+                            error: e.to_string(),
+                        }]
+                    });
                 problems.truncate(limit as usize);
                 let active = skills_index::list_all_active(&ctx.pool, limit)
                     .await

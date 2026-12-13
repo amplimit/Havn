@@ -167,7 +167,7 @@ function Skills({ id }: { id: string }) {
                 {problems.map((p) => (
                   <li key={p.dir} className="card px-4 py-3">
                     <code className="font-mono text-xs" style={{ color: "var(--color-body)" }}>
-                      {`skills/${p.dir}/`}
+                      {p.dir ? `skills/${p.dir}/` : "skills/"}
                     </code>
                     <p className="mt-1 text-sm wrap-anywhere" style={{ color: "var(--color-ruby)" }}>
                       {p.error}

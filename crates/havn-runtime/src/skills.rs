@@ -52,12 +52,13 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::Read as _;
 use std::path::Path;
+use std::sync::Arc;
 
-use havn_db::agent::skills_index::{self, Installed, SkillProblem};
+use havn_db::agent::skills_index::{self, CuratableSkill, Installed, SkillProblem};
 use serde::Deserialize;
 use sqlx::SqlitePool;
 use thiserror::Error;
-use tracing::{info, warn};
+use tracing::{debug, warn};
 
 /// Hermes-derived per-skill body cap (spec §9.3, §1.5 compatibility row).
 pub const MAX_BODY_BYTES: usize = 100 * 1024;
@@ -229,37 +230,123 @@ impl Stamp {
 pub struct Skills {
     pub installed: BTreeMap<String, LoadedSkill>,
     pub problems: Vec<SkillProblem>,
+    /// Directories whose file could not be read, though it may be the next
+    /// time.
+    unread: Vec<String>,
 }
 
-/// The directories of `<workspace>/skills/` that hold a SKILL.md, with its
-/// stamp; none when there is no `skills/`.
-fn stamps(workspace: &Path) -> std::io::Result<BTreeMap<String, Stamp>> {
+/// Where skill `name` of a workspace is.
+#[derive(Debug)]
+pub enum Found<'a> {
+    In(&'a str, &'a LoadedSkill),
+    /// `skills/<name>/` holds one that cannot be used, for this reason.
+    Unusable(&'a str),
+    /// `skills/<name>/` holds the skill of this name instead.
+    Other(&'a str),
+    Nowhere,
+}
+
+impl Skills {
+    pub fn find(&self, name: &str) -> Found<'_> {
+        if let Some((dir, skill)) = self.installed.iter().find(|(_, s)| s.name == name) {
+            Found::In(dir, skill)
+        } else if let Some(p) = self.problems.iter().find(|p| p.dir == name) {
+            Found::Unusable(&p.error)
+        } else if let Some(skill) = self.installed.get(name) {
+            Found::Other(&skill.name)
+        } else {
+            Found::Nowhere
+        }
+    }
+}
+
+/// Characters of a problem told: a parser may quote the whole file.
+const MAX_PROBLEM_CHARS: usize = 300;
+
+fn problem(dir: &str, error: impl std::fmt::Display) -> SkillProblem {
+    let error = error.to_string();
+    let error = match error.char_indices().nth(MAX_PROBLEM_CHARS) {
+        Some((at, _)) => format!("{}…", &error[..at]),
+        None => error,
+    };
+    SkillProblem {
+        dir: dir.into(),
+        error,
+    }
+}
+
+/// What `skills/` holds, told without reading the skills.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Look {
+    /// The directories with a SKILL.md.
+    stamps: BTreeMap<String, Stamp>,
+    /// Those whose SKILL.md cannot be got at.
+    problems: Vec<SkillProblem>,
+}
+
+/// Look at `<workspace>/skills/`; nothing when there is none.
+fn look(workspace: &Path) -> std::io::Result<Look> {
+    let mut found = Look::default();
     let entries = match std::fs::read_dir(workspace.join("skills")) {
         Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(found),
         Err(e) => return Err(e),
     };
-    let mut found = BTreeMap::new();
     for entry in entries {
         let entry = entry?;
-        // A directory of its own, not a link to one; a name that is not
-        // text cannot be told to the agent.
+        // A name that is not text cannot be told to the agent.
         let (Ok(kind), Ok(dir)) = (entry.file_type(), entry.file_name().into_string()) else {
             continue;
         };
-        if !kind.is_dir() {
+        if !kind.is_dir() && !kind.is_symlink() {
             continue;
         }
-        if let Ok(meta) = std::fs::metadata(entry.path().join("SKILL.md")) {
-            found.insert(dir, Stamp::of(&meta));
+        match std::fs::metadata(entry.path().join("SKILL.md")) {
+            Ok(_) if kind.is_symlink() => found.problems.push(problem(
+                &dir,
+                "it is a link; put the skill's directory itself here",
+            )),
+            Ok(meta) => {
+                found.stamps.insert(dir, Stamp::of(&meta));
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) => {}
+            Err(e) => found.problems.push(problem(&dir, e)),
         }
     }
+    found.problems.sort_by(|a, b| a.dir.cmp(&b.dir));
     Ok(found)
+}
+
+/// Why a SKILL.md is of no use.
+enum Unusable {
+    /// It could not be read now.
+    Unread(std::io::Error),
+    /// What it holds is not a skill.
+    NotASkill(String),
+}
+
+impl From<std::io::Error> for Unusable {
+    fn from(e: std::io::Error) -> Self {
+        Self::Unread(e)
+    }
+}
+
+impl std::fmt::Display for Unusable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unread(e) => write!(f, "SKILL.md could not be read: {e}"),
+            Self::NotASkill(why) => f.write_str(why),
+        }
+    }
 }
 
 /// The SKILL.md at `path`, parsed; or why it cannot be used. Never waits on
 /// what is not a file (a FIFO the agent made).
-fn read_skill(path: &Path) -> Result<LoadedSkill, String> {
+fn read_skill(path: &Path) -> Result<LoadedSkill, Unusable> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -267,34 +354,38 @@ fn read_skill(path: &Path) -> Result<LoadedSkill, String> {
         use std::os::unix::fs::OpenOptionsExt as _;
         options.custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC);
     }
-    let file = options.open(path).map_err(|e| e.to_string())?;
-    if !file.metadata().map_err(|e| e.to_string())?.is_file() {
-        return Err("SKILL.md is not a file".into());
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(Unusable::NotASkill("SKILL.md is not a file".into()));
     }
     let mut bytes = Vec::new();
-    file.take(MAX_FILE_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| e.to_string())?;
+    file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_FILE_BYTES {
-        return Err(format!("SKILL.md is over {MAX_FILE_BYTES} bytes"));
+        return Err(Unusable::NotASkill(format!(
+            "SKILL.md is over {MAX_FILE_BYTES} bytes"
+        )));
     }
-    let content = String::from_utf8(bytes).map_err(|_| "SKILL.md is not UTF-8 text".to_string())?;
-    parse_skill(&content, SkillSource::Workspace).map_err(|e| e.to_string())
+    let content = String::from_utf8(bytes)
+        .map_err(|_| Unusable::NotASkill("SKILL.md is not UTF-8 text".into()))?;
+    parse_skill(&content, SkillSource::Workspace).map_err(|e| Unusable::NotASkill(e.to_string()))
 }
 
-/// Read the skills in `dirs`. Of two with one name, the one in the
+/// Read the skills `look` found. Of two with one name, the one in the
 /// directory of that name is used, else the first.
-fn read_all<'a>(workspace: &Path, dirs: impl Iterator<Item = &'a String>) -> Skills {
-    let mut skills = Skills::default();
+fn read_all(workspace: &Path, look: &Look) -> Skills {
+    let mut skills = Skills {
+        problems: look.problems.clone(),
+        ..Skills::default()
+    };
     let mut by_name: BTreeMap<String, String> = BTreeMap::new();
-    for dir in dirs {
+    for dir in look.stamps.keys() {
         let skill = match read_skill(&workspace.join("skills").join(dir).join("SKILL.md")) {
             Ok(skill) => skill,
-            Err(error) => {
-                skills.problems.push(SkillProblem {
-                    dir: dir.clone(),
-                    error,
-                });
+            Err(why) => {
+                if matches!(why, Unusable::Unread(_)) {
+                    skills.unread.push(dir.clone());
+                }
+                skills.problems.push(problem(dir, why));
                 continue;
             }
         };
@@ -309,10 +400,10 @@ fn read_all<'a>(workspace: &Path, dirs: impl Iterator<Item = &'a String>) -> Ski
                 (dir.clone(), other)
             }
         };
-        skills.problems.push(SkillProblem {
-            dir: left,
-            error: format!("the skill in `skills/{kept}/` has the same name"),
-        });
+        skills.problems.push(problem(
+            &left,
+            format!("the skill in `skills/{kept}/` has the same name"),
+        ));
     }
     skills
 }
@@ -321,8 +412,8 @@ fn read_all<'a>(workspace: &Path, dirs: impl Iterator<Item = &'a String>) -> Ski
 pub async fn load_workspace(workspace: &Path) -> Result<Skills, SkillError> {
     let workspace = workspace.to_path_buf();
     let read = tokio::task::spawn_blocking(move || {
-        let dirs = stamps(&workspace)?;
-        Ok::<_, std::io::Error>(read_all(&workspace, dirs.keys()))
+        let found = look(&workspace)?;
+        Ok::<_, std::io::Error>(read_all(&workspace, &found))
     });
     Ok(read.await.map_err(std::io::Error::other)??)
 }
@@ -335,8 +426,8 @@ pub struct Library {
 
 #[derive(Debug, Default)]
 struct Read {
-    /// `None` until read once.
-    stamps: Option<BTreeMap<String, Stamp>>,
+    /// What was there then; `None` until read once.
+    look: Option<Arc<Look>>,
     problems: Vec<SkillProblem>,
 }
 
@@ -352,15 +443,19 @@ impl Library {
     ) -> Result<Vec<SkillProblem>, SkillError> {
         let mut last = self.read.lock().await;
         let root = workspace.to_path_buf();
-        let before = last.stamps.clone();
+        let before = last.look.clone();
         let looked = tokio::task::spawn_blocking(move || {
             // Looked at before they are read: one changed in between
             // differs at the next look.
-            let now = stamps(&root)?;
-            if before.as_ref() == Some(&now) {
+            let mut now = look(&root)?;
+            if before.as_deref() == Some(&now) {
                 return Ok(None);
             }
-            let skills = read_all(&root, now.keys());
+            let skills = read_all(&root, &now);
+            // One that could not be read differs too, and is read again.
+            for dir in &skills.unread {
+                now.stamps.remove(dir);
+            }
             Ok::<_, std::io::Error>(Some((now, skills)))
         });
         let Some((now, skills)) = looked.await.map_err(std::io::Error::other)?? else {
@@ -377,14 +472,53 @@ impl Library {
                 warn!(dir = %p.dir, error = %p.error, "a skill cannot be used");
             }
         }
-        info!(
+        debug!(
             skills = installed.len(),
             unusable = skills.problems.len(),
             "skills indexed"
         );
-        last.stamps = Some(now);
+        last.look = Some(Arc::new(now));
         last.problems = skills.problems;
         Ok(last.problems.clone())
+    }
+
+    /// Retire `skill`: move its directory to
+    /// `<workspace>/.archive/<dir>-<time>/`, and archive it in the index. Not
+    /// while the skills are being read, which would take it for one put
+    /// back; nor when what is in its directory is no longer what it was.
+    pub async fn archive(
+        &self,
+        workspace: &Path,
+        pool: &SqlitePool,
+        skill: &CuratableSkill,
+    ) -> Result<(), SkillError> {
+        let _last = self.read.lock().await;
+        let workspace = workspace.to_path_buf();
+        let wanted = skill.clone();
+        let moved = tokio::task::spawn_blocking(move || {
+            let dir = wanted.dir.as_deref().unwrap_or(&wanted.name);
+            let from = workspace.join("skills").join(dir);
+            let now = match read_skill(&from.join("SKILL.md")) {
+                Ok(now) => now,
+                // Gone already.
+                Err(Unusable::Unread(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+                    return Ok(());
+                }
+                Err(why) => return Err(std::io::Error::other(why.to_string())),
+            };
+            if (&now.name, &now.description, &now.body)
+                != (&wanted.name, &wanted.description, &wanted.body)
+            {
+                return Err(std::io::Error::other("it was changed meanwhile"));
+            }
+            let archive = workspace.join(".archive");
+            std::fs::create_dir_all(&archive)?;
+            let time = chrono::Utc::now().format("%Y%m%dT%H%M%S");
+            std::fs::rename(from, archive.join(format!("{dir}-{time}")))
+        });
+        moved.await.map_err(std::io::Error::other)??;
+        skills_index::archive(pool, &skill.name).await?;
+        Ok(())
     }
 }
 
@@ -412,8 +546,22 @@ pub fn yaml(text: &str) -> String {
     if plain {
         text.to_string()
     } else {
-        // A JSON string is a YAML one.
-        serde_json::Value::from(text).to_string()
+        // A JSON string is a YAML one, but for what YAML does not print.
+        let mut out = String::new();
+        for c in serde_json::Value::from(text).to_string().chars() {
+            match c {
+                '\u{7f}'..='\u{9f}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{feff}'
+                | '\u{fffe}'
+                | '\u{ffff}' => {
+                    write!(out, "\\u{:04x}", u32::from(c)).ok();
+                }
+                c => out.push(c),
+            }
+        }
+        out
     }
 }
 
@@ -595,6 +743,137 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_skill_renamed_in_its_directory_keeps_its_uses_and_pin() {
+        let ws = tempfile::tempdir().unwrap();
+        let pool = connect_in_memory().await.unwrap();
+        let library = Library::default();
+        write(
+            ws.path(),
+            "brew",
+            &skill("tea", "brewing oolong", "Boil it."),
+        );
+        write(ws.path(), "pour", &skill("cup", "pouring", "Pour it."));
+        library.refresh(ws.path(), &pool).await.unwrap();
+        skills_index::set_pinned(&pool, "tea", true).await.unwrap();
+        write(
+            ws.path(),
+            "brew",
+            &skill("puer", "brewing oolong", "Boil it."),
+        );
+        library.refresh(ws.path(), &pool).await.unwrap();
+        let rows = skills_index::list_all_active(&pool, 9).await.unwrap();
+        let told: Vec<_> = rows.iter().map(|r| (r.name.as_str(), r.pinned)).collect();
+        assert_eq!(told, [("cup", false), ("puer", true)]);
+        // Two that take each other's names are told apart by them.
+        write(ws.path(), "brew", &skill("cup", "pouring", "Pour it."));
+        write(
+            ws.path(),
+            "pour",
+            &skill("puer", "brewing oolong", "Boil it."),
+        );
+        library.refresh(ws.path(), &pool).await.unwrap();
+        let rows = skills_index::list_all_active(&pool, 9).await.unwrap();
+        let told: Vec<_> = rows
+            .iter()
+            .map(|r| (r.name.as_str(), r.pinned, r.dir.as_deref()))
+            .collect();
+        assert_eq!(
+            told,
+            [("cup", false, Some("brew")), ("puer", true, Some("pour"))]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_skill_put_back_or_changed_counts_as_new_to_the_curator() {
+        let ws = tempfile::tempdir().unwrap();
+        let pool = connect_in_memory().await.unwrap();
+        let library = Library::default();
+        let age = || async {
+            sqlx::query("UPDATE skills_index SET installed_at = '2020-01-01T00:00:00.000Z'")
+                .execute(&pool)
+                .await
+                .unwrap();
+        };
+        let idle = || async {
+            let rows = skills_index::list_all_active(&pool, 9).await.unwrap();
+            (chrono::Utc::now() - rows[0].idle_since().unwrap()).num_days()
+        };
+        write(ws.path(), "tea", &skill("tea", "brewing", "Boil it."));
+        library.refresh(ws.path(), &pool).await.unwrap();
+        age().await;
+        // Written again as it was: as old as it is.
+        write(ws.path(), "tea", &skill("tea", "brewing", "Boil it."));
+        library.refresh(ws.path(), &pool).await.unwrap();
+        assert!(idle().await > 90);
+        write(ws.path(), "tea", &skill("tea", "brewing", "Steep it."));
+        library.refresh(ws.path(), &pool).await.unwrap();
+        assert!(idle().await < 1);
+        age().await;
+        std::fs::remove_dir_all(ws.path().join("skills/tea")).unwrap();
+        library.refresh(ws.path(), &pool).await.unwrap();
+        write(ws.path(), "tea", &skill("tea", "brewing", "Steep it."));
+        library.refresh(ws.path(), &pool).await.unwrap();
+        assert!(idle().await < 1);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_skill_that_could_not_be_read_once_is_read_again() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let ws = tempfile::tempdir().unwrap();
+        let pool = connect_in_memory().await.unwrap();
+        let library = Library::default();
+        write(
+            ws.path(),
+            "tea",
+            &skill("tea", "brewing oolong", "Boil it."),
+        );
+        let found = look(ws.path()).unwrap();
+        // As when the process is out of descriptors: it is there, and not
+        // read.
+        let file = ws.path().join("skills/tea/SKILL.md");
+        let aside = ws.path().join("aside");
+        std::fs::rename(&file, &aside).unwrap();
+        let skills = read_all(ws.path(), &found);
+        assert_eq!(skills.unread, ["tea"]);
+        std::fs::rename(&aside, &file).unwrap();
+        library.refresh(ws.path(), &pool).await.unwrap();
+        assert_eq!(matching(&pool, "oolong").await, ["Boil it."]);
+
+        // What cannot be got at is told, and a link is.
+        let link = ws.path().join("skills/linked");
+        std::os::unix::fs::symlink(ws.path().join("skills/tea"), link).unwrap();
+        write(ws.path(), "shut", &skill("shut", "d", "b"));
+        let shut = ws.path().join("skills/shut");
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let problems = library.refresh(ws.path(), &pool).await.unwrap();
+        // Root enters it all the same.
+        let root = std::fs::metadata(shut.join("SKILL.md")).is_ok();
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let dirs: Vec<_> = problems.iter().map(|p| p.dir.as_str()).collect();
+        if root {
+            assert_eq!(dirs, ["linked"]);
+        } else {
+            assert_eq!(dirs, ["linked", "shut"]);
+        }
+        library.refresh(ws.path(), &pool).await.unwrap();
+        assert_eq!(matching(&pool, "oolong").await, ["Boil it."]);
+    }
+
+    #[tokio::test]
+    async fn a_long_error_is_told_in_short() {
+        let ws = tempfile::tempdir().unwrap();
+        let raw = format!(
+            "---\nname: x\ndescription: y\ntriggers: {}\n---\nbody",
+            "long".repeat(5_000)
+        );
+        write(ws.path(), "x", &raw);
+        let skills = load_workspace(ws.path()).await.unwrap();
+        assert_eq!(skills.problems.len(), 1);
+        assert!(skills.problems[0].error.chars().count() <= MAX_PROBLEM_CHARS + 1);
+    }
+
+    #[tokio::test]
     async fn an_archived_skill_is_active_again_when_its_files_are_back() {
         let ws = tempfile::tempdir().unwrap();
         let pool = connect_in_memory().await.unwrap();
@@ -702,6 +981,9 @@ mod tests {
             "[a, b]",
             "两行\n文字",
             "ends with a space ",
+            "odd \u{7f}\u{85}\u{9b} \u{2028} \u{feff}\u{fffe} ones",
+            "-",
+            "null",
         ] {
             let raw = format!("---\nname: x\ndescription: {}\n---\nbody", yaml(text));
             let read = parse_skill(&raw, SkillSource::Workspace).expect(text);
