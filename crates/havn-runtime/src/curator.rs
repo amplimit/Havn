@@ -123,9 +123,10 @@ pub async fn run_pass(bridge: &Bridge) -> anyhow::Result<CuratorReport> {
     let cutoff = Utc::now() - ChronoDuration::days(STALE_THRESHOLD_DAYS);
     let mut survivors: Vec<CuratableSkill> = Vec::with_capacity(candidates.len());
     for skill in candidates {
-        let stale = skill.last_used_at.is_none_or(|t| t < cutoff);
+        // One never used is as idle as it is old.
+        let stale = skill.idle_since().is_none_or(|t| t < cutoff);
         if stale && skill.use_count < LOW_USE_FLOOR {
-            match archive_skill(&bridge.pool, &bridge.workspace_dir, &skill.name).await {
+            match archive_skill(&bridge.pool, &bridge.workspace_dir, &skill).await {
                 Ok(()) => {
                     info!(name = %skill.name, "curator archived stale skill");
                     report.archived_by_age.push(skill.name);
@@ -174,26 +175,36 @@ pub async fn run_pass(bridge: &Bridge) -> anyhow::Result<CuratorReport> {
     Ok(report)
 }
 
-/// Soft-archive in DB + move SKILL.md dir to `workspace/.archive/<name>/`.
-async fn archive_skill(pool: &SqlitePool, workspace: &Path, name: &str) -> anyhow::Result<()> {
+/// Move the skill's directory to `workspace/.archive/<name>-<time>/`, then
+/// archive it in the DB: the other way round, a look at the workspace in
+/// between would take it for one that came back.
+async fn archive_skill(
+    pool: &SqlitePool,
+    workspace: &Path,
+    skill: &CuratableSkill,
+) -> anyhow::Result<()> {
+    let name = &skill.name;
+    let src = workspace
+        .join("skills")
+        .join(skill.dir.as_deref().unwrap_or(name));
+    // Skills may exist in DB without an on-disk dir if the row was
+    // synthesised by some test path — that's fine, DB archive alone
+    // is enough.
+    if tokio::fs::try_exists(&src).await.unwrap_or(false) {
+        let archive_root = workspace.join(".archive");
+        tokio::fs::create_dir_all(&archive_root)
+            .await
+            .context("mkdir .archive")?;
+        // Its directory's name, as its own may hold a `/`.
+        let label = skill.dir.as_deref().unwrap_or(name);
+        let dst = archive_root.join(format!("{label}-{}", Utc::now().format("%Y%m%dT%H%M%S")));
+        tokio::fs::rename(&src, &dst)
+            .await
+            .with_context(|| format!("mv {} → {}", src.display(), dst.display()))?;
+    }
     skills_index::archive(pool, name)
         .await
         .with_context(|| format!("DB archive {name}"))?;
-    let src = workspace.join("skills").join(name);
-    if !tokio::fs::try_exists(&src).await.unwrap_or(false) {
-        // Skills may exist in DB without an on-disk dir if the row was
-        // synthesised by some test path — that's fine, DB archive alone
-        // is enough.
-        return Ok(());
-    }
-    let archive_root = workspace.join(".archive");
-    tokio::fs::create_dir_all(&archive_root)
-        .await
-        .context("mkdir .archive")?;
-    let dst = archive_root.join(format!("{}-{}", name, Utc::now().format("%Y%m%dT%H%M%S")));
-    tokio::fs::rename(&src, &dst)
-        .await
-        .with_context(|| format!("mv {} → {}", src.display(), dst.display()))?;
     Ok(())
 }
 
@@ -348,8 +359,8 @@ async fn apply_consolidations(
     prunings: Vec<Pruning>,
     report: &mut CuratorReport,
 ) {
-    let known: std::collections::HashSet<&str> =
-        survivors.iter().map(|s| s.name.as_str()).collect();
+    let known: std::collections::HashMap<&str, &CuratableSkill> =
+        survivors.iter().map(|s| (s.name.as_str(), s)).collect();
 
     for c in consolidations {
         if c.umbrella_body.trim().is_empty() || c.umbrella_description.trim().is_empty() {
@@ -371,7 +382,7 @@ async fn apply_consolidations(
         let unknown: Vec<&String> = c
             .from
             .iter()
-            .filter(|n| !known.contains(n.as_str()))
+            .filter(|n| !known.contains_key(n.as_str()))
             .collect();
         if !unknown.is_empty() {
             report.errors.push(format!(
@@ -404,7 +415,10 @@ async fn apply_consolidations(
             continue;
         }
         for src in &c.from {
-            if let Err(e) = archive_skill(&bridge.pool, &bridge.workspace_dir, src).await {
+            let Some(skill) = known.get(src.as_str()) else {
+                continue;
+            };
+            if let Err(e) = archive_skill(&bridge.pool, &bridge.workspace_dir, skill).await {
                 report
                     .errors
                     .push(format!("archiving absorbed {src:?}: {e}"));
@@ -414,13 +428,13 @@ async fn apply_consolidations(
     }
 
     for p in prunings {
-        if !known.contains(p.skill.as_str()) {
+        let Some(skill) = known.get(p.skill.as_str()) else {
             report
                 .errors
                 .push(format!("pruning skipped: unknown skill {:?}", p.skill));
             continue;
-        }
-        if let Err(e) = archive_skill(&bridge.pool, &bridge.workspace_dir, &p.skill).await {
+        };
+        if let Err(e) = archive_skill(&bridge.pool, &bridge.workspace_dir, skill).await {
             report.errors.push(format!("pruning {:?}: {e}", p.skill));
             continue;
         }
@@ -453,13 +467,16 @@ async fn write_umbrella(
     let mut content = String::with_capacity(body.len() + 256);
     content.push_str("---\n");
     content.push_str(&format!("name: {name}\n"));
-    content.push_str(&format!("description: {description}\n"));
+    content.push_str(&format!(
+        "description: {}\n",
+        crate::skills::yaml(description)
+    ));
     content.push_str("metadata:\n");
     content.push_str("  havn:\n");
     content.push_str("    source: agent_created\n");
     content.push_str("    consolidated_from:\n");
     for s in absorbed {
-        content.push_str(&format!("      - {s}\n"));
+        content.push_str(&format!("      - {}\n", crate::skills::yaml(s)));
     }
     content.push_str("---\n\n");
     content.push_str(body.trim_end());
@@ -467,18 +484,15 @@ async fn write_umbrella(
     tokio::fs::write(&path, &content).await?;
 
     // Index the new skill so it's immediately retrievable.
-    sqlx::query(
-        "INSERT INTO skills_index (id, name, description, body, source) \
-         VALUES (?1, ?2, ?3, ?4, 'workspace') \
-         ON CONFLICT(name) DO UPDATE SET \
-           description = excluded.description, \
-           body        = excluded.body",
+    skills_index::put(
+        pool,
+        skills_index::Installed {
+            dir: name,
+            name,
+            description,
+            body,
+        },
     )
-    .bind(Uuid::now_v7().to_string())
-    .bind(name)
-    .bind(description)
-    .bind(body)
-    .execute(pool)
     .await?;
     Ok(())
 }
@@ -615,6 +629,47 @@ mod tests {
         assert!(validate_kebab_name("snake_case_2"));
     }
 
+    #[tokio::test]
+    async fn only_a_skill_installed_long_ago_is_archived_unused_and_from_its_directory() {
+        let ws = tempfile::tempdir().unwrap();
+        let pool = havn_db::agent::connect_in_memory().await.unwrap();
+        let library = crate::skills::Library::default();
+        for (dir, name) in [("new", "fresh"), ("old", "forgotten")] {
+            let dir = ws.path().join("skills").join(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("SKILL.md"),
+                format!("---\nname: {name}\ndescription: d\n---\nbody"),
+            )
+            .unwrap();
+        }
+        library.refresh(ws.path(), &pool).await.unwrap();
+        sqlx::query(
+            "UPDATE skills_index SET installed_at = '2020-01-01T00:00:00.000Z' \
+             WHERE name = 'forgotten'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let (writer_tx, _rx) = mpsc::channel(1);
+        let bridge = Bridge {
+            pool: pool.clone(),
+            workspace_dir: Arc::new(ws.path().to_path_buf()),
+            writer_tx,
+            pending: Pending::default(),
+            model: String::new(),
+        };
+        let report = run_pass(&bridge).await.unwrap();
+        assert_eq!(report.archived_by_age, ["forgotten"]);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert!(ws.path().join("skills/new").exists());
+        assert!(!ws.path().join("skills/old").exists());
+        library.refresh(ws.path(), &pool).await.unwrap();
+        let archived = skills_index::list_archived(&pool, 9).await.unwrap();
+        assert_eq!(archived.len(), 1);
+        assert_eq!(archived[0].name, "forgotten");
+    }
+
     #[test]
     fn build_prompt_truncates_oversize_body() {
         let big_body = "x".repeat(20_000);
@@ -627,6 +682,8 @@ mod tests {
             pinned: false,
             last_used_at: None,
             use_count: 0,
+            installed_at: None,
+            dir: None,
         }];
         let prompt = build_consolidation_prompt(&skills);
         assert!(prompt.contains("body truncated"));

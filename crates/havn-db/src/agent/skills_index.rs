@@ -38,6 +38,129 @@ pub struct CuratableSkill {
     pub pinned: bool,
     pub last_used_at: Option<DateTime<Utc>>,
     pub use_count: i64,
+    /// When it was installed, or came back from the archive.
+    #[serde(default)]
+    pub installed_at: Option<DateTime<Utc>>,
+    /// Its directory under the workspace's `skills/`.
+    #[serde(default)]
+    pub dir: Option<String>,
+}
+
+impl CuratableSkill {
+    /// Since when it has not been used: its last use, or when it was
+    /// installed if that is later.
+    #[must_use]
+    pub fn idle_since(&self) -> Option<DateTime<Utc>> {
+        self.last_used_at.max(self.installed_at)
+    }
+}
+
+/// A directory of `skills/` whose skill is not used, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillProblem {
+    pub dir: String,
+    pub error: String,
+}
+
+/// A skill as its SKILL.md has it.
+#[derive(Debug, Clone, Copy)]
+pub struct Installed<'a> {
+    pub dir: &'a str,
+    pub name: &'a str,
+    pub description: &'a str,
+    pub body: &'a str,
+}
+
+/// What a [`CuratableSkill`] is read from.
+const COLUMNS: &str = "id, name, description, body, source, pinned, last_used_at, use_count, \
+                       installed_at, dir";
+
+/// Why a skill whose directory is gone is not used.
+const GONE: &str = "its directory is gone";
+
+/// Put `skill` in the index, or what changed of it. Its uses and pin are
+/// kept; one that was archived is active again, as installed now.
+pub async fn put(db: impl sqlx::SqliteExecutor<'_>, skill: Installed<'_>) -> Result<bool> {
+    let res = sqlx::query(
+        "INSERT INTO skills_index (id, name, description, body, source, dir) \
+         VALUES (?1, ?2, ?3, ?4, 'workspace', ?5) \
+         ON CONFLICT(name) DO UPDATE SET \
+           description  = excluded.description, \
+           body         = excluded.body, \
+           source       = excluded.source, \
+           dir          = excluded.dir, \
+           unusable     = NULL, \
+           installed_at = iif(archived_at IS NULL, installed_at, excluded.installed_at), \
+           archived_at  = NULL \
+         WHERE description IS NOT excluded.description OR body IS NOT excluded.body \
+            OR dir IS NOT excluded.dir OR unusable IS NOT NULL OR archived_at IS NOT NULL",
+    )
+    .bind(uuid::Uuid::now_v7().to_string())
+    .bind(skill.name)
+    .bind(skill.description)
+    .bind(skill.body)
+    .bind(skill.dir)
+    .execute(db)
+    .await?;
+    Ok(res.rows_affected() > 0)
+}
+
+/// Make the index say what the workspace's `skills/` holds: `installed`,
+/// and the directories whose skill cannot be used. A skill in neither is
+/// not used, and keeps its uses and pin for when it is back.
+pub async fn sync(
+    pool: &SqlitePool,
+    installed: &[Installed<'_>],
+    problems: &[SkillProblem],
+) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    for skill in installed {
+        put(&mut *tx, *skill).await?;
+    }
+    let rows: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT name, dir, unusable FROM skills_index \
+         WHERE source = 'workspace' AND archived_at IS NULL",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    for (name, dir, unusable) in rows {
+        if installed.iter().any(|s| s.name == name) {
+            continue;
+        }
+        let why = problems
+            .iter()
+            .find(|p| Some(&p.dir) == dir.as_ref())
+            .map_or(GONE, |p| p.error.as_str());
+        if unusable.as_deref() != Some(why) {
+            sqlx::query("UPDATE skills_index SET unusable = ?1 WHERE name = ?2")
+                .bind(why)
+                .bind(&name)
+                .execute(&mut *tx)
+                .await?;
+        }
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// The directory of skill `name` under `skills/`, when the index has it.
+pub async fn dir_of(pool: &SqlitePool, name: &str) -> Result<Option<String>> {
+    let dir: Option<Option<String>> =
+        sqlx::query_scalar("SELECT dir FROM skills_index WHERE name = ?1 AND archived_at IS NULL")
+            .bind(name)
+            .fetch_optional(pool)
+            .await?;
+    Ok(dir.flatten())
+}
+
+/// Take skill `name` out of the index; whether it was there. An archived
+/// one stays, in the trail of what was retired.
+pub async fn remove(pool: &SqlitePool, name: &str) -> Result<bool> {
+    let res = sqlx::query("DELETE FROM skills_index WHERE name = ?1 AND archived_at IS NULL")
+        .bind(name)
+        .execute(pool)
+        .await?;
+    Ok(res.rows_affected() > 0)
 }
 
 /// Skills the curator is allowed to consider:
@@ -45,19 +168,20 @@ pub struct CuratableSkill {
 ///   binary; the curator must never touch them)
 /// - `pinned = 0` (operator / agent has marked it sacred)
 /// - `archived_at IS NULL` (not already archived)
+/// - `unusable IS NULL` (its files are there, and can be read)
 ///
 /// Ordered by `last_used_at NULLS FIRST` so the rule-based aging phase
 /// hits the cold candidates first. Bounded by `limit` so a runaway
 /// curator doesn't try to reason about thousands of skills in one LLM
 /// call (spec §9.5 implies a per-pass cap).
 pub async fn list_curatable(pool: &SqlitePool, limit: u32) -> Result<Vec<CuratableSkill>> {
-    let rows: Vec<Row> = sqlx::query_as::<_, Row>(
-        "SELECT id, name, description, body, source, pinned, last_used_at, use_count \
-         FROM skills_index \
+    let rows: Vec<Row> = sqlx::query_as::<_, Row>(sqlx::AssertSqlSafe(format!(
+        "SELECT {COLUMNS} FROM skills_index \
          WHERE source = 'workspace' AND pinned = 0 AND archived_at IS NULL \
+           AND unusable IS NULL \
          ORDER BY (last_used_at IS NOT NULL), last_used_at, name \
          LIMIT ?1",
-    )
+    )))
     .bind(limit)
     .fetch_all(pool)
     .await?;
@@ -82,15 +206,15 @@ pub async fn archive(pool: &SqlitePool, name: &str) -> Result<bool> {
 
 /// Every active row, regardless of source / pinned state. For the
 /// dashboard `/skills` page — operators want to see what's installed,
-/// including bundled skills they can't curate. Newest first.
+/// including bundled skills they can't curate, but not those that cannot
+/// be used ([`SkillProblem`]).
 pub async fn list_all_active(pool: &SqlitePool, limit: u32) -> Result<Vec<CuratableSkill>> {
-    let rows: Vec<Row> = sqlx::query_as::<_, Row>(
-        "SELECT id, name, description, body, source, pinned, last_used_at, use_count \
-         FROM skills_index \
-         WHERE archived_at IS NULL \
+    let rows: Vec<Row> = sqlx::query_as::<_, Row>(sqlx::AssertSqlSafe(format!(
+        "SELECT {COLUMNS} FROM skills_index \
+         WHERE archived_at IS NULL AND unusable IS NULL \
          ORDER BY (source = 'bundled') DESC, name ASC \
          LIMIT ?1",
-    )
+    )))
     .bind(limit)
     .fetch_all(pool)
     .await?;
@@ -101,13 +225,12 @@ pub async fn list_all_active(pool: &SqlitePool, limit: u32) -> Result<Vec<Curata
 /// filter by suffix (`@archived:%`, `@forgotten:%`) — but the dashboard
 /// just calls with `%` to get all. Newest archived first.
 pub async fn list_archived(pool: &SqlitePool, limit: u32) -> Result<Vec<CuratableSkill>> {
-    let rows: Vec<Row> = sqlx::query_as::<_, Row>(
-        "SELECT id, name, description, body, source, pinned, last_used_at, use_count \
-         FROM skills_index \
+    let rows: Vec<Row> = sqlx::query_as::<_, Row>(sqlx::AssertSqlSafe(format!(
+        "SELECT {COLUMNS} FROM skills_index \
          WHERE archived_at IS NOT NULL \
          ORDER BY archived_at DESC \
          LIMIT ?1",
-    )
+    )))
     .bind(limit)
     .fetch_all(pool)
     .await?;
@@ -126,25 +249,25 @@ pub async fn search(pool: &SqlitePool, query: &str, limit: u32) -> Result<Vec<Cu
     let Some(terms) = Keywords::of(query, 2) else {
         return Ok(Vec::new());
     };
-    const COLUMNS: [&str; 3] = ["s.name", "s.description", "s.body"];
+    const SEARCHED: [&str; 3] = ["s.name", "s.description", "s.body"];
     let sql = format!(
         "{}SELECT s.id, s.name, s.description, s.body, s.source, s.pinned, s.last_used_at, \
-                s.use_count \
-         FROM skills_index s {}WHERE s.archived_at IS NULL AND {} \
+                s.use_count, s.installed_at, s.dir \
+         FROM skills_index s {}WHERE s.archived_at IS NULL AND s.unusable IS NULL AND {} \
          ORDER BY {}s.name LIMIT ?",
         terms.with("skills_fts"),
         terms.join("s"),
-        terms.any(&COLUMNS),
-        terms.order(&COLUMNS),
+        terms.any(&SEARCHED),
+        terms.order(&SEARCHED),
     );
     let mut q = sqlx::query_as::<_, Row>(sqlx::AssertSqlSafe(sql));
     if let Some(matched) = terms.matched() {
         q = q.bind(matched);
     }
     for like in terms
-        .any_binds(COLUMNS.len())
+        .any_binds(SEARCHED.len())
         .into_iter()
-        .chain(terms.order_binds(COLUMNS.len()))
+        .chain(terms.order_binds(SEARCHED.len()))
     {
         q = q.bind(like);
     }
@@ -197,6 +320,8 @@ struct Row {
     pinned: i64,
     last_used_at: Option<DateTime<Utc>>,
     use_count: i64,
+    installed_at: Option<DateTime<Utc>>,
+    dir: Option<String>,
 }
 
 impl From<Row> for CuratableSkill {
@@ -210,6 +335,8 @@ impl From<Row> for CuratableSkill {
             pinned: r.pinned != 0,
             last_used_at: r.last_used_at,
             use_count: r.use_count,
+            installed_at: r.installed_at,
+            dir: r.dir,
         }
     }
 }

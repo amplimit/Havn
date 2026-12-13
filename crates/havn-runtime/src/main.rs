@@ -158,6 +158,8 @@ struct Ctx {
     /// re-read. Captured here so the heartbeat handler doesn't need access
     /// to the original `Args`.
     workspace_dir: Arc<PathBuf>,
+    /// The workspace's skills as last read (issue #440).
+    library: Arc<skills::Library>,
     /// Parent's tool registry (includes `subagent_spawn` if the policy
     /// allows it). Cloned cheaply per call.
     tools: ToolRegistry,
@@ -449,20 +451,14 @@ async fn run(
     let heartbeat_fallback = Arc::new(bootstrap.heartbeat.clone());
     let workspace_dir = Arc::new(args.workspace.clone());
 
-    // 2b. Index workspace skills (spec §9.3). v0.6 ships zero bundled
-    //     skills — earlier drafts had a compiled-in `include_dir!` set
-    //     that nobody actually used in production.
-    let all_skills = match skills::load_workspace(&args.workspace).await {
-        Ok(s) => s,
-        Err(e) => {
-            warn!(error = %e, "loading workspace skills failed; starting with empty index");
-            Vec::new()
-        }
-    };
-    if let Err(e) = skills::index_into(&all_skills, &pool).await {
+    // 2b. Index workspace skills (spec §9.3), looked at again before each
+    //     turn. v0.6 ships zero bundled skills — earlier drafts had a
+    //     compiled-in `include_dir!` set that nobody actually used in
+    //     production.
+    let library = Arc::new(skills::Library::default());
+    if let Err(e) = library.refresh(&args.workspace, &pool).await {
         warn!(error = %e, "indexing skills failed");
     }
-    info!(skill_count = all_skills.len(), "skills indexed");
 
     // 2c. (Sandbox application moved to step 3b — see comment there.
     //     The Welcome carries the mounts its rules allow.)
@@ -990,6 +986,7 @@ async fn run(
 
     // 7. Reader loop dispatches gateway → agent frames.
     let ctx = Ctx {
+        library,
         writer_tx: writer_tx.clone(),
         pending,
         pool,
@@ -4348,7 +4345,10 @@ async fn augment_with_skills(
         Err(e) => warn!(error = %e, "recent events retrieval failed; skipping section"),
     }
 
-    // Section 2: relevant skills.
+    // Section 2: relevant skills, as their files are now.
+    if let Err(e) = ctx.library.refresh(&ctx.workspace_dir, &ctx.pool).await {
+        warn!(error = %e, "looking at the workspace's skills failed; using those indexed");
+    }
     match skills::relevant_for(&ctx.pool, user_text, skills::RELEVANT_LIMIT).await {
         Ok(hits) => {
             if let Some(extra) = skills::render_for_prompt(&hits) {
@@ -5013,6 +5013,12 @@ async fn answer_data_request(req: DataRequest, ctx: &Ctx) -> DataResponse {
             }
             DataQuery::Skills { limit } => {
                 let limit = limit.min(MAX_DATA_ROWS);
+                let mut problems = ctx
+                    .library
+                    .refresh(&ctx.workspace_dir, &ctx.pool)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                problems.truncate(limit as usize);
                 let active = skills_index::list_all_active(&ctx.pool, limit)
                     .await
                     .map_err(|e| e.to_string())?;
@@ -5023,6 +5029,7 @@ async fn answer_data_request(req: DataRequest, ctx: &Ctx) -> DataResponse {
                 Ok(serde_json::json!({
                     "active": rows_within_budget(active, half, false)?,
                     "archived": rows_within_budget(archived, half, false)?,
+                    "problems": problems,
                 }))
             }
             DataQuery::Conversation {

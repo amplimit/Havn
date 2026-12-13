@@ -11,7 +11,7 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
-use havn_db::agent::skills_index::{CuratableSkill, Source};
+use havn_db::agent::skills_index::{CuratableSkill, SkillProblem, Source};
 use havn_proto::{AdminOutcome, GatewayToAgent, SkillPinRequest};
 use serde::Serialize;
 use std::time::Duration;
@@ -57,6 +57,8 @@ pub struct ListResponse {
     pub agent_id: String,
     pub active: Vec<SkillView>,
     pub archived: Vec<SkillView>,
+    /// Directories of `skills/` whose skill is not used, and why.
+    pub problems: Vec<SkillProblem>,
     pub uninitialised: bool,
 }
 
@@ -71,8 +73,15 @@ pub async fn list(
     struct Rows {
         active: Vec<CuratableSkill>,
         archived: Vec<CuratableSkill>,
+        // Not sent by a runtime before 0.3.4.
+        #[serde(default)]
+        problems: Vec<SkillProblem>,
     }
-    let Rows { active, archived } = crate::api::agents::agent_data(
+    let Rows {
+        active,
+        archived,
+        problems,
+    } = crate::api::agents::agent_data(
         &state,
         user.id,
         agent_id,
@@ -86,6 +95,7 @@ pub async fn list(
         agent_id: agent_id.to_string(),
         active: active.into_iter().map(SkillView::from).collect(),
         archived: archived.into_iter().map(SkillView::from).collect(),
+        problems,
         uninitialised: false,
     }))
 }

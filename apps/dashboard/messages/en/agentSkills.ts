@@ -8,7 +8,11 @@ const agentSkills = {
   pinStopped: "Start the agent before changing pins — skills_index is single-writer.",
   neverStarted: {
     title: "agent never started",
-    body: "Skills are indexed when the agent first runs. Start the agent and come back.",
+    body: "Skills are read when the agent first runs. Start the agent and come back.",
+  },
+  problems: {
+    heading: "not in use <muted>({count})</muted>",
+    body: "These directories hold a skill that cannot be used. Once its SKILL.md is fixed, it works from the next message on.",
   },
   active: {
     heading: "active skills <muted>({count})</muted>",

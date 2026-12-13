@@ -23,7 +23,7 @@ use tokio::fs;
 use tracing::{info, warn};
 use uuid::Uuid;
 
-use crate::skills::{self, MAX_BODY_BYTES, SkillSource, parse_skill};
+use crate::skills::{self, MAX_BODY_BYTES, SkillSource, parse_skill, yaml};
 use havn_db::agent::skills_index;
 
 use super::{Tool, ToolCtx, ToolResult};
@@ -202,6 +202,16 @@ fn skill_dir(workspace: &Path, name: &str) -> PathBuf {
     workspace.join("skills").join(name)
 }
 
+/// The directory of skill `name` under `skills/`: where the index found it,
+/// else the one of its name.
+async fn dir_of(ctx: &ToolCtx, name: &str) -> String {
+    skills_index::dir_of(&ctx.agent_db, name)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| name.to_string())
+}
+
 fn skill_path(workspace: &Path, name: &str) -> PathBuf {
     skill_dir(workspace, name).join("SKILL.md")
 }
@@ -216,9 +226,10 @@ fn render_skill_md(
     let mut out = String::with_capacity(256 + body.len());
     out.push_str("---\n");
     out.push_str(&format!("name: {name}\n"));
-    out.push_str(&format!("description: {description}\n"));
+    out.push_str(&format!("description: {}\n", yaml(description)));
     if let Some(v) = version {
-        out.push_str(&format!("version: {v}\n"));
+        // Quoted: `1.10` is not the number 1.1.
+        out.push_str(&format!("version: {}\n", Value::from(v)));
     }
     if !triggers.is_empty() {
         out.push_str("triggers: [");
@@ -226,7 +237,7 @@ fn render_skill_md(
             if i > 0 {
                 out.push_str(", ");
             }
-            out.push_str(t);
+            out.push_str(&yaml(t));
         }
         out.push_str("]\n");
     }
@@ -277,7 +288,7 @@ async fn create(
     if let Err(e) = fs::write(&path, &content).await {
         return ToolResult::Error(format!("writing SKILL.md: {e}"));
     }
-    if let Err(e) = reindex_one(&ctx.agent_db, &content).await {
+    if let Err(e) = reindex_one(&ctx.agent_db, name, &content).await {
         warn!(name, error = %e, "skill written but FTS index update failed");
     }
     info!(name, "skill created");
@@ -297,7 +308,8 @@ async fn update(
     if let Err(e) = validate_name(name) {
         return ToolResult::Error(e);
     }
-    let path = skill_path(&ctx.workspace_dir, name);
+    let dir = dir_of(ctx, name).await;
+    let path = skill_path(&ctx.workspace_dir, &dir);
     if !fs::try_exists(&path).await.unwrap_or(false) {
         return ToolResult::Error(format!("skill {name:?} does not exist"));
     }
@@ -329,7 +341,7 @@ async fn update(
     if let Err(e) = fs::write(&path, &content).await {
         return ToolResult::Error(format!("writing SKILL.md: {e}"));
     }
-    if let Err(e) = reindex_one(&ctx.agent_db, &content).await {
+    if let Err(e) = reindex_one(&ctx.agent_db, &dir, &content).await {
         warn!(name, error = %e, "skill updated but FTS index update failed");
     }
     info!(name, "skill updated");
@@ -340,60 +352,53 @@ async fn delete(ctx: &ToolCtx, name: &str) -> ToolResult {
     if let Err(e) = validate_name(name) {
         return ToolResult::Error(e);
     }
-    let dir = skill_dir(&ctx.workspace_dir, name);
-    if !fs::try_exists(&dir).await.unwrap_or(false) {
-        return ToolResult::Ok(format!("skill {name:?} did not exist (no-op)"));
-    }
-    if let Err(e) = fs::remove_dir_all(&dir).await {
+    let dir = skill_dir(&ctx.workspace_dir, &dir_of(ctx, name).await);
+    let there = fs::try_exists(&dir).await.unwrap_or(false);
+    if there && let Err(e) = fs::remove_dir_all(&dir).await {
         return ToolResult::Error(format!("removing skill dir: {e}"));
     }
-    if let Err(e) = sqlx::query("DELETE FROM skills_index WHERE name = ?1")
-        .bind(name)
-        .execute(&ctx.agent_db)
-        .await
-    {
-        warn!(name, error = %e, "skill files removed but FTS index entry remains");
+    let indexed = match skills_index::remove(&ctx.agent_db, name).await {
+        Ok(indexed) => indexed,
+        Err(e) => {
+            warn!(name, error = %e, "skill files removed but FTS index entry remains");
+            false
+        }
+    };
+    if !there && !indexed {
+        return ToolResult::Ok(format!("skill {name:?} did not exist (no-op)"));
     }
     info!(name, "skill deleted");
     ToolResult::Ok(format!("deleted skill {name:?}"))
 }
 
 async fn list(ctx: &ToolCtx) -> ToolResult {
-    let workspace_skills = match skills::load_workspace(&ctx.workspace_dir).await {
+    let skills = match skills::load_workspace(&ctx.workspace_dir).await {
         Ok(s) => s,
         Err(e) => return ToolResult::Error(format!("listing workspace skills: {e}")),
     };
-    if workspace_skills.is_empty() {
+    if skills.installed.is_empty() && skills.problems.is_empty() {
         return ToolResult::Ok("(no workspace skills installed)".into());
     }
     use std::fmt::Write as _;
     let mut out = String::from("# Workspace skills\n\n");
-    for s in workspace_skills {
+    for s in skills.installed.values() {
         let _ = writeln!(out, "- `{}`: {}", s.name, s.description);
+    }
+    for p in &skills.problems {
+        let _ = writeln!(out, "- `skills/{}/` cannot be used: {}", p.dir, p.error);
     }
     ToolResult::Ok(out)
 }
 
-/// Reindex one freshly-written SKILL.md into the FTS5 index. Avoids
-/// re-loading the whole workspace on every edit.
+/// Index the SKILL.md just written in `skills/<dir>/`, for the rest of the
+/// turn; the next look at the workspace finds the same.
 pub(crate) async fn reindex_one(
     pool: &SqlitePool,
+    dir: &str,
     content: &str,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let parsed = parse_skill(content, SkillSource::Workspace)?;
-    sqlx::query(
-        "INSERT INTO skills_index (id, name, description, body) \
-         VALUES (?1, ?2, ?3, ?4) \
-         ON CONFLICT(name) DO UPDATE SET \
-           description = excluded.description, \
-           body        = excluded.body",
-    )
-    .bind(Uuid::now_v7().to_string())
-    .bind(&parsed.name)
-    .bind(&parsed.description)
-    .bind(&parsed.body)
-    .execute(pool)
-    .await?;
+    skills_index::put(pool, parsed.installed(dir)).await?;
     Ok(())
 }
 
@@ -493,6 +498,45 @@ mod tests {
         assert!(after.contains("orig desc"), "description preserved");
         assert!(after.contains("new body"), "body updated");
         assert!(after.contains("triggers: [a, b]"), "triggers preserved");
+    }
+
+    #[tokio::test]
+    async fn a_skill_in_a_directory_of_another_name_is_updated_and_deleted_there() {
+        let ctx = ctx().await;
+        let tool = SkillManageTool;
+        let dir = ctx.workspace_dir.join("skills/elsewhere");
+        fs::create_dir_all(&dir).await.expect("dir");
+        fs::write(
+            dir.join("SKILL.md"),
+            "---\nname: tea\ndescription: brewing\n---\nBoil it.",
+        )
+        .await
+        .expect("write");
+        skills::Library::default()
+            .refresh(&ctx.workspace_dir, &ctx.agent_db)
+            .await
+            .expect("refresh");
+        let r = tool
+            .execute(
+                &ctx,
+                json!({"action": "update", "name": "tea", "description": "Tea: how"}),
+            )
+            .await;
+        assert!(!r.is_error(), "{}", r.text());
+        let after = fs::read_to_string(dir.join("SKILL.md"))
+            .await
+            .expect("read");
+        let after = parse_skill(&after, SkillSource::Workspace).expect("parse");
+        assert_eq!(after.description, "Tea: how");
+        let r = tool
+            .execute(&ctx, json!({"action": "delete", "name": "tea"}))
+            .await;
+        assert!(!r.is_error(), "{}", r.text());
+        assert!(!dir.exists());
+        let left = skills_index::list_all_active(&ctx.agent_db, 9)
+            .await
+            .expect("list");
+        assert!(left.is_empty());
     }
 
     #[tokio::test]
