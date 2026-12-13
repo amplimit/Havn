@@ -906,6 +906,7 @@ pub fn spec() -> GatewayToolSpec {
             "required": ["name", "reason"],
             "additionalProperties": false
         }),
+        timeout_secs: None,
     }
 }
 

@@ -120,6 +120,10 @@ pub const RULES: &[ReloadRule] = &[
         kind: ReloadKind::Hot,
     },
     ReloadRule {
+        prefix: "images",
+        kind: ReloadKind::Hot,
+    },
+    ReloadRule {
         prefix: "attachments",
         kind: ReloadKind::Hot,
     },
@@ -238,6 +242,8 @@ pub struct ReloadHandles {
     pub transcription: Arc<ArcSwap<Option<crate::transcribe::Transcription>>>,
     /// `[video]`.
     pub video: Arc<ArcSwap<Option<crate::video::Video>>>,
+    /// `[images]`.
+    pub images: Arc<ArcSwap<Option<crate::images::Images>>>,
     /// `[attachments]`.
     pub attachments: Arc<ArcSwap<crate::config::AttachmentLimits>>,
     /// `[channels]`: the accounts and who may reach them.
@@ -257,6 +263,7 @@ impl ReloadHandles {
             channel_texts: Arc::new(ArcSwap::from_pointee(cfg.channel_texts.clone())),
             transcription: Arc::new(ArcSwap::from_pointee(cfg.transcription.clone())),
             video: Arc::new(ArcSwap::from_pointee(cfg.video.clone())),
+            images: Arc::new(ArcSwap::from_pointee(cfg.images.clone())),
             attachments: Arc::new(ArcSwap::from_pointee(cfg.attachments.clone())),
             channels: Arc::new(ArcSwap::from_pointee(cfg.channels.clone())),
             endpoints: Arc::new(cfg.llm.endpoints.clone()),
@@ -307,6 +314,21 @@ impl ReloadHandles {
                 info!(
                     on = new.video.is_some(),
                     "hot-reloaded the model that watches videos"
+                );
+            } else if path.starts_with("images") {
+                // Of the endpoints the proxy runs with, as for the models.
+                if let Some(Err(e)) = new.images.as_ref().map(|i| i.check(&self.endpoints)) {
+                    warn!(
+                        error = %e,
+                        "[images] was not reloaded: it needs [llm.endpoints] the gateway does not \
+                         run yet; run `havn gateway restart` to apply it"
+                    );
+                    continue;
+                }
+                self.images.store(Arc::new(new.images.clone()));
+                info!(
+                    on = new.images.is_some(),
+                    "hot-reloaded the model that makes pictures"
                 );
             } else if path.starts_with("channels") {
                 let mut waiting = Vec::new();

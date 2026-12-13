@@ -144,6 +144,10 @@ pub struct GatewayConfig {
     /// tool is not offered. Hot-reloaded.
     #[serde(default)]
     pub video: Option<crate::video::Video>,
+    /// The model `generate_image` has pictures made by (issue #443); unset,
+    /// the tool is not offered. Hot-reloaded.
+    #[serde(default)]
+    pub images: Option<crate::images::Images>,
     /// How much of what people sent (images, documents' text) a request
     /// carries (issue #211). Hot-reloaded.
     #[serde(default)]
@@ -1123,6 +1127,7 @@ impl Default for GatewayConfig {
             channel_texts: ChannelTexts::default(),
             transcription: None,
             video: None,
+            images: None,
             attachments: AttachmentLimits::default(),
             search: SearchConfig::default(),
             fetch: FetchConfig::default(),
@@ -1239,6 +1244,11 @@ impl GatewayConfig {
             tracing::warn!("{warning}");
         }
         parsed.validate_llm()?;
+        if let Some(images) = &parsed.images {
+            images
+                .check(&parsed.llm.endpoints)
+                .map_err(anyhow::Error::msg)?;
+        }
         parsed.validate_search()?;
         if !matches!(
             parsed.network.default_egress.as_str(),

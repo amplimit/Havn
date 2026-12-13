@@ -29,6 +29,7 @@ pub mod provider;
 
 pub use provider::TextSink;
 
+pub(crate) use gemini::is_plain_model_name;
 use std::borrow::Cow;
 
 use havn_core::{AgentId, BudgetExhaustAction, BudgetPolicy, CredentialId, TeamId, UserId};

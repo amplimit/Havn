@@ -20,6 +20,7 @@ mod dreaming;
 mod egress_proxy;
 mod egress_tls;
 mod heartbeat;
+mod images;
 mod keyring;
 mod llm_proxy;
 mod mcp_oauth;
@@ -193,6 +194,8 @@ struct AppState {
     pub transcription: Arc<ArcSwap<Option<transcribe::Transcription>>>,
     /// `[video]`, hot-reloaded (issue #355).
     pub video: Arc<ArcSwap<Option<video::Video>>>,
+    /// `[images]`, hot-reloaded (issue #443).
+    pub images: Arc<ArcSwap<Option<images::Images>>>,
     pub config_path: PathBuf,
     pub models_write: Arc<tokio::sync::Mutex<()>>,
     pub search: Arc<web_search::WebSearch>,
@@ -530,6 +533,7 @@ async fn serve() -> anyhow::Result<()> {
     let channel_texts = reload_handles.channel_texts.clone();
     let transcription = reload_handles.transcription.clone();
     let video = reload_handles.video.clone();
+    let images = reload_handles.images.clone();
     info!(
         allowed_origins = ?allowed_origins.load(),
         "webchat origin allowlist"
@@ -638,6 +642,7 @@ async fn serve() -> anyhow::Result<()> {
         channel_texts,
         transcription,
         video,
+        images,
         config_path: config_path.clone(),
         models_write: Arc::new(tokio::sync::Mutex::new(())),
         search: Arc::clone(&search),
@@ -718,6 +723,8 @@ async fn serve() -> anyhow::Result<()> {
         )),
         video: reload_handles.video.clone(),
         video_rate: Arc::new(web_search::UserRate::new(video::TOOL_PER_USER_PER_MINUTE)),
+        images: reload_handles.images.clone(),
+        images_rate: Arc::new(web_search::UserRate::new(images::TOOL_PER_USER_PER_MINUTE)),
     };
     let socket_path = cfg.agent_socket_path.clone();
     let socket_task = tokio::spawn(async move {

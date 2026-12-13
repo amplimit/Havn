@@ -70,6 +70,7 @@ pub fn spec() -> GatewayToolSpec {
             "required": ["action"],
             "additionalProperties": false
         }),
+        timeout_secs: None,
     }
 }
 

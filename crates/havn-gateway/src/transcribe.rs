@@ -117,6 +117,7 @@ pub fn spec(how: &Transcription) -> GatewayToolSpec {
             "required": ["path"],
             "additionalProperties": false
         }),
+        timeout_secs: None,
     }
 }
 

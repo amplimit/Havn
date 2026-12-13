@@ -76,10 +76,14 @@ pub struct ToolHook {
 impl ToolHook {
     /// Whether the rule is about `tool`: its name, a prefix ending in `*`,
     /// and `file_write` covering `file_edit`, which changes the same files.
-    /// `view_image`, `transcribe` and `watch_video` read files: a rule
-    /// about `file_read` covers them.
+    /// `view_image`, `transcribe` and `watch_video` read files, and
+    /// `generate_image` one to change: a rule about `file_read` covers them.
     fn covers(&self, tool: &str) -> bool {
-        if matches!(tool, "view_image" | "transcribe" | "watch_video") && self.covers("file_read") {
+        if matches!(
+            tool,
+            "view_image" | "transcribe" | "watch_video" | "generate_image"
+        ) && self.covers("file_read")
+        {
             return true;
         }
         match self.tool.strip_suffix('*') {
@@ -587,6 +591,10 @@ mod tests {
             Veto::Ask { .. }
         ));
         assert!(matches!(set.veto("watch_video", "talk.mp4"), Veto::Allow));
+        assert!(matches!(
+            set.veto("generate_image", "private/face.png"),
+            Veto::Deny { .. }
+        ));
     }
 
     #[test]

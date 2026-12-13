@@ -185,6 +185,11 @@ pub struct AgentSocketCtx {
     pub video: Arc<arc_swap::ArcSwap<Option<crate::video::Video>>>,
     /// Rate of the `watch_video` gateway tool, per owner.
     pub video_rate: Arc<crate::web_search::UserRate>,
+    /// `[images]`, hot-reloaded: with it, agents are offered
+    /// `generate_image` (issue #443).
+    pub images: Arc<arc_swap::ArcSwap<Option<crate::images::Images>>>,
+    /// Rate of the `generate_image` gateway tool, per owner.
+    pub images_rate: Arc<crate::web_search::UserRate>,
 }
 
 /// Model entries, by id and hash, whose provider refused images.
@@ -2200,7 +2205,8 @@ async fn egress_proxy_for(ctx: &AgentSocketCtx, agent_id: AgentId) -> Option<Str
 /// The gateway-run tools `agent` may use: `web_search` when its policy
 /// allows it and its owner has a search backend, `web_fetch` when its
 /// policy allows it, `transcribe` when its policy allows it and the
-/// gateway transcribes audio, `watch_video` likewise with `[video]`.
+/// gateway transcribes audio, `watch_video` likewise with `[video]`, and
+/// `generate_image` with `[images]`.
 async fn gateway_tools_for(
     ctx: &AgentSocketCtx,
     agent: &havn_db::repo::agents::Agent,
@@ -2245,6 +2251,11 @@ async fn gateway_tools_for(
     {
         tools.push(crate::video::spec(how));
     }
+    if policy.permissions.generates_images()
+        && let Some(how) = &**ctx.images.load()
+    {
+        tools.push(crate::images::spec(how));
+    }
     // Secrets reach shell commands and MCP servers; the owner can set
     // them only with HAVN_AGE_KEY.
     if ctx.secrets.encrypts()
@@ -2288,6 +2299,7 @@ async fn run_gateway_tool(
         crate::secrets::TOOL_NAME => run_secret_request(agent_id, call, ctx).await,
         crate::transcribe::TOOL_NAME => run_transcribe(agent_id, call, ctx).await,
         crate::video::TOOL_NAME => run_watch_video(agent_id, call, ctx).await,
+        crate::images::TOOL_NAME => run_generate_image(agent_id, call, ctx).await,
         other => Err(format!("the gateway has no tool named {other:?}")),
     }
 }
@@ -2464,6 +2476,90 @@ async fn watch_video_by(
     watched.map(|watched| crate::video::told(&asked.path, &watched.text))
 }
 
+/// `generate_image` (issue #443): a picture made by the model of `[images]`,
+/// put in the agent's workspace and sent to the conversation it answers, its
+/// use counted as the agent's. Audited as `image.generated`.
+async fn run_generate_image(
+    agent_id: AgentId,
+    call: &GatewayToolCall,
+    ctx: &AgentSocketCtx,
+) -> Result<String, String> {
+    let deadline = tokio::time::Instant::now() + crate::images::TOOL_DEADLINE;
+    let agent = match agents_repo::find_by_id(&ctx.db, agent_id).await {
+        Ok(Some(agent)) => agent,
+        Ok(None) => return Err(format!("agent {agent_id} not found")),
+        Err(e) => return Err(format!("agent lookup failed: {e}")),
+    };
+    // Counted before any other work, as for transcribe.
+    if !ctx.images_rate.admit(agent.owner_id).await {
+        return Err(format!(
+            "this user's agents have asked for {} pictures in the last minute; wait and retry",
+            crate::images::TOOL_PER_USER_PER_MINUTE
+        ));
+    }
+    // Set since the tool was offered, or not any more.
+    let Some(how) = (**ctx.images.load()).clone() else {
+        return Err("this gateway makes no pictures: its operator has not set [images]".into());
+    };
+    let asked = crate::images::asked(&call.input)?;
+    let workspace = ctx
+        .workspace_root
+        .join(agent_id.to_string())
+        .join("workspace");
+    let models = ctx.models.load();
+    let gateway = crate::transcribe::Gateway {
+        db: &ctx.db,
+        http: &ctx.http,
+        keyring: ctx.keyring.as_ref(),
+        llm: &ctx.llm,
+        models: &models,
+        multi_user: ctx.multi_user,
+    };
+    let made = crate::images::run_tool(gateway, &agent, &how, workspace, &asked, deadline).await;
+    let details = match &made {
+        Ok(made) => serde_json::json!({
+            "model": how.model,
+            "path": made.path,
+            "from": asked.path,
+            "bytes": made.bytes.len(),
+        }),
+        Err(message) => serde_json::json!({
+            "model": how.model,
+            "from": asked.path,
+            "error": message,
+        }),
+    };
+    crate::audit::record(
+        &ctx.db,
+        agent.owner_id,
+        agent.team_id,
+        Some(agent_id),
+        "image.generated",
+        details,
+    )
+    .await;
+    let mut made = made?;
+    // What it was asked for, where it answers someone.
+    let sent = match &call.conversation {
+        None => None,
+        Some(_) => {
+            let name = made
+                .path
+                .rsplit('/')
+                .next()
+                .unwrap_or("picture")
+                .to_string();
+            let what = Outgoing::Own {
+                name,
+                bytes: made.bytes.clone(),
+            };
+            Some(send_out(agent_id, call, ctx, what).await.map(|_| ()))
+        }
+    };
+    made.bytes.shrink_to_fit();
+    Ok(crate::images::told_made(&made, &how, sent.as_ref()))
+}
+
 /// `secret_request` (issue #233): the agent asks its owner for a secret it
 /// lacks, which the owner enters on the dashboard. Audited as
 /// `secret.requested`.
@@ -2520,6 +2616,39 @@ async fn run_send_file(
     call: &GatewayToolCall,
     ctx: &AgentSocketCtx,
 ) -> Result<String, String> {
+    let path = call
+        .input
+        .get("path")
+        .and_then(serde_json::Value::as_str)
+        .ok_or("missing required field: path")?
+        .to_string();
+    let caption = call
+        .input
+        .get("caption")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string);
+    send_out(agent_id, call, ctx, Outgoing::Named { path, caption }).await
+}
+
+/// What is sent to a conversation.
+enum Outgoing {
+    /// A file of the agent's workspace.
+    Named {
+        path: String,
+        caption: Option<String>,
+    },
+    /// What the gateway has of its own: the agent could change a file before
+    /// it is read.
+    Own { name: String, bytes: Vec<u8> },
+}
+
+/// Send `what` to the conversation `call` is of.
+async fn send_out(
+    agent_id: AgentId,
+    call: &GatewayToolCall,
+    ctx: &AgentSocketCtx,
+    what: Outgoing,
+) -> Result<String, String> {
     let channel_id = call
         .conversation
         .clone()
@@ -2537,17 +2666,6 @@ async fn run_send_file(
             return Err("the conversation has no open dashboard tab to send the file to".into());
         }
     }
-    let path = call
-        .input
-        .get("path")
-        .and_then(serde_json::Value::as_str)
-        .ok_or("missing required field: path")?
-        .to_string();
-    let caption = call
-        .input
-        .get("caption")
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_string);
     let workspace = ctx
         .workspace_root
         .join(agent_id.to_string())
@@ -2555,15 +2673,18 @@ async fn run_send_file(
     let outbox = crate::outbox::dir(&ctx.workspace_root, agent_id);
     let chat = call.chat.clone();
     let to = channel_id.clone();
-    let sent = tokio::task::spawn_blocking(move || {
-        crate::outbox::send(
+    let sent = tokio::task::spawn_blocking(move || match what {
+        Outgoing::Named { path, caption } => crate::outbox::send(
             &workspace,
             &outbox,
             &path,
             caption.as_deref(),
             &to,
             chat.as_deref(),
-        )
+        ),
+        Outgoing::Own { name, bytes } => {
+            crate::outbox::send_bytes(&outbox, name, &bytes, None, &to, chat.as_deref())
+        }
     })
     .await
     .map_err(|e| format!("sending the file failed: {e}"))??;
@@ -4671,6 +4792,10 @@ mod tests {
             video_rate: Arc::new(crate::web_search::UserRate::new(
                 crate::video::TOOL_PER_USER_PER_MINUTE,
             )),
+            images: Arc::new(arc_swap::ArcSwap::from_pointee(None)),
+            images_rate: Arc::new(crate::web_search::UserRate::new(
+                crate::images::TOOL_PER_USER_PER_MINUTE,
+            )),
         }
     }
 
@@ -4836,6 +4961,131 @@ mod tests {
             ["set_timezone", "send_file", "ask_choice", "schedule"],
             "policy denies search and fetch"
         );
+    }
+
+    #[tokio::test]
+    async fn pictures_are_made_kept_and_counted() {
+        use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
+        let mut ctx = ctx_with(false, false).await;
+        ctx.images_rate = Arc::new(crate::web_search::UserRate::new(100));
+        let root = tempfile::tempdir().expect("tempdir");
+        ctx.workspace_root = root.path().to_path_buf();
+        let owner = create_user(&ctx.db, NewUser { display_name: "o" })
+            .await
+            .expect("user")
+            .id;
+        let (agent, _rx) = connected_agent(&ctx, owner, "a", serde_json::json!({})).await;
+        let workspace = root.path().join(agent.to_string()).join("workspace");
+        std::fs::create_dir_all(&workspace).expect("workspace");
+        let call = |prompt: &str| GatewayToolCall {
+            request_id: "t1".into(),
+            name: crate::images::TOOL_NAME.into(),
+            input: serde_json::json!({ "prompt": prompt }),
+            conversation: None,
+            chat: None,
+            sender: None,
+            from_owner: true,
+            in_group: false,
+        };
+        let off = run_gateway_tool(agent, &call("fox"), &ctx).await;
+        assert!(off.expect_err("off").contains("makes no pictures"));
+
+        // A server that answers as it is told to.
+        static STATUS: AtomicU16 = AtomicU16::new(200);
+        static ASKED: AtomicUsize = AtomicUsize::new(0);
+        let app = axum::Router::new().route(
+            "/v1/images/generations",
+            axum::routing::post(|| async {
+                use axum::response::IntoResponse as _;
+                ASKED.fetch_add(1, Ordering::SeqCst);
+                let status = STATUS.load(Ordering::SeqCst);
+                let answer = serde_json::json!({
+                    "data": [{"b64_json": crate::llm_proxy::base64(b"\x89PNG\r\n\x1a\nfox")}],
+                    "usage": {"input_tokens": 3, "output_tokens": 40},
+                });
+                (
+                    axum::http::StatusCode::from_u16(status).unwrap_or_default(),
+                    axum::Json(answer),
+                )
+                    .into_response()
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        let mut llm = crate::config::LlmConfig::default();
+        llm.endpoints = toml::from_str(&format!(
+            "[local]\napi = \"openai\"\nbase_url = \"http://127.0.0.1:{port}/v1\"\n"
+        ))
+        .expect("endpoints");
+        ctx.llm = Arc::new(llm);
+        ctx.images.store(Arc::new(Some(crate::images::Images {
+            model: "local:m".into(),
+            per_day: 3,
+        })));
+        let today = crate::credential_resolver::today_start_utc_rfc3339();
+        let counted = || {
+            havn_db::repo::credential_usage::count_of_agent(
+                &ctx.db,
+                agent,
+                crate::images::USAGE_PREFIX,
+                &today,
+            )
+        };
+
+        let made = run_gateway_tool(agent, &call("A fox"), &ctx)
+            .await
+            .expect("made");
+        assert!(made.starts_with("Saved as \"images/a-fox.png\""), "{made}");
+        assert!(made.ends_with("Picture 1 of 3 today."), "{made}");
+        assert!(workspace.join("images/a-fox.png").is_file());
+        let used: (String, i64, i64) =
+            sqlx::query_as("SELECT provider, tokens_in, tokens_out FROM credential_usages")
+                .fetch_one(&ctx.db)
+                .await
+                .expect("usage");
+        assert_eq!(used, ("image:local".to_string(), 3, 40));
+
+        // What was refused or not reached is not counted; what timed out on
+        // the way may be paid for, and is.
+        for (status, count) in [(400, 1), (429, 1), (401, 1), (504, 2)] {
+            STATUS.store(status, Ordering::SeqCst);
+            let why = run_gateway_tool(agent, &call("fox"), &ctx)
+                .await
+                .expect_err("a failure");
+            assert!(why.contains(&status.to_string()), "{why}");
+            assert_eq!(counted().await.expect("count"), count, "{status}");
+        }
+        // With no place for it, none is asked for.
+        STATUS.store(200, Ordering::SeqCst);
+        let asked = ASKED.load(Ordering::SeqCst);
+        std::fs::rename(workspace.join("images"), workspace.join("kept")).expect("aside");
+        std::fs::write(workspace.join("images"), "a file").expect("file");
+        let why = run_gateway_tool(agent, &call("fox"), &ctx)
+            .await
+            .expect_err("no place");
+        assert!(why.contains("no picture can be put"), "{why}");
+        std::fs::remove_file(workspace.join("images")).expect("file");
+        assert_eq!(ASKED.load(Ordering::SeqCst), asked);
+
+        // Two at once for a user: one waits for no turn. Then the day's end.
+        let (a, b) = (call("one"), call("two"));
+        let (a, b) = tokio::join!(
+            run_gateway_tool(agent, &a, &ctx),
+            run_gateway_tool(agent, &b, &ctx)
+        );
+        assert_eq!(
+            usize::from(a.is_ok()) + usize::from(b.is_ok()),
+            1,
+            "{a:?} {b:?}"
+        );
+        let why = run_gateway_tool(agent, &call("fox"), &ctx)
+            .await
+            .expect_err("the day's");
+        assert!(why.contains("made its 3 pictures"), "{why}");
+        assert_eq!(counted().await.expect("count"), 3);
     }
 
     #[tokio::test]

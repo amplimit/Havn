@@ -199,6 +199,7 @@ export default function UsagePage() {
             {view.searches > 0 && (
               <p>{t("searches", { count: view.searches })}</p>
             )}
+            {view.images > 0 && <p>{t("images", { count: view.images })}</p>}
           </div>
           {view.calls === 0 ? (
             <p className="card px-4 py-6 text-sm" style={muted}>

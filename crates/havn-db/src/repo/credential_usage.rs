@@ -146,6 +146,22 @@ pub async fn settle(pool: &SqlitePool, id: &str, model: &str, used: Used) -> Res
     Ok(())
 }
 
+/// [`settle`], as a call of `provider`, which is not what was reserved.
+pub async fn settle_as(
+    pool: &SqlitePool,
+    id: &str,
+    provider: &str,
+    model: &str,
+    used: Used,
+) -> Result<()> {
+    sqlx::query("UPDATE credential_usages SET provider = ?2 WHERE id = ?1")
+        .bind(id)
+        .bind(provider)
+        .execute(pool)
+        .await?;
+    settle(pool, id, model, used).await
+}
+
 /// One day's use of one model by one user's agent (or no agent): see
 /// [`usage_by_day`].
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
@@ -207,6 +223,25 @@ pub async fn usage_by_day(
         query = query.bind(user.to_string());
     }
     Ok(query.fetch_all(pool).await?)
+}
+
+/// How many calls agent `agent` made since `since_rfc3339` of a provider whose
+/// name starts with `prefix`, those under way included.
+pub async fn count_of_agent(
+    pool: &SqlitePool,
+    agent: AgentId,
+    prefix: &str,
+    since_rfc3339: &str,
+) -> Result<i64> {
+    Ok(sqlx::query_scalar(
+        "SELECT COUNT(*) FROM credential_usages \
+         WHERE agent_id = ?1 AND created_at >= ?2 AND substr(provider, 1, length(?3)) = ?3",
+    )
+    .bind(agent.to_string())
+    .bind(since_rfc3339)
+    .bind(prefix)
+    .fetch_one(pool)
+    .await?)
 }
 
 /// Drop a reservation whose request did not reach the provider or failed.

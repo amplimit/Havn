@@ -508,6 +508,7 @@ impl WebFetch {
                 "required": ["url", "prompt"],
                 "additionalProperties": false
             }),
+            timeout_secs: None,
         }
     }
 

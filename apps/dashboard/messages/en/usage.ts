@@ -25,6 +25,8 @@ const usage = {
     "{count, plural, one {# call is still running or got no usage from the provider, and counts at what was reserved for it, the most.} other {# calls are still running or got no usage from the provider, and count at what was reserved for them, the most.}}",
   searches:
     "{count, plural, one {# search} other {# searches}} through a search backend, not counted here.",
+  images:
+    "{count, plural, one {# picture} other {# pictures}} asked of an image model, those that may be paid for though none came included; priced each by the provider and not counted here.",
   noCalls: "No model calls in this window.",
   byDay: "by day",
   byAgent: "by agent",

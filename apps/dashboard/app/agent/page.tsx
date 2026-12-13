@@ -3514,7 +3514,8 @@ function ToolIcon({ tool, color }: { tool: string; color: string }) {
     tool === "send_file" ||
     tool === "view_image" ||
     tool === "transcribe" ||
-    tool === "watch_video"
+    tool === "watch_video" ||
+    tool === "generate_image"
   )
     return <FileText {...look} />;
   if (tool.startsWith("memory_")) return <Database {...look} />;
@@ -3546,6 +3547,7 @@ function stepWords(tool: string, input: string, t: Words): { did: string; what: 
     view_image: t("trace.done.viewImage"),
     transcribe: t("trace.done.transcribe"),
     watch_video: t("trace.done.watchVideo"),
+    generate_image: t("trace.done.generateImage"),
     schedule: t("trace.done.schedule"),
     set_timezone: t("trace.done.setTimezone"),
     skill_manage: t("trace.done.skillManage"),
@@ -3748,6 +3750,7 @@ function stepText({ tool, detail }: Step, t: Words): string {
     send_file: t("step.doing.sendFile"),
     transcribe: t("step.doing.transcribe"),
     watch_video: t("step.doing.watchVideo"),
+    generate_image: t("step.doing.generateImage"),
     schedule: t("step.doing.schedule"),
     set_timezone: t("step.doing.setTimezone"),
     subagent_spawn: t("step.doing.subagentSpawn"),

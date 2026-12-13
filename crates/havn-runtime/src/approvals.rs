@@ -70,9 +70,12 @@ impl Review {
                 Some(Self::Result)
             }
             // `transcribe` and `watch_video` send a file out and spend
-            // before anyone sees what they gave (issues #230 and #355).
+            // before anyone sees what they gave (issues #230 and #355), as
+            // `generate_image` does (issue #443).
             "shell" | "process" | "file_write" | "file_edit" | "skill_manage" | "send_file"
-            | "set_timezone" | "view_image" | "transcribe" | "watch_video" => Some(Self::Call),
+            | "set_timezone" | "view_image" | "transcribe" | "watch_video" | "generate_image" => {
+                Some(Self::Call)
+            }
             _ if tool.starts_with("mcp__") => Some(Self::Call),
             _ => None,
         }
@@ -722,6 +725,7 @@ mod tests {
         assert!(matches!(Review::of("file_read"), Some(Review::Result)));
         assert!(matches!(Review::of("transcribe"), Some(Review::Call)));
         assert!(matches!(Review::of("watch_video"), Some(Review::Call)));
+        assert!(matches!(Review::of("generate_image"), Some(Review::Call)));
     }
 
     fn decision(channel: &str, id: &str, approve: bool, remember: bool) -> ApprovalDecision {

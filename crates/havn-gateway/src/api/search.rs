@@ -62,6 +62,10 @@ pub struct AgentWebView {
     pub can_watch_video: bool,
     /// The gateway watches videos: `[video]` is set.
     pub video: bool,
+    /// The agent's policy allows `generate_image` (from its next start).
+    pub can_generate_images: bool,
+    /// The gateway makes pictures: `[images]` is set.
+    pub images: bool,
     /// The agent's sandbox has network egress (from its next start).
     pub egress_allowed: bool,
     /// That egress goes through the egress proxy, which asks about new
@@ -73,6 +77,7 @@ pub struct AgentWebView {
     pub fetch_permitted: bool,
     pub transcribe_permitted: bool,
     pub watch_video_permitted: bool,
+    pub generate_images_permitted: bool,
     pub egress_permitted: bool,
     /// The backend this agent's searches would use, or `None` when its
     /// owner has none set up.
@@ -93,6 +98,7 @@ pub struct AgentWebPatch {
     pub can_fetch_web: Option<bool>,
     pub can_transcribe: Option<bool>,
     pub can_watch_video: Option<bool>,
+    pub can_generate_images: Option<bool>,
     pub egress_allowed: Option<bool>,
     pub egress_proxy: Option<bool>,
     /// Replace the agent's own lists.
@@ -106,6 +112,7 @@ impl AgentWebPatch {
             && self.can_fetch_web.is_none()
             && self.can_transcribe.is_none()
             && self.can_watch_video.is_none()
+            && self.can_generate_images.is_none()
             && self.egress_allowed.is_none()
             && self.egress_proxy.is_none()
             && self.allowed_domains.is_none()
@@ -168,12 +175,15 @@ async fn view(state: &AppState, agent: &Agent) -> Result<AgentWebView, ApiError>
         transcription: state.transcription.load().is_some(),
         can_watch_video: policy.permissions.watches_video(),
         video: state.video.load().is_some(),
+        can_generate_images: policy.permissions.generates_images(),
+        images: state.images.load().is_some(),
         egress_allowed: egress(&policy),
         egress_proxy: policy.network_policy.egress_proxy,
         search_permitted: !multi_user || owner.permissions.can_search_web,
         fetch_permitted: !multi_user || owner.permissions.can_fetch_web,
         transcribe_permitted: !multi_user || owner.permissions.transcribes(),
         watch_video_permitted: !multi_user || owner.permissions.watches_video(),
+        generate_images_permitted: !multi_user || owner.permissions.generates_images(),
         egress_permitted: !multi_user || egress(&owner),
         search_backend: backend.map(crate::web_search::Backend::name),
         allowed_domains: own_domains(agent, "allowed_domains"),
@@ -224,6 +234,7 @@ pub async fn agent_patch(
             "can_fetch_web": req.can_fetch_web,
             "can_transcribe": req.can_transcribe,
             "can_watch_video": req.can_watch_video,
+            "can_generate_images": req.can_generate_images,
             "egress_allowed": req.egress_allowed,
             "egress_proxy": req.egress_proxy,
             "allowed_domains": req.allowed_domains.as_deref().map(tidy_domains),
@@ -263,6 +274,9 @@ fn with_web_access(config: &Value, patch: &AgentWebPatch) -> Value {
     }
     if let Some(on) = patch.can_watch_video {
         set("permissions", "can_watch_video", Value::Bool(on));
+    }
+    if let Some(on) = patch.can_generate_images {
+        set("permissions", "can_generate_images", Value::Bool(on));
     }
     if let Some(list) = &patch.allowed_domains {
         set(

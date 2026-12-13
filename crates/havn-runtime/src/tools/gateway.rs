@@ -16,9 +16,12 @@ use uuid::Uuid;
 
 use crate::tools::{Tool, ToolCtx, ToolResult};
 
-/// Longest the runtime waits for the gateway. The gateway gives each
-/// backend less than this, so its own error normally arrives first.
+/// Longest the runtime waits for the gateway, unless the tool says longer.
+/// The gateway gives each backend less than this, so its own error normally
+/// arrives first.
 const CALL_TIMEOUT: Duration = Duration::from_secs(90);
+/// Longest a tool may say.
+const MOST_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// Largest tool input sent to the gateway, well under the frame limit.
 const MAX_INPUT_BYTES: usize = 64 * 1024;
@@ -116,14 +119,19 @@ impl Tool for GatewayTool {
         if self.writer_tx.send(frame).await.is_err() {
             return ToolResult::Error("the gateway connection is closed".into());
         }
-        let result = match tokio::time::timeout(CALL_TIMEOUT, rx).await {
+        let limit = self
+            .spec
+            .timeout_secs
+            .map_or(CALL_TIMEOUT, Duration::from_secs)
+            .min(MOST_TIMEOUT);
+        let result = match tokio::time::timeout(limit, rx).await {
             Ok(Ok(result)) => result,
             Ok(Err(_)) => return ToolResult::Error("the gateway connection is closed".into()),
             Err(_) => {
                 return ToolResult::Error(format!(
                     "{} got no answer from the gateway within {}s",
                     self.spec.name,
-                    CALL_TIMEOUT.as_secs()
+                    limit.as_secs()
                 ));
             }
         };
@@ -146,6 +154,7 @@ mod tests {
             name: "web_search".into(),
             description: "search".into(),
             input_schema: serde_json::json!({"type": "object"}),
+            timeout_secs: None,
         }
     }
 

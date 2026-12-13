@@ -255,6 +255,7 @@ impl WebSearch {
                 },
                 "required": ["query"]
             }),
+            timeout_secs: None,
         }
     }
 
