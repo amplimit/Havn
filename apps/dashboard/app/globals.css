@@ -1118,6 +1118,13 @@
     font-size: 13px;
     line-height: 1.4;
   }
+  /* What a package would install (components/InstallSkills.tsx). */
+  dialog.sheet.install-skills[open] {
+    display: flex;
+    flex-direction: column;
+    width: min(720px, calc(100vw - 32px));
+    max-height: min(820px, calc(100dvh - 32px));
+  }
   /* A question before an action (components/Confirm.tsx): a sheet,
      narrower, its text and two buttons. */
   dialog.sheet.confirm {

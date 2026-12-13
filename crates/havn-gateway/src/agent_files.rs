@@ -220,6 +220,38 @@ impl WorkspaceDir {
         }
     }
 
+    /// Create the regular file `name` with `contents` and `mode`; an error
+    /// when an entry of any kind has that name.
+    pub fn create_with_mode(&self, name: &str, contents: &[u8], mode: u32) -> io::Result<()> {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(NOFOLLOW_FLAGS)
+            .open(self.child(name)?)?;
+        file.write_all(contents)?;
+        self.give_to_owner(&file)?;
+        file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(mode))?;
+        file.sync_data()
+    }
+
+    /// Move the entry `name` to `to`, as `as_name` there, where no entry but
+    /// an empty directory may have that name. A link is moved itself.
+    pub fn move_dir(&self, name: &str, to: &Self, as_name: &str) -> io::Result<()> {
+        if !std::fs::symlink_metadata(self.child(name)?)?.is_dir() && to.has(as_name)? {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        std::fs::rename(self.child(name)?, to.child(as_name)?)
+    }
+
+    /// Remove the directory `name` and what it holds, not through links.
+    pub fn remove_tree(&self, name: &str) -> io::Result<()> {
+        match std::fs::remove_dir_all(self.child(name)?) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+
     /// Whether an entry of any kind has the name `name`.
     pub fn has(&self, name: &str) -> io::Result<bool> {
         match std::fs::symlink_metadata(self.child(name)?) {

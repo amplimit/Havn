@@ -72,6 +72,9 @@ const LEFT_OUT: [&str; 7] = [
 /// Folders at the top that are Havn's to write: what people send, and what
 /// the curator keeps.
 const OF_HAVN: [&str; 3] = [havn_core::INBOX_DIR, ".archive", ".curator"];
+/// How a folder at the top starts that the gateway writes a skill in, before
+/// it goes to `skills/`.
+const COMING: &str = ".part-";
 /// How a file this module is working with is named, beside its own place.
 const ASIDE: &str = ".havn-";
 /// Tools that change nothing in the workspace. Any other may.
@@ -352,7 +355,7 @@ fn walk(root: &Path) -> anyhow::Result<Walk> {
             let Ok(name) = entry.file_name().into_string() else {
                 continue;
             };
-            if name.starts_with(ASIDE) {
+            if name.starts_with(ASIDE) || (depth == 0 && name.starts_with(COMING)) {
                 continue;
             }
             let path = if at.is_empty() {
@@ -2369,6 +2372,7 @@ mod tests {
                 case.write("build/CACHEDIR.TAG", "x");
                 case.write("build/out", "x");
                 case.write(".archive/old/SKILL.md", "x");
+                case.write(".part-1/SKILL.md", "x");
                 std::os::unix::fs::symlink("/etc/passwd", case.path("link")).unwrap();
             })
             .await;

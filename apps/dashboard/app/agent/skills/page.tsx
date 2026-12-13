@@ -5,6 +5,8 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Pin } from "lucide-react";
 import { useTranslations } from "use-intl";
+import { confirmed } from "@/components/Confirm";
+import { InstallSkills } from "@/components/InstallSkills";
 import {
   ApiError,
   api,
@@ -14,7 +16,7 @@ import {
 } from "@/lib/api";
 
 /**
- * `/agent/skills?id=` — read-only audit view of:
+ * `/agent/skills?id=` — installing and removing skills, and a view of:
  *   - what skills the agent has installed (bundled + workspace);
  *   - what the curator has consolidated / archived (its `.curator/`
  *     report log).
@@ -40,6 +42,10 @@ function Skills({ id }: { id: string }) {
   const [pendingPin, setPendingPin] = useState<string | null>(null);
   const [pinError, setPinError] = useState<string | null>(null);
 
+  // Until it is told, as it is where the agent cannot be asked.
+  const [installs, setInstalls] = useState(true);
+  const [removing, setRemoving] = useState<string | null>(null);
+
   const load = useCallback(async () => {
     // Curator reports are files and stay readable while the agent is
     // stopped; the skill list needs the running agent (409 otherwise).
@@ -52,6 +58,7 @@ function Skills({ id }: { id: string }) {
     setActive(s.value.active);
     setArchived(s.value.archived);
     setProblems(s.value.problems);
+    setInstalls(s.value.installs);
     setUninitialised(s.value.uninitialised);
     setError(null);
   }, [id]);
@@ -89,6 +96,26 @@ function Skills({ id }: { id: string }) {
       }
     } finally {
       setPendingPin(null);
+    }
+  }
+
+  async function remove(dir: string) {
+    const sure = await confirmed({
+      title: t("remove.title"),
+      body: t("remove.body", { dir }),
+      action: t("remove.action"),
+      danger: true,
+    });
+    if (!sure) return;
+    setPinError(null);
+    setRemoving(dir);
+    try {
+      await api.skills.remove(id, dir);
+      await load();
+    } catch (e) {
+      setPinError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setRemoving(null);
     }
   }
 
@@ -135,6 +162,9 @@ function Skills({ id }: { id: string }) {
         </div>
       )}
 
+      {/* Its files are all it takes: the agent need not run. */}
+      {installs && <InstallSkills agentId={id} onInstalled={() => void load().catch(() => {})} />}
+
       {active === null && !error && (
         <div
           className="card px-4 py-6 text-sm"
@@ -172,6 +202,11 @@ function Skills({ id }: { id: string }) {
                     <p className="mt-1 text-sm wrap-anywhere" style={{ color: "var(--color-ruby)" }}>
                       {p.error}
                     </p>
+                    {installs && p.dir && (
+                      <div className="text-xs font-mono">
+                        <RemoveButton name={p.dir} busy={removing !== null} onClick={() => void remove(p.dir)} />
+                      </div>
+                    )}
                   </li>
                 ))}
               </ul>
@@ -231,6 +266,9 @@ function Skills({ id }: { id: string }) {
                                 ? t("active.unpin")
                                 : t("active.pin")}
                           </button>
+                        )}
+                        {installs && s.dir && (
+                          <RemoveButton name={s.name} busy={removing !== null} onClick={() => void remove(s.dir!)} />
                         )}
                       </div>
                     </div>
@@ -315,6 +353,22 @@ function Skills({ id }: { id: string }) {
         </>
       )}
     </div>
+  );
+}
+
+function RemoveButton({ name, busy, onClick }: { name: string; busy: boolean; onClick: () => void }) {
+  const t = useTranslations("agentSkills");
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={busy}
+      aria-label={t("remove.labelOf", { name })}
+      className="mt-2 block underline disabled:opacity-40 sm:ml-auto"
+      style={{ color: "var(--color-ruby)" }}
+    >
+      {t("remove.label")}
+    </button>
   );
 }
 

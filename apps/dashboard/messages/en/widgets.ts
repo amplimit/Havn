@@ -1,4 +1,4 @@
-// The dashboard's English words for components: Confirm, SetupChecklist, Widgets, RestoreFiles, Markdown, SkeletonList: the keys every language has.
+// The dashboard's English words for components: Confirm, SetupChecklist, Widgets, RestoreFiles, InstallSkills, Markdown, SkeletonList: the keys every language has.
 const widgets = {
   confirm: {
     typeToConfirm: "Type <code>{name}</code> to confirm.",
@@ -69,6 +69,37 @@ const widgets = {
     onlyCopy: "It holds what was in {file}, which you leave as it is: put back, no file in the workspace has that any more.",
     refused: "Nothing was put back, as these changed meanwhile or could not be written: {files}. Choose again.",
     more: "{count} more files changed. They are not listed and stay as they are.",
+  },
+  install: {
+    heading: "install a skill",
+    choose: "choose a file",
+    drop: "or drop one here: .md, .zip or .tar.gz",
+    address: "address of a skill",
+    addressPlaceholder: "https://github.com/owner/repository/tree/main/skill",
+    look: "look",
+    looking: "looking…",
+    hint: "A public repository on GitHub, GitLab, Gitea or Forgejo, a folder in one, or a link to such a file. Nothing is installed before you have seen it.",
+    oneFile: "One file at a time; pack several skills in one .zip.",
+    tooLarge: "Files up to {size} MB are taken.",
+    done: "Installed, and used from the next message on: {names}",
+    titleOne: "Install this skill?",
+    title: "{count} skills in it",
+    warning: "A skill's text is put in front of the agent, which may follow it and run its scripts. Install only what you trust.",
+    leftOut: "{count} links or special files are left out.",
+    unnamed: "(no name)",
+    unseen: "{count, plural, one {# character in it does not show} other {# characters in it do not show}}, written out below as '<U+202E>'. The agent reads them, so they can hide instructions from you.",
+    incomplete: "Its SKILL.md lacks a name or a description. The agent finds a skill by them.",
+    name: "name",
+    description: "what it is for, and when to use it",
+    replaces: "Takes the place of skills/{dir}/, which is moved to .archive/.",
+    installed: "installed",
+    text: "SKILL.md",
+    files: "{count, plural, one {# more file} other {# more files}}",
+    executable: "executable",
+    cancel: "cancel",
+    close: "close",
+    install: "install {count}",
+    installing: "installing…",
   },
   markdown: {
     copy: "copy",

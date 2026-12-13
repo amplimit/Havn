@@ -8,12 +8,13 @@
 //! running" if the runtime is offline (HTTP 409).
 
 use axum::Json;
-use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::body::Body;
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
 use chrono::{DateTime, Utc};
 use havn_db::agent::skills_index::{CuratableSkill, SkillProblem, Source};
 use havn_proto::{AdminOutcome, GatewayToAgent, SkillPinRequest};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -22,6 +23,7 @@ use crate::admin_rpc::{AdminRpcCallError, RpcError};
 use crate::api::ApiError;
 use crate::audit;
 use crate::auth::AuthedUser;
+use crate::skill_install;
 
 const DEFAULT_LIMIT: u32 = 200;
 
@@ -33,6 +35,8 @@ pub struct SkillView {
     pub pinned: bool,
     pub use_count: i64,
     pub last_used_at: Option<DateTime<Utc>>,
+    /// Its directory under the workspace's `skills/`.
+    pub dir: Option<String>,
 }
 
 impl From<CuratableSkill> for SkillView {
@@ -48,6 +52,7 @@ impl From<CuratableSkill> for SkillView {
             pinned: s.pinned,
             use_count: s.use_count,
             last_used_at: s.last_used_at,
+            dir: s.dir,
         }
     }
 }
@@ -59,6 +64,8 @@ pub struct ListResponse {
     pub archived: Vec<SkillView>,
     /// Directories of `skills/` whose skill is not used, and why.
     pub problems: Vec<SkillProblem>,
+    /// Whether the caller may install and remove skills.
+    pub installs: bool,
     pub uninitialised: bool,
 }
 
@@ -69,6 +76,7 @@ pub async fn list(
 ) -> Result<Json<ListResponse>, ApiError> {
     let agent = crate::api::agents::resolve_agent(&id, &user, &state).await?;
     let agent_id = agent.id;
+    let installs = why_not(&state, &user, &agent).await.is_none();
     #[derive(serde::Deserialize)]
     struct Rows {
         active: Vec<CuratableSkill>,
@@ -96,8 +104,295 @@ pub async fn list(
         active: active.into_iter().map(SkillView::from).collect(),
         archived: archived.into_iter().map(SkillView::from).collect(),
         problems,
+        installs,
         uninitialised: false,
     }))
+}
+
+/// Why `user` may not install skills in `agent`: it takes its owner, and a
+/// policy that lets skills be installed.
+async fn why_not(
+    state: &AppState,
+    user: &AuthedUser,
+    agent: &havn_db::repo::agents::Agent,
+) -> Option<&'static str> {
+    if agent.owner_id != user.id {
+        return Some("only the agent's owner installs its skills");
+    }
+    let policy =
+        crate::policy_resolver::for_session(&state.db, agent, state.trusted_proxies.is_some())
+            .await;
+    (!policy.permissions.can_install_skills)
+        .then_some("this agent's policy does not let skills be installed (can_install_skills)")
+}
+
+/// Agent `id` when `user` may install skills in it, and its workspace.
+async fn installs_in(
+    state: &AppState,
+    user: &AuthedUser,
+    id: &str,
+) -> Result<(havn_core::AgentId, std::path::PathBuf), ApiError> {
+    let agent = crate::api::agents::resolve_agent(id, user, state).await?;
+    if let Some(why) = why_not(state, user, &agent).await {
+        return Err(ApiError::Forbidden(why.into()));
+    }
+    let workspace = crate::api::agents::workspace_for(state, agent.id);
+    Ok((agent.id, workspace))
+}
+
+/// Packages sent or downloaded at once, and unpacked at once, across all
+/// agents: each is held in memory.
+static COMING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+static UNPACKING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+/// How long a package may take to be sent.
+const UPLOAD_TIME: Duration = Duration::from_secs(120);
+
+/// A package of a person's on its way: one at a time, until it is unpacked,
+/// though its request ends before.
+struct Coming {
+    _mine: crate::transcribe::UserCall,
+    _room: tokio::sync::SemaphorePermit<'static>,
+}
+
+impl Coming {
+    async fn take(user: &AuthedUser) -> Result<Self, ApiError> {
+        let mine =
+            crate::transcribe::UserCall::take("skill_package", user.id).ok_or_else(|| {
+                ApiError::Conflict("another package of yours is being read; wait for it".into())
+            })?;
+        let room = COMING
+            .acquire()
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        Ok(Self {
+            _mine: mine,
+            _room: room,
+        })
+    }
+}
+
+/// What came: the name that says what it is, and where it is from.
+struct Package {
+    name: String,
+    from: String,
+    bytes: Vec<u8>,
+    within: Option<String>,
+}
+
+async fn staged(
+    user: &AuthedUser,
+    coming: Coming,
+    agent: havn_core::AgentId,
+    workspace: std::path::PathBuf,
+    package: Package,
+) -> Result<Json<skill_install::StagedView>, ApiError> {
+    crate::workspace::ensure(&workspace)
+        .await
+        .map_err(|e| ApiError::Internal(format!("workspace: {e}")))?;
+    let user = user.id;
+    let turn = UNPACKING
+        .acquire()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    // Before, as it goes on though its request ends.
+    tokio::spawn(async {
+        tokio::time::sleep(skill_install::STAGED_FOR + Duration::from_secs(60)).await;
+        skill_install::expire();
+    });
+    let shown = tokio::task::spawn_blocking(move || {
+        let _held = (coming, turn);
+        let Package {
+            name,
+            from,
+            bytes,
+            within,
+        } = package;
+        skill_install::stage(
+            user,
+            agent,
+            &workspace,
+            &name,
+            &from,
+            &bytes,
+            within.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
+    .map_err(ApiError::BadRequest)?;
+    Ok(Json(shown))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PackageQuery {
+    pub name: String,
+}
+
+/// `POST /agents/:id/skills/packages?name=`: a .md, .zip or .tar.gz file to
+/// install skills from (issue #442); they are shown, and not installed yet.
+pub async fn package_upload(
+    State(state): State<AppState>,
+    user: AuthedUser,
+    Path(id): Path<String>,
+    Query(q): Query<PackageQuery>,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<Json<skill_install::StagedView>, ApiError> {
+    if headers.get(crate::api::files::UPLOAD_HEADER).is_none() {
+        return Err(ApiError::Forbidden(format!(
+            "an upload carries the {} header",
+            crate::api::files::UPLOAD_HEADER
+        )));
+    }
+    let (agent, workspace) = installs_in(&state, &user, &id).await?;
+    let coming = Coming::take(&user).await?;
+    let most = skill_install::MAX_PACKED_BYTES;
+    let bytes = tokio::time::timeout(UPLOAD_TIME, axum::body::to_bytes(body, most))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .ok_or_else(|| {
+            ApiError::BadRequest(format!(
+                "the upload broke off, or the file is over {} MB",
+                most / (1024 * 1024)
+            ))
+        })?;
+    let package = Package {
+        from: q.name.clone(),
+        name: q.name,
+        bytes: Vec::from(bytes),
+        within: None,
+    };
+    staged(&user, coming, agent, workspace, package).await
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PackageUrl {
+    pub url: String,
+}
+
+/// `POST /agents/:id/skills/packages/fetch`: the same from an address.
+pub async fn package_fetch(
+    State(state): State<AppState>,
+    user: AuthedUser,
+    Path(id): Path<String>,
+    Json(from): Json<PackageUrl>,
+) -> Result<Json<skill_install::StagedView>, ApiError> {
+    let (agent, workspace) = installs_in(&state, &user, &id).await?;
+    let source = skill_install::source(&from.url).map_err(ApiError::BadRequest)?;
+    let coming = Coming::take(&user).await?;
+    // For the audit log: a query may hold what opens it.
+    let mut from = source.url.clone();
+    from.set_query(None);
+    from.set_fragment(None);
+    let bytes = skill_install::download(source.url)
+        .await
+        .map_err(ApiError::BadRequest)?;
+    let package = Package {
+        name: source.name,
+        from: from.into(),
+        bytes,
+        within: source.within,
+    };
+    staged(&user, coming, agent, workspace, package).await
+}
+
+#[derive(Debug, Deserialize)]
+pub struct InstallRequest {
+    pub skills: Vec<skill_install::Chosen>,
+}
+
+/// `POST /agents/:id/skills/packages/:package/install`: install some of the
+/// skills shown, as they were shown; what became of each.
+pub async fn package_install(
+    State(state): State<AppState>,
+    user: AuthedUser,
+    Path((id, package)): Path<(String, String)>,
+    Json(wanted): Json<InstallRequest>,
+) -> Result<Json<Vec<skill_install::Outcome>>, ApiError> {
+    let (agent, workspace) = installs_in(&state, &user, &id).await?;
+    let by = user.id;
+    // On its own: what is installed is audited though the page is gone.
+    let (done, _) = tokio::spawn(async move {
+        let installed = tokio::task::spawn_blocking(move || {
+            skill_install::install(by, agent, &workspace, &package, &wanted.skills)
+        })
+        .await;
+        if let Ok(Some(Ok((done, origin)))) = &installed {
+            for outcome in done {
+                let Some((name, dir)) = &outcome.installed else {
+                    continue;
+                };
+                audit::record_agent_action(
+                    &state.db,
+                    by,
+                    agent,
+                    "skill.installed",
+                    serde_json::json!({
+                        "name": name,
+                        "dir": dir,
+                        "replaced": outcome.replaced,
+                        "from": origin.from,
+                        "package_sha256": origin.sha256,
+                    }),
+                )
+                .await;
+            }
+        }
+        installed
+    })
+    .await
+    .and_then(|installed| installed)
+    .map_err(|e| ApiError::Internal(e.to_string()))?
+    .ok_or_else(|| {
+        ApiError::Conflict("that was too long ago; send the file or the address again".into())
+    })?
+    .map_err(ApiError::BadRequest)?;
+    Ok(Json(done))
+}
+
+/// `DELETE /agents/:id/skills/packages/:package`: forget one shown.
+pub async fn package_dismiss(
+    user: AuthedUser,
+    Path((_, package)): Path<(String, String)>,
+) -> StatusCode {
+    skill_install::dismiss(user.id, &package);
+    StatusCode::NO_CONTENT
+}
+
+/// `DELETE /agents/:id/skills/dirs/:dir`: take a skill out of use, its
+/// directory moved from `skills/` to `.archive/`.
+pub async fn remove(
+    State(state): State<AppState>,
+    user: AuthedUser,
+    Path((id, dir)): Path<(String, String)>,
+) -> Result<StatusCode, ApiError> {
+    let (agent, workspace) = installs_in(&state, &user, &id).await?;
+    let by = user.id;
+    let there = tokio::spawn(async move {
+        let name = dir.clone();
+        let there =
+            tokio::task::spawn_blocking(move || skill_install::remove(&workspace, &name)).await;
+        if let Ok(Ok(true)) = &there {
+            audit::record_agent_action(
+                &state.db,
+                by,
+                agent,
+                "skill.removed",
+                serde_json::json!({"dir": dir}),
+            )
+            .await;
+        }
+        there
+    })
+    .await
+    .and_then(|there| there)
+    .map_err(|e| ApiError::Internal(e.to_string()))?
+    .map_err(|e| ApiError::Internal(format!("removing the skill: {e}")))?;
+    if !there {
+        return Err(ApiError::NotFound);
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Debug, Serialize)]

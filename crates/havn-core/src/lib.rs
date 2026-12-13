@@ -11,6 +11,7 @@ pub mod message;
 pub mod policy;
 pub mod release;
 pub mod secret_ref;
+pub mod skill;
 
 pub use error::{Error, Result};
 pub use ids::{

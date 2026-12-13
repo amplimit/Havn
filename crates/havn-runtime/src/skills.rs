@@ -55,15 +55,12 @@ use std::path::Path;
 use std::sync::Arc;
 
 use havn_db::agent::skills_index::{self, CuratableSkill, Installed, SkillProblem};
-use serde::Deserialize;
 use sqlx::SqlitePool;
 use thiserror::Error;
 use tracing::{debug, warn};
 
-/// Hermes-derived per-skill body cap (spec §9.3, §1.5 compatibility row).
-pub const MAX_BODY_BYTES: usize = 100 * 1024;
-/// Largest SKILL.md read: a body, and room for its front matter.
-const MAX_FILE_BYTES: u64 = MAX_BODY_BYTES as u64 + 64 * 1024;
+pub use havn_core::skill::{MAX_BODY_BYTES, yaml};
+use havn_core::skill::{MAX_FILE_BYTES, NotASkill};
 
 /// Top-K skills retrieved per user turn. Tuned tight so context overhead
 /// stays bounded.
@@ -104,16 +101,8 @@ pub struct LoadedSkill {
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum SkillError {
-    #[error("missing frontmatter: SKILL.md must start with `---`")]
-    MissingFrontmatter,
-    #[error("unterminated frontmatter: missing closing `---`")]
-    UnterminatedFrontmatter,
-    #[error("invalid frontmatter YAML: {0}")]
-    InvalidYaml(String),
-    #[error("missing required field: {0}")]
-    MissingField(&'static str),
-    #[error("body exceeds {MAX_BODY_BYTES} bytes (got {0})")]
-    BodyTooLarge(usize),
+    #[error(transparent)]
+    NotASkill(#[from] NotASkill),
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
     #[error("db: {0}")]
@@ -122,83 +111,18 @@ pub enum SkillError {
     Sqlx(#[from] sqlx::Error),
 }
 
-/// Parse a SKILL.md byte slice into a `LoadedSkill`.
-///
-/// The body is split off the first `---` block. We accept either CRLF or LF
-/// line endings; parser is permissive about indentation in metadata blocks
-/// (the YAML library handles JSON-in-YAML naturally).
+/// Parse a SKILL.md into a `LoadedSkill`.
 pub fn parse_skill(content: &str, source: SkillSource) -> Result<LoadedSkill, SkillError> {
-    let trimmed = content.trim_start_matches('\u{feff}');
-    let after_open = trimmed
-        .strip_prefix("---\n")
-        .or_else(|| trimmed.strip_prefix("---\r\n"))
-        .ok_or(SkillError::MissingFrontmatter)?;
-
-    let close_idx = find_close_marker(after_open).ok_or(SkillError::UnterminatedFrontmatter)?;
-    let frontmatter = &after_open[..close_idx];
-    // Skip the closing marker line (and any blank line right after).
-    let after_close = after_open[close_idx..]
-        .lines()
-        .skip(1)
-        .collect::<Vec<_>>()
-        .join("\n");
-    let body = after_close.trim_start().to_string();
-
-    if body.len() > MAX_BODY_BYTES {
-        return Err(SkillError::BodyTooLarge(body.len()));
-    }
-
-    let parsed: FrontMatter =
-        serde_norway::from_str(frontmatter).map_err(|e| SkillError::InvalidYaml(e.to_string()))?;
-
-    let name = parsed.name.ok_or(SkillError::MissingField("name"))?;
-    let description = parsed
-        .description
-        .ok_or(SkillError::MissingField("description"))?;
-    if name.trim().is_empty() {
-        return Err(SkillError::MissingField("name"));
-    }
-    if description.trim().is_empty() {
-        return Err(SkillError::MissingField("description"));
-    }
-
+    let skill = havn_core::skill::parse(content)?;
     Ok(LoadedSkill {
-        name,
-        description,
-        version: parsed.version.and_then(|v| match v {
-            serde_norway::Value::String(v) => Some(v),
-            serde_norway::Value::Number(v) => Some(v.to_string()),
-            _ => None,
-        }),
-        user_invocable: parsed.user_invocable.unwrap_or(false),
-        triggers: parsed.triggers.unwrap_or_default(),
+        name: skill.name,
+        description: skill.description,
+        version: skill.version,
+        user_invocable: skill.user_invocable,
+        triggers: skill.triggers,
         source,
-        body,
+        body: skill.body,
     })
-}
-
-fn find_close_marker(after_open: &str) -> Option<usize> {
-    let mut idx = 0;
-    for line in after_open.split_inclusive('\n') {
-        let trimmed = line.trim_end_matches(['\r', '\n']);
-        if trimmed == "---" {
-            return Some(idx);
-        }
-        idx += line.len();
-    }
-    None
-}
-
-#[derive(Debug, Deserialize)]
-struct FrontMatter {
-    name: Option<String>,
-    description: Option<String>,
-    /// Text, or a number: many write `version: 1.0`.
-    version: Option<serde_norway::Value>,
-    #[serde(rename = "user-invocable", default)]
-    user_invocable: Option<bool>,
-    #[serde(default)]
-    triggers: Option<Vec<String>>,
 }
 
 /// What tells a SKILL.md from the one read before, without reading it.
@@ -544,37 +468,6 @@ impl LoadedSkill {
             description: &self.description,
             body: &self.body,
         }
-    }
-}
-
-/// `text` as a YAML value: as it is when plain words, else quoted.
-pub fn yaml(text: &str) -> String {
-    let plain = text.starts_with(char::is_alphabetic)
-        && !text.ends_with(' ')
-        && text
-            .chars()
-            .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.' | '/' | '(' | ')'))
-        && !["true", "false", "null", "yes", "no", "on", "off", "y", "n"]
-            .contains(&text.to_ascii_lowercase().as_str());
-    if plain {
-        text.to_string()
-    } else {
-        // A JSON string is a YAML one, but for what YAML does not print.
-        let mut out = String::new();
-        for c in serde_json::Value::from(text).to_string().chars() {
-            match c {
-                '\u{7f}'..='\u{9f}'
-                | '\u{2028}'
-                | '\u{2029}'
-                | '\u{feff}'
-                | '\u{fffe}'
-                | '\u{ffff}' => {
-                    write!(out, "\\u{:04x}", u32::from(c)).ok();
-                }
-                c => out.push(c),
-            }
-        }
-        out
     }
 }
 
@@ -1041,7 +934,10 @@ body content
     #[test]
     fn missing_frontmatter_rejected() {
         let err = parse_skill("no frontmatter here", SkillSource::Workspace).expect_err("bad");
-        assert!(matches!(err, SkillError::MissingFrontmatter));
+        assert!(matches!(
+            err,
+            SkillError::NotASkill(NotASkill::MissingFrontmatter)
+        ));
     }
 
     #[test]
@@ -1051,13 +947,19 @@ body content
             SkillSource::Workspace,
         )
         .expect_err("bad");
-        assert!(matches!(err, SkillError::UnterminatedFrontmatter));
+        assert!(matches!(
+            err,
+            SkillError::NotASkill(NotASkill::UnterminatedFrontmatter)
+        ));
     }
 
     #[test]
     fn missing_required_fields_rejected() {
         let err = parse_skill("---\nname: x\n---\nbody", SkillSource::Workspace).expect_err("bad");
-        assert!(matches!(err, SkillError::MissingField("description")));
+        assert!(matches!(
+            err,
+            SkillError::NotASkill(NotASkill::MissingField("description"))
+        ));
     }
 
     #[test]
@@ -1067,7 +969,10 @@ body content
             SkillSource::Workspace,
         )
         .expect_err("bad");
-        assert!(matches!(err, SkillError::MissingField("name")));
+        assert!(matches!(
+            err,
+            SkillError::NotASkill(NotASkill::MissingField("name"))
+        ));
     }
 
     #[test]
@@ -1075,7 +980,10 @@ body content
         let big = "x".repeat(MAX_BODY_BYTES + 1);
         let raw = skill("x", "y", &big);
         let err = parse_skill(&raw, SkillSource::Workspace).expect_err("bad");
-        assert!(matches!(err, SkillError::BodyTooLarge(_)));
+        assert!(matches!(
+            err,
+            SkillError::NotASkill(NotASkill::BodyTooLarge(_))
+        ));
     }
 
     #[test]

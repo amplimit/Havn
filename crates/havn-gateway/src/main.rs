@@ -33,6 +33,7 @@ mod query_broker;
 mod reload;
 mod schedule;
 mod secrets;
+mod skill_install;
 mod supervisor;
 mod timezone;
 mod transcribe;
@@ -963,6 +964,26 @@ async fn serve() -> anyhow::Result<()> {
             post(api::memory::decide_proposal),
         )
         .route("/agents/{id}/skills", get(api::skills::list))
+        .route(
+            "/agents/{id}/skills/packages",
+            post(api::skills::package_upload).layer(axum::extract::DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/agents/{id}/skills/packages/fetch",
+            post(api::skills::package_fetch),
+        )
+        .route(
+            "/agents/{id}/skills/packages/{package}",
+            axum::routing::delete(api::skills::package_dismiss),
+        )
+        .route(
+            "/agents/{id}/skills/packages/{package}/install",
+            post(api::skills::package_install),
+        )
+        .route(
+            "/agents/{id}/skills/dirs/{dir}",
+            axum::routing::delete(api::skills::remove),
+        )
         .route("/agents/{id}/skills/{name}/pin", post(api::skills::pin))
         .route("/agents/{id}/skills/{name}/unpin", post(api::skills::unpin))
         .route(
