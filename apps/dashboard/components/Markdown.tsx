@@ -72,12 +72,12 @@ type HastNode = {
 const lowlight = createLowlight(common);
 /** Characters of code coloured; a longer block is shown plain. */
 const MAX_COLOURED = 10_000;
-/** A block that takes longer than this to colour is a slow one. Some
- *  languages (C and its kin) take seconds over a long run of words, which
- *  a message can be made of: after two slow ones, only short blocks are
- *  coloured on this page. */
-const SLOW_MS = 100;
-const MAX_SLOW = 2;
+/** Ordinary code takes a few milliseconds. Some languages (C and its kin)
+ *  take seconds over a long run of words, which a message can be made of:
+ *  the blocks slower than `SLOW_MS` may take `SLOW_BUDGET_MS` in all, and
+ *  from then on only short ones are coloured on this page. */
+const SLOW_MS = 20;
+const SLOW_BUDGET_MS = 300;
 const SHORT = 1_000;
 let slow = 0;
 /** Whether the message is still being written: its code is shown plain,
@@ -103,10 +103,11 @@ function coloured(nodes: HastNode[]): ReactNode[] {
  *  it would take too long. */
 function inColours(language: string | undefined, text: string): ReactNode {
   if (!language || !lowlight.registered(language)) return text;
-  if (text.length > (slow < MAX_SLOW ? MAX_COLOURED : SHORT)) return text;
+  if (text.length > (slow < SLOW_BUDGET_MS ? MAX_COLOURED : SHORT)) return text;
   const from = performance.now();
   const nodes = lowlight.highlight(language, text).children as HastNode[];
-  if (performance.now() - from > SLOW_MS) slow += 1;
+  const took = performance.now() - from;
+  if (took > SLOW_MS) slow += took;
   return coloured(nodes);
 }
 

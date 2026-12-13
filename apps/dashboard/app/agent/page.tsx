@@ -432,6 +432,11 @@ function Chat({ id }: { id: string }) {
   // The chat on screen while it is one only this page knows: its message
   // is the new chat's, which a reload still finds.
   const unsent = useRef<string | null>(null);
+  // Counts the times that became known after something may have been
+  // written, for it to be kept then.
+  const [known, setKnown] = useState(0);
+  // A message went before any chat was known: its reply names the chat.
+  const sentUnnamed = useRef(false);
   // Replies still due in chats not on screen, kept for when they are.
   const waitingElsewhere = useRef(new Map<string, number>());
   // Chats deleted here: what they still send is dropped.
@@ -439,12 +444,26 @@ function Chat({ id }: { id: string }) {
   // The chat list on narrow screens, where it replaces the chat.
   const [showChats, setShowChats] = useState(false);
 
-  function selectChat(next: string | null, nextScope: string | null = null) {
+  const selectChat = useCallback((next: string | null, nextScope: string | null = null) => {
     chatIdRef.current = next;
     scopeRef.current = nextScope;
     setChat(next);
     setScope(nextScope);
-  }
+  }, []);
+
+  // The chat the page opens on: the active one, or a new one when there is
+  // none, unless a message already sent is to start it.
+  const firstChat = useCallback(
+    (active: string | undefined) => {
+      if (active) {
+        selectChat(active);
+      } else if (!sentUnnamed.current) {
+        unsent.current = newChatId();
+        selectChat(unsent.current);
+      }
+    },
+    [selectChat],
+  );
 
   const refreshChats = useCallback(async () => {
     try {
@@ -511,15 +530,15 @@ function Chat({ id }: { id: string }) {
     setDraft(kept.text);
     setAttached(kept.files);
   }
-  // The new chat on screen is one the agent keeps now: so is its message.
-  function keepUnsent() {
-    if (unsent.current === null || unsent.current !== chatIdRef.current) return;
-    if (user && held.current.chat === NEW_CHAT) {
-      keepDraft(user, id, unsent.current, readDraft(user, id, NEW_CHAT));
-      keepDraft(user, id, NEW_CHAT, EMPTY_DRAFT);
-      held.current.chat = unsent.current;
-    }
-    unsent.current = null;
+  // New chat `of` is one the agent keeps now: so is its message, `its`
+  // when the composer held it, unless another new chat took it over.
+  function keepUnsent(of: string, its: { chat: string | null }) {
+    if (unsent.current === of) unsent.current = null;
+    if (!user || its.chat !== NEW_CHAT) return;
+    if (its !== held.current && held.current.chat === NEW_CHAT) return;
+    keepDraft(user, id, of, readDraft(user, id, NEW_CHAT));
+    keepDraft(user, id, NEW_CHAT, EMPTY_DRAFT);
+    its.chat = of;
   }
   // The chat known at last (the page just opened, or a chat-app chat moved
   // here): what was kept for it comes before what was written meanwhile.
@@ -529,10 +548,12 @@ function Chat({ id }: { id: string }) {
     const kept = readDraft(user, id, held.current.chat);
     if (kept.text) setDraft((now) => (now ? `${kept.text}\n${now}` : kept.text));
     if (kept.files.length > 0) setAttached((now) => [...kept.files, ...now]);
+    setKnown((n) => n + 1);
   }, [user, id, loaded, chat, scope]);
   // A command (`/model`) made the new chat one the agent keeps.
   useEffect(() => {
-    if (chats.some((c) => c.id === unsent.current)) keepUnsent();
+    const of = unsent.current;
+    if (of !== null && of === chatIdRef.current && chats.some((c) => c.id === of)) keepUnsent(of, held.current);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chats]);
   // Every change is kept as it is made, before another chat can be shown.
@@ -540,7 +561,7 @@ function Chat({ id }: { id: string }) {
     if (user && held.current.chat !== null) {
       keepDraft(user, id, held.current.chat, { text: draft, files: attached });
     }
-  }, [user, id, draft, attached]);
+  }, [user, id, draft, attached, known]);
   useEffect(forgetOldDrafts, []);
 
   // Replies and questions that came while the tab was hidden, in its
@@ -580,10 +601,7 @@ function Chat({ id }: { id: string }) {
         const r = await api.conversation.list(id, HISTORY_LIMIT, chat ?? undefined, scope ?? undefined);
         if (cancelled) return;
         setLoaded(true);
-        if (!chatIdRef.current) {
-          if (!r.conversation) unsent.current = newChatId();
-          selectChat(r.conversation ?? unsent.current);
-        }
+        if (!chatIdRef.current) firstChat(r.conversation);
         // A reply still running when the page was left shows again; the
         // agent's count is the count. A chat-app chat's replies are the
         // app's to show.
@@ -614,7 +632,7 @@ function Chat({ id }: { id: string }) {
     return () => {
       cancelled = true;
     };
-  }, [id, chat, scope]);
+  }, [id, chat, scope, firstChat]);
 
   // Poll the agent row for status / connected — used for the stop
   // button and the header pill. Doesn't gate the WS (auto-spawn does
@@ -660,7 +678,9 @@ function Chat({ id }: { id: string }) {
 
     // `reconnected`: the socket is new, and with it what this tab knew of
     // the replies running; the agent says how many still are.
-    async function catchUp(reconnected = false) {
+    // `missed`: from when to when there was none, for the replies no
+    // socket brought.
+    async function catchUp(reconnected = false, missed?: { from: number; to: number }) {
       try {
         const since = Date.now();
         const asked = chatIdRef.current;
@@ -669,10 +689,7 @@ function Chat({ id }: { id: string }) {
         const changes = settingsChanged.current;
         const r = await api.conversation.list(id, HISTORY_LIMIT, asked ?? undefined);
         if (cancelled || chatIdRef.current !== asked) return;
-        if (!asked) {
-          if (!r.conversation) unsent.current = newChatId();
-          selectChat(r.conversation ?? unsent.current);
-        }
+        if (!asked) firstChat(r.conversation);
         if (reconnected && r.waiting !== undefined) setWaiting(r.waiting);
         if (settingsChanged.current === changes) {
           setChatModel(r.model ?? null);
@@ -680,10 +697,8 @@ function Chat({ id }: { id: string }) {
         }
         const stored = turnBubbles(r.turns, () => bubbleIdRef.current++);
         setBubbles((prev) => mergeStored(prev, stored, since));
-        if (reconnected && awaySince !== null) {
-          const from = awaySince;
-          cameUnseen(stored.filter((b) => b.role === "agent" && b.ts > from).length);
-          awaySince = null;
+        if (missed) {
+          cameUnseen(stored.filter((b) => b.role === "agent" && b.ts > missed.from && b.ts <= missed.to).length);
         }
       } catch (e) {
         console.warn("[chat] history reload failed", e);
@@ -698,7 +713,8 @@ function Chat({ id }: { id: string }) {
           setWsState("open");
           // The gateway sends what still waits to every new connection.
           setApprovals([]);
-          void catchUp(true);
+          void catchUp(true, awaySince === null ? undefined : { from: awaySince, to: Date.now() });
+          awaySince = null;
         },
         onMessage: (msg) => {
           // A reply answers the oldest message waiting; a soft error
@@ -1076,7 +1092,8 @@ function Chat({ id }: { id: string }) {
     }
     // In the shape of the stored turn, which shows the same.
     pushBubble("you", joinMessage(text, files));
-    keepUnsent();
+    if (chatIdRef.current === null) sentUnnamed.current = true;
+    else if (chatIdRef.current === unsent.current) keepUnsent(chatIdRef.current, held.current);
     chatRef.current.send(text, chatIdRef.current ?? undefined, undefined, files);
     // Text left from a stopped reply goes before a new one starts.
     if (waiting === 0) clearLive();
@@ -1108,12 +1125,14 @@ function Chat({ id }: { id: string }) {
       unsent.current = chatId;
       selectChat(chatId);
     }
+    const isNew = unsent.current === chatId;
+    const its = held.current;
     try {
       await api.chats.settings(id, chatId, settings);
       settingsChanged.current += 1;
       // The agent keeps a chat that has settings.
-      if (unsent.current === chatId) {
-        keepUnsent();
+      if (isNew) {
+        keepUnsent(chatId, its);
         void refreshChats();
       }
       if (settings.model !== undefined) setChatModel(settings.model);
