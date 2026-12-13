@@ -556,8 +556,11 @@ function Chat({ id }: { id: string }) {
     if (of !== null && of === chatIdRef.current && chats.some((c) => c.id === of)) keepUnsent(of, held.current);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chats]);
+  // What the composer shows, for `openChatById`.
+  const written = useRef(EMPTY_DRAFT);
   // Every change is kept as it is made, before another chat can be shown.
   useLayoutEffect(() => {
+    written.current = { text: draft, files: attached };
     if (user && held.current.chat !== null) {
       keepDraft(user, id, held.current.chat, { text: draft, files: attached });
     }
@@ -1277,6 +1280,15 @@ function Chat({ id }: { id: string }) {
     atBottom.current = true;
     setAway(false);
     const previous = chatIdRef.current;
+    // Written before its chat was known, and left: the new chat has it.
+    const left = written.current;
+    if (user && !scopeRef.current && held.current.chat === null && (left.text || left.files.length > 0)) {
+      const kept = readDraft(user, id, NEW_CHAT);
+      keepDraft(user, id, NEW_CHAT, {
+        text: kept.text && left.text ? `${kept.text}\n${left.text}` : kept.text || left.text,
+        files: [...kept.files, ...left.files],
+      });
+    }
     const target = next ?? newChatId();
     unsent.current = next === null ? target : null;
     selectChat(target, nextScope);
@@ -1373,6 +1385,7 @@ function Chat({ id }: { id: string }) {
     // message of its own.
     setDraft("");
     setAttached([]);
+    written.current = EMPTY_DRAFT;
     if (user && held.current.chat) keepDraft(user, id, held.current.chat, EMPTY_DRAFT);
     sendText(draft, attached);
   }
