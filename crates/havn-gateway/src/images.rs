@@ -397,6 +397,31 @@ fn folder(workspace: &Path) -> std::io::Result<WorkspaceDir> {
         .ok_or_else(|| std::io::ErrorKind::NotFound.into())
 }
 
+/// Have a small picture made with `how`, to see that it works: it, and its
+/// media type.
+///
+/// # Errors
+///
+/// For the operator.
+pub async fn try_one(
+    http: &reqwest::Client,
+    call: &ModelCall<'_>,
+    how: &Images,
+) -> Result<(Vec<u8>, &'static str), String> {
+    let asked = Asked {
+        prompt: "A plain blue circle on a white background, nothing else.".into(),
+        path: None,
+        shape: Some(SHAPES[0]),
+        name: String::new(),
+    };
+    let late = || format!("no picture came within {}s", TOOL_DEADLINE.as_secs());
+    let deadline = tokio::time::Instant::now() + TOOL_DEADLINE;
+    let bytes = make(http, call, how, &asked, None, deadline, &late).await?;
+    let (media_type, _) =
+        kind_of(&bytes).ok_or("the image model answered with what is not a picture")?;
+    Ok((bytes, media_type))
+}
+
 /// Put a picture in `images/` of `workspace`, under a name that is free;
 /// where it is there. Blocks.
 fn keep(workspace: &Path, stem: &str, extension: &str, bytes: &[u8]) -> std::io::Result<String> {

@@ -16,6 +16,7 @@ import {
   BookOpen,
   Bot,
   Boxes,
+  Image as ImageIcon,
   KeyRound,
   Menu,
   PanelLeftClose,
@@ -374,6 +375,7 @@ export function Sidebar() {
         <nav aria-label={t("manage")} className="flex flex-col gap-0.5">
           <SidebarLink href="/" pathname={pathname} icon={Bot} label={t("allAgents")} narrow={narrow} />
           <SidebarLink href="/models" pathname={pathname} icon={Boxes} label={t("models")} narrow={narrow} />
+          <SidebarLink href="/media" pathname={pathname} icon={ImageIcon} label={t("media")} narrow={narrow} />
           <SidebarLink href="/skills" pathname={pathname} icon={BookOpen} label={t("skills")} narrow={narrow} />
           <SidebarLink href="/credentials" pathname={pathname} icon={KeyRound} label={t("credentials")} narrow={narrow} />
           <SidebarLink href="/usage" pathname={pathname} icon={BarChart3} label={t("usage")} narrow={narrow} />

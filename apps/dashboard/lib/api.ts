@@ -121,6 +121,29 @@ export type AgentWebView = {
   inherited_blocked_domains: string[];
 };
 
+/** `[images]`, `[transcription]` and `[video]` of config.toml. */
+export type ImagesSetting = { model: string; per_day: number };
+export type TranscriptionSetting =
+  | { kind: "endpoint"; base_url: string; model: string; api_key_env: string }
+  | { kind: "model"; model: string };
+export type VideoSetting = { kind: "model"; model: string; max_mb: number };
+
+export type MediaSettings = {
+  version: string;
+  editable: boolean;
+  images: ImagesSetting | null;
+  transcription: TranscriptionSetting | null;
+  video: VideoSetting | null;
+  /** The models listed. */
+  models: string[];
+  image_providers: string[];
+};
+
+export type MediaSection = "images" | "transcription" | "video";
+
+/** What trying one gave: what it said, or why not; a picture as a data URL. */
+export type MediaCheck = { ok: boolean; said: string; picture?: string };
+
 /** `/me/domains`: the caller's own domain lists, for all their agents. */
 export type MyDomainsView = {
   allowed_domains: string[];
@@ -1176,6 +1199,20 @@ export const api = {
         body: JSON.stringify({ channel: account.channel, account_id: account.account_id, ...change }),
       }),
   },
+  /** The gateway's models and services for pictures, sound and video. */
+  media: {
+    get: () => request<MediaSettings>("/settings/media"),
+    /** Write one section, or take it out with `null`; 409 when they changed
+     * since `version`. */
+    put: (what: MediaSection, version: string, set: object | null) =>
+      request<MediaSettings>(`/settings/media/${what}`, {
+        method: "PUT",
+        body: JSON.stringify({ version, set }),
+      }),
+    /** Try it once as it is set, on the caller's credentials. */
+    check: (what: MediaSection) => request<MediaCheck>(`/settings/media/${what}/check`, { method: "POST" }),
+  },
+
   workspace: {
     access: (agentId: string) => request<WorkspaceAccess>(`/agents/${agentId}/workspace/access`),
     setAccess: (agentId: string, enabled: boolean) =>

@@ -27,6 +27,7 @@ pub mod files;
 pub mod llm;
 pub mod mcp;
 pub mod me;
+pub mod media;
 pub mod members;
 pub mod memory;
 pub mod models;

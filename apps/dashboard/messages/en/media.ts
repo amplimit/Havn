@@ -1,0 +1,52 @@
+// The dashboard's English words for /media: the keys every language has.
+const media = {
+  title: "media",
+  intro: "The models and services that make pictures, transcribe speech and watch videos for agents. The gateway calls them, so agents hold no key. A change holds at once; an agent gets a tool it did not have at its next start.",
+  readOnly: "This gateway is shared, so these are set in its config.toml only.",
+  off: "off",
+  on: "on",
+  save: "save",
+  saving: "saving…",
+  saved: "saved",
+  turnOff: "turn off",
+  conflict: "These settings changed since this page read them; here they are now.",
+  check: "try it",
+  checking: "trying…",
+  checkCosts: "Sends one short request on your credentials, as it is saved.",
+  worked: "It works.",
+  failed: "It did not work: {why}",
+  said: "It answered: {said}",
+  model: "model",
+  images: {
+    title: "pictures",
+    body: "With this, agents get <code>generate_image</code>: a picture from a description, or one of their workspace changed.",
+    modelHint: "provider:model, such as openrouter:google/gemini-nano-banana-3. Providers: {providers}. It need not be in the model list.",
+    perDay: "pictures an agent makes a day",
+    perDayHint: "Pictures are priced each. UTC days.",
+    made: "the picture it made",
+  },
+  transcription: {
+    title: "speech to text",
+    body: "With this, voice notes and audio sent to agents are transcribed, and agents get <code>transcribe</code> for files of their workspace.",
+    kind: "how",
+    kinds: {
+      endpoint: "a transcription service",
+      model: "a model that takes audio",
+    },
+    baseUrl: "address",
+    baseUrlHint: "Of an OpenAI-compatible service, up to /v1: OpenAI, Groq, or a whisper server of your own.",
+    keyEnv: "variable with the key",
+    keyEnvHint: "The name of a variable of the gateway's environment, not the key itself. None is sent when it is not set.",
+    modelHint: "An OpenRouter or Gemini model that takes audio, from the model list.",
+    heardNothing: "It heard nothing in the test tone, as it should.",
+  },
+  video: {
+    title: "video",
+    body: "With this, agents get <code>watch_video</code>: a question about a video of their workspace.",
+    modelHint: "An OpenRouter or Gemini model that takes video, from the model list.",
+    maxMb: "largest video, in MB",
+    maxMbHint: "1 to 30.",
+  },
+} as const;
+
+export default media;

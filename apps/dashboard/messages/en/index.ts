@@ -10,6 +10,7 @@ import agentMemory from "./agentMemory";
 import agentSkills from "./agentSkills";
 import agentWorkspace from "./agentWorkspace";
 import credentials from "./credentials";
+import media from "./media";
 import models from "./models";
 import settings from "./settings";
 import usage from "./usage";
@@ -30,6 +31,7 @@ const en = {
   agentSkills,
   agentWorkspace,
   credentials,
+  media,
   models,
   settings,
   usage,
