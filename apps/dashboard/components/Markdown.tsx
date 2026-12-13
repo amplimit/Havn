@@ -71,13 +71,13 @@ type HastNode = {
 
 const lowlight = createLowlight(common);
 /** Characters of code coloured; a longer block is shown plain. */
-const MAX_COLOURED = 20_000;
+const MAX_COLOURED = 10_000;
 /** A block that takes longer than this to colour is a slow one. Some
  *  languages (C and its kin) take seconds over a long run of words, which
- *  a message can be made of: after a few slow ones, only short blocks are
+ *  a message can be made of: after two slow ones, only short blocks are
  *  coloured on this page. */
 const SLOW_MS = 100;
-const MAX_SLOW = 3;
+const MAX_SLOW = 2;
 const SHORT = 1_000;
 let slow = 0;
 /** Whether the message is still being written: its code is shown plain,
