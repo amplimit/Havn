@@ -129,6 +129,7 @@ const agentChat = {
     unchangedTitle: "修改文字或文件后才能重新发送",
   },
   fileTitle: "下载 Agent 发送的文件",
+  imageTitle: "查看 {name} 原图",
   memory: {
     saved: "已存入记忆 <code>{key}</code>：<value></value>",
     forgot: "已遗忘 <code>{key}</code>：<value></value>",

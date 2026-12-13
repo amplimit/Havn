@@ -788,21 +788,46 @@ pub async fn sent(
     ))
 }
 
-/// `GET /agents/:id/outbox/:file` — a file the agent sent, as a download.
+#[derive(Debug, Deserialize)]
+pub struct DownloadQuery {
+    /// A PNG, JPEG, GIF or WebP image in place, for the chat to show.
+    #[serde(default)]
+    pub shown: bool,
+}
+
+/// `GET /agents/:id/outbox/:file` — a file the agent sent, as a download;
+/// with `shown=true`, an image in place and anything else still as a
+/// download.
 pub async fn download(
     State(state): State<AppState>,
     user: AuthedUser,
     Path((id, file)): Path<(String, String)>,
+    Query(q): Query<DownloadQuery>,
+    headers: HeaderMap,
 ) -> Result<axum::response::Response, ApiError> {
+    // Pictures of a chat are asked for together, each held whole: they
+    // take turns. A download someone asked for does not wait for them.
+    let reading = if q.shown {
+        same_site(&headers)?;
+        Some(reading_slot().await?)
+    } else {
+        None
+    };
     let agent = crate::api::agents::resolve_agent(&id, &user, &state).await?;
     let own = own_scopes(&state, &user, agent.id).await?;
     let outbox = crate::outbox::dir(&state.workspace_root, agent.id);
-    let found = tokio::task::spawn_blocking(move || crate::outbox::read(&outbox, &file))
+    let (sent, bytes) = tokio::task::spawn_blocking(move || crate::outbox::read(&outbox, &file))
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .filter(|(sent, _)| own.contains(&sent.channel_id))
         .ok_or(ApiError::NotFound)?;
-    Ok(attachment_response(&found.0, found.1))
+    let Some(reading) = reading else {
+        return Ok(attachment_response(&sent, bytes));
+    };
+    // By its bytes, not the name the agent gave it.
+    let image = crate::llm_proxy::image_type(&bytes);
+    let response = file_response(&sent.name, Vec::new(), image);
+    Ok(streamed(response, bytes, reading))
 }
 
 /// `sent`'s bytes as a download the browser saves rather than shows: an
@@ -883,23 +908,9 @@ pub async fn inbox_file(
     headers: HeaderMap,
 ) -> Result<axum::response::Response, ApiError> {
     // Another site's page cannot even learn whether a file is there.
-    if headers
-        .get("sec-fetch-site")
-        .is_some_and(|v| v.as_bytes() == b"cross-site")
-    {
-        return Err(ApiError::Forbidden("not from another site".into()));
-    }
+    same_site(&headers)?;
     let agent = crate::api::agents::resolve_agent(&id, &user, &state).await?;
-    // Files held at once: each is read whole, and its slot is given back
-    // once it has been sent.
-    static READING: std::sync::OnceLock<std::sync::Arc<tokio::sync::Semaphore>> =
-        std::sync::OnceLock::new();
-    let reading = READING
-        .get_or_init(|| std::sync::Arc::new(tokio::sync::Semaphore::new(8)))
-        .clone()
-        .acquire_owned()
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let reading = reading_slot().await?;
     if !Attachment::in_inbox(&q.path) {
         return Err(ApiError::BadRequest("not a file in the inbox".into()));
     }
@@ -932,6 +943,19 @@ pub async fn inbox_file(
     Ok(streamed(response, bytes, reading))
 }
 
+/// A slot to hold a file of a chat in: each is read whole, at most 8 at
+/// once, and its slot is given back once it has been sent.
+async fn reading_slot() -> Result<tokio::sync::OwnedSemaphorePermit, ApiError> {
+    static READING: std::sync::OnceLock<std::sync::Arc<tokio::sync::Semaphore>> =
+        std::sync::OnceLock::new();
+    READING
+        .get_or_init(|| std::sync::Arc::new(tokio::sync::Semaphore::new(8)))
+        .clone()
+        .acquire_owned()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))
+}
+
 /// `response` with `bytes` as its body, sent in pieces; the reading slot
 /// goes with the last piece, so the files held in memory stay bounded
 /// while they are sent.
@@ -953,9 +977,10 @@ fn streamed(
                 .map(|piece| (Ok::<_, std::convert::Infallible>(piece), (pieces, reading)))
         },
     );
-    response
-        .headers_mut()
-        .remove(axum::http::header::CONTENT_LENGTH);
+    response.headers_mut().insert(
+        axum::http::header::CONTENT_LENGTH,
+        axum::http::HeaderValue::from(bytes.len()),
+    );
     *response.body_mut() = axum::body::Body::from_stream(body);
     response
 }
@@ -1714,6 +1739,85 @@ mod tests {
             "text/\tplain".parse().unwrap(),
         );
         assert_eq!(media_type(&headers, "a.md"), "text/markdown");
+    }
+
+    #[tokio::test]
+    async fn an_image_the_agent_sent_shows_in_place_only_when_asked_to_and_by_its_bytes() {
+        let (mut state, user_id) = crate::auth::tests::state_with(false).await;
+        let root = tempfile::tempdir().unwrap();
+        state.workspace_root = root.path().to_path_buf();
+        let agent = havn_db::repo::agents::create(
+            &state.db,
+            havn_db::repo::agents::NewAgent {
+                owner_id: user_id,
+                team_id: None,
+                name: "sender",
+                config: serde_json::json!({}),
+            },
+        )
+        .await
+        .unwrap();
+        let ws = crate::api::agents::workspace_for(&state, agent.id);
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::write(ws.join("chart.png"), b"\x89PNG\r\n\x1a\nrest").unwrap();
+        std::fs::write(ws.join("page.png"), b"<script>").unwrap();
+        let outbox = crate::outbox::dir(&state.workspace_root, agent.id);
+        let own = crate::webchat::session_for(&user_id.to_string(), agent.id).to_string();
+        let send = |path: &str, channel: &str| {
+            crate::outbox::send(&ws, &outbox, path, None, channel, None)
+                .unwrap()
+                .id
+        };
+        let get = |file: String, shown: bool, headers: HeaderMap| {
+            download(
+                State(state.clone()),
+                AuthedUser {
+                    id: user_id,
+                    display_name: "owner".into(),
+                },
+                Path((agent.id.to_string(), file)),
+                Query(DownloadQuery { shown }),
+                headers,
+            )
+        };
+        let header = |r: &axum::response::Response, h: axum::http::HeaderName| {
+            r.headers()[h].to_str().unwrap().to_string()
+        };
+        let chart = send("chart.png", &own);
+        let shown = get(chart.clone(), true, HeaderMap::new()).await.unwrap();
+        assert_eq!(
+            header(&shown, axum::http::header::CONTENT_TYPE),
+            "image/png"
+        );
+        assert!(header(&shown, axum::http::header::CONTENT_DISPOSITION).starts_with("inline;"));
+        assert_eq!(
+            header(&shown, axum::http::header::CONTENT_SECURITY_POLICY),
+            "sandbox"
+        );
+        let body = axum::body::to_bytes(shown.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(&body[..], b"\x89PNG\r\n\x1a\nrest");
+        for (file, shown) in [(chart.clone(), false), (send("page.png", &own), true)] {
+            let saved = get(file, shown, HeaderMap::new()).await.unwrap();
+            assert_eq!(
+                header(&saved, axum::http::header::CONTENT_TYPE),
+                "application/octet-stream"
+            );
+            assert!(
+                header(&saved, axum::http::header::CONTENT_DISPOSITION).starts_with("attachment;")
+            );
+        }
+        let mut cross = HeaderMap::new();
+        cross.insert("sec-fetch-site", "cross-site".parse().unwrap());
+        assert!(matches!(
+            get(chart, true, cross).await,
+            Err(ApiError::Forbidden(_))
+        ));
+        assert!(matches!(
+            get(send("chart.png", "someone-else"), true, HeaderMap::new()).await,
+            Err(ApiError::NotFound)
+        ));
     }
 
     #[test]

@@ -41,6 +41,9 @@ const widgets = {
     done: "done",
   },
   markdown: {
+    copy: "copy",
+    copied: "copied",
+    copyCode: "Copy the code",
     noPage: "no page of that name yet",
     footnotes: "Footnotes",
     backToReference: "Back to reference {reference}",

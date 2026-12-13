@@ -5,8 +5,8 @@
 //! the agent cannot write, and sends the conversation an
 //! [`havn_core::MessageContent::File`] with where to get it. How the file
 //! reaches the person is the channel's business: the dashboard shows a
-//! download, a channel adapter fetches it with its token and posts it the
-//! way its platform does.
+//! picture in place and anything else as a download, a channel adapter
+//! fetches it with its token and posts it the way its platform does.
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -41,7 +41,8 @@ pub fn spec() -> GatewayToolSpec {
                       in this conversation: a report you wrote, a chart you made, a file \
                       they asked for. Give its path relative to your workspace, such as \
                       out/report.pdf. It reaches them the way their app shows files (a \
-                      download in the dashboard, a document in a messaging app). Up to 25 MB."
+                      picture in place or a download in the dashboard, a document in a \
+                      messaging app). Up to 25 MB."
             .into(),
         input_schema: json!({
             "type": "object",
