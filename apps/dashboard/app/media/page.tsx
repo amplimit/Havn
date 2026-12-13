@@ -335,7 +335,16 @@ function Card({
     try {
       setCheck(await api.media.check(what, view.version));
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      const now =
+        e instanceof ApiError && e.status === 409
+          ? await api.media.get().catch(() => null)
+          : null;
+      if (now) onView(now);
+      if (now && now.version !== view.version) {
+        onNote({ ok: false, text: t("conflict") });
+      } else {
+        setError(e instanceof Error ? e.message : String(e));
+      }
     } finally {
       setBusy(null);
     }
@@ -377,7 +386,12 @@ function Card({
               </button>
               {on && (
                 <>
-                  <button type="button" className="btn-ghost" onClick={() => void tryIt()}>
+                  <button
+                    type="button"
+                    className="btn-ghost"
+                    disabled={view.waiting.includes(what)}
+                    onClick={() => void tryIt()}
+                  >
                     {busy === "checking" ? t("checking") : t("check")}
                   </button>
                   <button type="button" className="btn-ghost" onClick={() => void save(null)}>

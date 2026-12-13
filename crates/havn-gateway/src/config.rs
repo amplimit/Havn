@@ -751,8 +751,35 @@ pub fn read_media(path: &std::path::Path) -> anyhow::Result<(GatewayConfig, Stri
     Ok((GatewayConfig::from_toml(&raw)?, version))
 }
 
-/// Take table `name` out of `doc`, and leave what is written above it: a
-/// file's first lines may be there.
+/// Where the tables of `table` are in the file, those of arrays too.
+fn table_positions(table: &toml_edit::Table, found: &mut Vec<isize>) {
+    found.extend(table.position());
+    for (_, item) in table {
+        if let Some(inner) = item.as_table() {
+            table_positions(inner, found);
+        }
+        for inner in item.as_array_of_tables().into_iter().flatten() {
+            table_positions(inner, found);
+        }
+    }
+}
+
+/// The one of them at `position`.
+fn table_at(table: &mut toml_edit::Table, position: isize) -> Option<&mut toml_edit::Table> {
+    if table.position() == Some(position) {
+        return Some(table);
+    }
+    table.iter_mut().find_map(|(_, item)| match item {
+        toml_edit::Item::Table(inner) => table_at(inner, position),
+        toml_edit::Item::ArrayOfTables(all) => {
+            all.iter_mut().find_map(|inner| table_at(inner, position))
+        }
+        _ => None,
+    })
+}
+
+/// Take table `name` out of `doc`, and leave what is written above it, over
+/// what comes next: a file's first lines may be there.
 fn take_out(doc: &mut toml_edit::DocumentMut, name: &str) {
     let Some(item) = doc.remove(name) else {
         return;
@@ -770,13 +797,10 @@ fn take_out(doc: &mut toml_edit::DocumentMut, name: &str) {
         return;
     }
     let after = table.position().unwrap_or(isize::MAX);
-    let next = doc
-        .iter()
-        .filter_map(|(key, item)| Some((item.as_table()?.position()?, key.to_string())))
-        .filter(|(at, _)| *at > after)
-        .min();
-    let table = next.and_then(|(_, key)| doc.get_mut(&key)?.as_table_mut());
-    match table {
+    let mut there = Vec::new();
+    table_positions(doc.as_table(), &mut there);
+    let next = there.into_iter().filter(|at| *at > after).min();
+    match next.and_then(|at| table_at(doc.as_table_mut(), at)) {
         Some(table) => {
             let own = table
                 .decor()
@@ -1954,6 +1978,25 @@ mod tests {
             now,
             "# of the file\n\n\n# of dreams\n[dreaming]\nidle_minutes = 60\n"
         );
+        // Also over what is not a table of its own at the top.
+        for next in [
+            "[[bindings]]\nagent_id = \"019def5c-c91a-74e1-9389-a41ac23d3e2c\"\n\
+             channel = \"telegram\"\naccount_id = \"a\"\n",
+            "[[llm.models]]\nid = \"openai:a\"\n\n[[llm.models]]\nid = \"openai:b\"\n",
+            "[llm.base_url]\nopenrouter = \"http://127.0.0.1:1/v1\"\n",
+        ] {
+            let rest = format!("{next}\n[dreaming]\nidle_minutes = 60\n");
+            let video = "[video]\nkind = \"model\"\nmodel = \"openrouter:a/b\"\n";
+            std::fs::write(&path, format!("# of the file\n\n{video}\n{rest}")).unwrap();
+            let version = media_version(&path).unwrap();
+            write_media(&path, "video", None, &version)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                std::fs::read_to_string(&path).unwrap(),
+                format!("# of the file\n\n\n{rest}")
+            );
+        }
         // Where there is no file yet.
         let path = dir.path().join("none.toml");
         let version = media_version(&path).unwrap();

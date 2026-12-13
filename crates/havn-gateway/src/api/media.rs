@@ -64,31 +64,50 @@ fn sections(
     ]))
 }
 
-/// `GET /settings/media`.
-pub async fn get(
-    State(state): State<AppState>,
-    _user: AuthedUser,
-) -> Result<Json<MediaView>, ApiError> {
+/// What config.toml holds now, and the version of it.
+async fn read(state: &AppState) -> Result<(GatewayConfig, String), ApiError> {
     let path = state.config_path.clone();
     // What is shown and its version are of one reading of the file.
-    let (config, version) = tokio::task::spawn_blocking(move || crate::config::read_media(&path))
+    tokio::task::spawn_blocking(move || crate::config::read_media(&path))
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
-        .map_err(|e| {
-            ApiError::Conflict(format!(
-                "config.toml has changes the gateway could not load; fix the file: {e:#}"
-            ))
-        })?;
-    let mut shown = sections(&config.images, &config.transcription, &config.video)?;
+        .map_err(|e| unloadable(&e, state.trusted_proxies.is_some()))
+}
+
+/// That config.toml does not load: why, with the lines of it that this
+/// quotes, unless its readers do not all run the gateway (`shared`).
+fn unloadable(e: &anyhow::Error, shared: bool) -> ApiError {
+    let what = "config.toml has changes the gateway could not load";
+    tracing::warn!("{what}: {e:#}");
+    ApiError::Conflict(if shared {
+        format!("{what}; the operator finds why in its log")
+    } else {
+        format!("{what}; fix the file: {e:#}")
+    })
+}
+
+/// The sections the gateway runs otherwise than `config` has them.
+fn waiting(state: &AppState, config: &GatewayConfig) -> Result<Vec<&'static str>, ApiError> {
+    let there = sections(&config.images, &config.transcription, &config.video)?;
     let running = sections(
         &state.images.load(),
         &state.transcription.load(),
         &state.video.load(),
     )?;
-    let waiting = MEDIA
+    Ok(MEDIA
         .into_iter()
-        .filter(|name| shown.get(name) != running.get(name))
-        .collect();
+        .filter(|name| there.get(name) != running.get(name))
+        .collect())
+}
+
+/// `GET /settings/media`.
+pub async fn get(
+    State(state): State<AppState>,
+    _user: AuthedUser,
+) -> Result<Json<MediaView>, ApiError> {
+    let (config, version) = read(&state).await?;
+    let mut shown = sections(&config.images, &config.transcription, &config.video)?;
+    let waiting = waiting(&state, &config)?;
     let editable = state.trusted_proxies.is_none();
     if !editable && let Some(Value::Object(transcription)) = shown.get_mut("transcription") {
         // Where the operator's service is, for the operator alone.
@@ -285,13 +304,15 @@ pub async fn check(
         return Err(refused());
     }
     let name = section(&what)?;
-    let path = state.config_path.clone();
-    let now = tokio::task::spawn_blocking(move || crate::config::read_media(&path))
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
-    if now.is_ok_and(|(_, version)| version != req.version) {
+    let (config, version) = read(&state).await?;
+    if version != req.version {
         return Err(ApiError::Conflict(
             "these settings changed since they were read; load them again and retry".into(),
+        ));
+    }
+    if waiting(&state, &config)?.contains(&name) {
+        return Err(ApiError::Conflict(
+            "the gateway does not run this as it is saved; restart it first".into(),
         ));
     }
     let mine = UserCall::take("media_check", user.id)
@@ -364,6 +385,13 @@ mod tests {
     #![allow(clippy::expect_used, clippy::unwrap_used)]
 
     use super::*;
+
+    #[test]
+    fn a_shared_gateways_config_is_not_quoted() {
+        let e = GatewayConfig::from_toml("hidden = words here").unwrap_err();
+        assert!(unloadable(&e, false).to_string().contains("hidden"));
+        assert!(!unloadable(&e, true).to_string().contains("hidden"));
+    }
 
     #[test]
     fn what_would_send_the_gateways_own_is_not_written() {
