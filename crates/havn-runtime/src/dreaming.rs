@@ -2008,7 +2008,8 @@ pub async fn decide(dreamer: &Dreamer, id: &str, approve: bool) -> Decided {
         proposal.file.clone(),
         edited.clone(),
     );
-    let written = tokio::task::spawn_blocking(move || write_within(&root, &file, body.as_bytes()))
+    let write = tokio::task::spawn_blocking(move || write_within(&root, &file, body.as_bytes()));
+    let written = crate::snapshots::apart(write)
         .await
         .unwrap_or_else(|e| Err(std::io::Error::other(e)));
     if let Err(e) = written {

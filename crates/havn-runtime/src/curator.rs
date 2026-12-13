@@ -109,6 +109,11 @@ pub struct Bridge {
 /// returns it to the caller (the scheduler logs counts; tests inspect
 /// the structure).
 pub async fn run_pass(bridge: &Bridge) -> anyhow::Result<CuratorReport> {
+    // What it moves is not a reply's, should one be under way.
+    crate::snapshots::apart(pass(bridge)).await
+}
+
+async fn pass(bridge: &Bridge) -> anyhow::Result<CuratorReport> {
     let mut report = CuratorReport {
         ran_at: Utc::now(),
         ..Default::default()

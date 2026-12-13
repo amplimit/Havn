@@ -206,7 +206,7 @@ pub async fn changed_files(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let agent = crate::api::agents::resolve_agent(&id, &user, &state).await?;
     if agent.owner_id != user.id {
-        return Ok(Json(serde_json::json!({ "files": [] })));
+        return Ok(Json(serde_json::json!({ "files": [], "more": 0 })));
     }
     let told = crate::api::agents::agent_data(
         &state,
@@ -223,8 +223,34 @@ pub async fn changed_files(
     Ok(Json(told))
 }
 
-/// `POST /agents/:id/chats/:chat/files`: put files back, or undo that. What
-/// it answers names those put back and those left alone.
+/// `GET /agents/:id/chats/:chat/restores`: what was put back for the
+/// caller's chat, and can be undone.
+pub async fn restores(
+    State(state): State<AppState>,
+    user: AuthedUser,
+    Path((id, chat)): Path<(String, String)>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let agent = crate::api::agents::resolve_agent(&id, &user, &state).await?;
+    if agent.owner_id != user.id {
+        return Ok(Json(serde_json::json!({ "restores": [] })));
+    }
+    let told = crate::api::agents::agent_data(
+        &state,
+        user.id,
+        agent.id,
+        havn_proto::DataQuery::Restores {
+            channel_id: scope_of(&state, &user, agent.id, None).await?,
+            conversation: chat_param(Some(chat))?.unwrap_or_default(),
+        },
+        false,
+    )
+    .await?;
+    Ok(Json(told))
+}
+
+/// `POST /agents/:id/chats/:chat/files`: put files back, all of those named
+/// or none, or undo that. What it answers names them, or those that could
+/// not be.
 pub async fn restore_files(
     State(state): State<AppState>,
     user: AuthedUser,

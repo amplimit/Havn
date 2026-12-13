@@ -17,14 +17,20 @@ export type FilesAnswer = ChangedFile[] | null;
 
 export function RestoreFilesDialog({
   files,
+  more,
+  refused,
   onAnswer,
 }: {
   files: ChangedFile[];
+  /** How many are not listed. */
+  more: number;
+  /** For which none was put back just now. */
+  refused: string[];
   onAnswer: (answer: FilesAnswer) => void;
 }) {
   const t = useTranslations("widgets.restore");
   const dialog = useRef<HTMLDialogElement>(null);
-  const first = useRef<HTMLButtonElement>(null);
+  const title = useRef<HTMLHeadingElement>(null);
   const [chosen, setChosen] = useState(
     () => new Set(files.filter((f) => f.restorable && !f.why).map((f) => f.path)),
   );
@@ -32,7 +38,8 @@ export function RestoreFilesDialog({
     const d = dialog.current;
     const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     if (d && !d.open) d.showModal();
-    first.current?.focus();
+    // Not a button: Enter puts nothing back unread.
+    title.current?.focus();
     return () => {
       if (d?.open) d.close();
       before?.focus();
@@ -41,6 +48,8 @@ export function RestoreFilesDialog({
   const did = { added: t("added"), changed: t("changed"), deleted: t("deleted") };
   const why = {
     not_kept: t("notKept"),
+    blocked: t("blocked"),
+    moved: t("moved"),
     uncertain: t("uncertain"),
     between: t("between"),
     since: t("since"),
@@ -63,12 +72,17 @@ export function RestoreFilesDialog({
         }}
       >
         <div className="confirm-text">
-          <h2 id="restore-title" className="display-h3">
+          <h2 ref={title} id="restore-title" tabIndex={-1} className="display-h3 outline-none">
             {t("title")}
           </h2>
           <p id="restore-body" className="mt-2 text-sm">
             {t("body")}
           </p>
+          {refused.length > 0 && (
+            <p className="mt-2 text-sm" role="alert" style={{ color: "var(--color-attention-text)" }}>
+              {t("refused", { files: refused.join(", ") })}
+            </p>
+          )}
           <ul className="mt-3 grid gap-1 overflow-y-auto" style={{ maxHeight: "min(320px, 45vh)" }}>
             {files.map((f) => (
               <li key={f.path}>
@@ -100,6 +114,11 @@ export function RestoreFilesDialog({
               </li>
             ))}
           </ul>
+          {more > 0 && (
+            <p className="mt-2 text-xs" style={{ color: "var(--color-body)" }}>
+              {t("more", { count: String(more) })}
+            </p>
+          )}
         </div>
         <div className="sheet-foot flex-wrap">
           <button type="button" className="btn-ghost" onClick={() => onAnswer(null)}>
@@ -109,7 +128,7 @@ export function RestoreFilesDialog({
           <button type="button" className="btn-ghost" onClick={() => onAnswer([])}>
             {t("keep")}
           </button>
-          <button ref={first} type="submit" className="btn-primary" disabled={chosen.size === 0}>
+          <button type="submit" className="btn-primary" disabled={chosen.size === 0}>
             {t("restore", { count: String(chosen.size) })}
           </button>
         </div>
@@ -118,33 +137,35 @@ export function RestoreFilesDialog({
   );
 }
 
-/** What was put back, with an undo. */
+/** What was put back, with an undo: of all of it, or, when some changed
+ * since, of the rest. */
 export function RestoredNote({
   agentId,
   chat,
   id,
   files,
-  skipped,
 }: {
   agentId: string;
   chat: string;
-  /** To undo it by; none when nothing was put back. */
-  id: string | null;
+  id: string;
   files: string[];
-  skipped: string[];
 }) {
   const t = useTranslations("widgets.restore");
   const [state, setState] = useState<"done" | "undoing" | "undone">("done");
-  const [left, setLeft] = useState(skipped);
+  const [changed, setChanged] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const rest = files.filter((f) => !changed.includes(f));
   async function undo() {
-    if (!id) return;
     setState("undoing");
     setError(null);
     try {
-      const r = await api.chats.restoreFiles(agentId, chat, { kind: "undo", id });
-      setLeft(r.skipped);
-      setState("undone");
+      const r = await api.chats.restoreFiles(agentId, chat, { kind: "undo", id, except: changed });
+      if (r.skipped.length > 0) {
+        setChanged([...changed, ...r.skipped]);
+        setState("done");
+      } else {
+        setState("undone");
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
       setState("done");
@@ -156,26 +177,24 @@ export function RestoredNote({
       role="status"
       style={{ background: "rgba(83, 58, 253, 0.06)", color: "var(--color-label)" }}
     >
-      {files.length > 0 && (
-        <p>
-          {state === "undone"
-            ? t("undone")
-            : t("restored", { count: String(files.length), files: files.slice(0, 5).join(", ") })}
-          {files.length > 5 && state !== "undone" && "…"}
-          {id && state !== "undone" && (
-            <button
-              type="button"
-              className="ml-2 inline-flex items-center gap-1 underline disabled:opacity-40"
-              disabled={state === "undoing"}
-              onClick={() => void undo()}
-            >
-              <Undo2 size={12} aria-hidden="true" />
-              {state === "undoing" ? t("undoing") : t("undo")}
-            </button>
-          )}
-        </p>
-      )}
-      {left.length > 0 && <p>{t("skipped", { files: left.join(", ") })}</p>}
+      <p className="wrap-anywhere">
+        {state === "undone"
+          ? t("undone", { count: String(rest.length) })
+          : t("restored", { count: String(files.length), files: files.slice(0, 5).join(", ") })}
+        {files.length > 5 && state !== "undone" && "…"}
+        {rest.length > 0 && state !== "undone" && (
+          <button
+            type="button"
+            className="ml-2 inline-flex items-center gap-1 underline disabled:opacity-40"
+            disabled={state === "undoing"}
+            onClick={() => void undo()}
+          >
+            <Undo2 size={12} aria-hidden="true" />
+            {state === "undoing" ? t("undoing") : changed.length > 0 ? t("undoRest") : t("undo")}
+          </button>
+        )}
+      </p>
+      {changed.length > 0 && <p className="wrap-anywhere">{t("skipped", { files: changed.join(", ") })}</p>}
       {error && <p style={{ color: "var(--color-ruby)" }}>{error}</p>}
     </div>
   );

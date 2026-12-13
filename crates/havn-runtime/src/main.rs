@@ -3557,12 +3557,7 @@ async fn handle_inbound(
         // someone else.
         Ok(Some(turn)) => {
             if let Some(in_files) = &in_files {
-                let changes = in_files.end().await;
-                if let Err(e) =
-                    havn_db::agent::files::record(&ctx.pool, &chat, &turn, &changes).await
-                {
-                    warn!(error = %e, "could not keep what the turn changed");
-                }
+                in_files.end(Some((&chat, &turn))).await;
             }
             // What the turn said and did on the way, for later turns.
             // What the turn did before it failed is kept too: later turns
@@ -5222,14 +5217,34 @@ async fn answer_data_request(req: DataRequest, ctx: &Ctx) -> DataResponse {
                     conversations::existing_chat(&ctx.pool, &channel_id, Some(&conversation))
                         .await
                         .map_err(|e| e.to_string())?;
-                let files = match (chat, snapshots::files()) {
+                let (files, more) = match (chat, snapshots::files()) {
                     (Some(chat), Some(files)) => files
                         .told(&chat, &turn)
                         .await
                         .map_err(|e| format!("{e:#}"))?,
-                    _ => Vec::new(),
+                    _ => (Vec::new(), 0),
                 };
-                Ok(serde_json::json!({ "files": files }))
+                Ok(serde_json::json!({ "files": files, "more": more }))
+            }
+            DataQuery::Restores {
+                channel_id,
+                conversation,
+            } => {
+                let chat =
+                    conversations::existing_chat(&ctx.pool, &channel_id, Some(&conversation))
+                        .await
+                        .map_err(|e| e.to_string())?;
+                let restores = match chat {
+                    Some(chat) => havn_db::agent::files::restores(&ctx.pool, &chat)
+                        .await
+                        .map_err(|e| e.to_string())?,
+                    None => Vec::new(),
+                };
+                let restores: Vec<serde_json::Value> = restores
+                    .into_iter()
+                    .map(|(id, at, files)| serde_json::json!({"id": id, "at": at, "files": files}))
+                    .collect();
+                Ok(serde_json::json!({ "restores": restores }))
             }
             DataQuery::RestoreFiles {
                 channel_id,
@@ -5250,7 +5265,7 @@ async fn answer_data_request(req: DataRequest, ctx: &Ctx) -> DataResponse {
                         let chosen = chosen.into_iter().map(|f| (f.path, f.now)).collect();
                         files.restore(&chat, &turn, chosen).await
                     }
-                    RestoreWhat::Undo { id } => files.undo(&chat, &id).await,
+                    RestoreWhat::Undo { id, except } => files.undo(&chat, &id, &except).await,
                 }
                 .map_err(|e| format!("{e:#}"))?;
                 serde_json::to_value(done).map_err(|e| e.to_string())

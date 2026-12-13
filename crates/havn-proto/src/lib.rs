@@ -33,7 +33,8 @@ pub use codec::{FrameError, read_frame, write_frame};
 /// 0.12.0: `McpStatus` and `Secrets.mcp_tokens` (issue #234).
 /// 0.13.0: the gateway tool `watch_video`, which a runtime must review in
 /// other people's conversations (issue #355).
-pub const PROTOCOL_VERSION: &str = "0.13.0";
+/// 0.14.0: `ChangedFiles`, `RestoreFiles` and `Restores` (issue #441).
+pub const PROTOCOL_VERSION: &str = "0.14.0";
 
 /// How often a runtime sends [`AgentToGateway::LivenessPing`] once it is
 /// up. The gateway restarts an agent that stays connected but silent for
@@ -706,20 +707,27 @@ pub enum DataQuery {
     },
     /// What the turns of chat `conversation` of `channel_id`, from `turn` on
     /// its branch to the newest, changed in the workspace (issue #441):
-    /// `{"files": [...]}`, each with its `path`, what they `did` to it, what
-    /// it is `now`, whether it is `restorable`, and `why` it is not to be
-    /// put back unless chosen.
+    /// `{"files": [...], "more": n}`, each with its `path`, what they `did`
+    /// to it, what it is `now`, whether it is `restorable`, and `why` it is
+    /// not to be put back unless chosen; `more` are not listed.
     ChangedFiles {
         channel_id: String,
         conversation: String,
         turn: String,
     },
-    /// Put files back: `{"id": string | null, "restored": [...],
-    /// "skipped": [...]}`, `id` to undo it by.
+    /// Put files back, all of those chosen or none: `{"id": string | null,
+    /// "restored": [...], "skipped": [...]}`, `id` to undo it by; when none
+    /// was, `skipped` are those that could not be.
     RestoreFiles {
         channel_id: String,
         conversation: String,
         what: RestoreWhat,
+    },
+    /// What was put back for chat `conversation` of `channel_id` and not
+    /// undone: `{"restores": [{"id", "at", "files"}]}`.
+    Restores {
+        channel_id: String,
+        conversation: String,
     },
     /// Rename chat `conversation` of `channel_id`: `{"found": bool}`.
     RenameChat {
@@ -1053,8 +1061,13 @@ pub enum RestoreWhat {
         turn: String,
         files: Vec<ChosenFile>,
     },
-    /// What restore `id` changed, to what it was before.
-    Undo { id: String },
+    /// What restore `id` changed, to what it was before, but for `except`:
+    /// files changed since.
+    Undo {
+        id: String,
+        #[serde(default)]
+        except: Vec<String>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

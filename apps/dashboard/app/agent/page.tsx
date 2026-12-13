@@ -17,7 +17,6 @@ import {
   type ChatSummary,
   type ConversationTurn,
   type MeView,
-  type RestoredFiles,
   type SentFile,
   type TraceItem,
   type TraceSummary,
@@ -91,7 +90,7 @@ type Bubble = {
   memory?: MemoryChange[];
   anchor?: string;
   /** A note of files put back in the workspace for a chat. */
-  restored?: RestoredFiles & { chat: string };
+  restored?: { chat: string; id: string; files: string[] };
   /** A question the agent asked (issue #204): buttons, or a poll of
    * several answers, and whether it was answered here. */
   buttons?: ChoiceButton[][];
@@ -281,6 +280,25 @@ function withFiles(
     file: { url: f.url, name: f.name, caption: f.caption },
   }));
   return [...prev, ...cards].sort((a, b) => a.ts - b.ts);
+}
+
+// `prev` with a note for each of `restores` of `chat` it does not show yet.
+function withRestores(
+  prev: Bubble[],
+  chat: string,
+  restores: { id: string; at: string; files: string[] }[],
+  nextId: () => number,
+): Bubble[] {
+  const fresh = restores.filter((r) => !prev.some((b) => b.restored?.id === r.id));
+  if (fresh.length === 0) return prev;
+  const notes: Bubble[] = fresh.map((r) => ({
+    id: nextId(),
+    role: "system",
+    content: "",
+    ts: Date.parse(r.at),
+    restored: { chat, id: r.id, files: r.files },
+  }));
+  return [...prev, ...notes].sort((a, b) => a.ts - b.ts);
 }
 
 function sentFiles(
@@ -625,6 +643,16 @@ function Chat({ id }: { id: string }) {
             .then((sent) => {
               if (cancelled) return;
               setBubbles((prev) => withFiles(prev, sentFiles(id, sent), () => bubbleIdRef.current++));
+            })
+            .catch(() => {});
+        }
+        // And what was put back for it, which can be undone still.
+        if (shown && !scope) {
+          api.chats
+            .restores(id, shown)
+            .then(({ restores }) => {
+              if (cancelled) return;
+              setBubbles((prev) => withRestores(prev, shown, restores, () => bubbleIdRef.current++));
             })
             .catch(() => {});
         }
@@ -1212,38 +1240,67 @@ function Chat({ id }: { id: string }) {
   // The files the replies that leave the chat changed, asked about.
   const [filesAsked, setFilesAsked] = useState<{
     files: ChangedFile[];
+    more: number;
+    refused: string[];
     answer: (a: FilesAnswer) => void;
   } | null>(null);
+  // Looked up or put back; the ref keeps a second click out at once.
+  const settling = useRef(false);
+  const [settlingFiles, setSettlingFiles] = useState(false);
+  // For what goes on after a wait, as the connection may be gone by then.
+  const online = useRef(false);
+  useLayoutEffect(() => {
+    online.current = wsState === "open";
+  }, [wsState]);
 
   // Whether to go on and replace the chat from `turn` on, once the person
   // said what becomes of the files that changed (issue #441).
   async function filesSettled(turn: string): Promise<boolean> {
     const of = chatIdRef.current;
     if (!of) return true;
-    let files: ChangedFile[];
-    try {
-      files = (await api.chats.changedFiles(id, of, turn)).files;
-    } catch (e) {
-      // As it was before there was anything to ask.
-      console.warn("[chat] changed files unavailable", e);
-      return true;
-    }
-    if (files.length === 0) return chatIdRef.current === of;
-    const chosen = await new Promise<FilesAnswer>((answer) => setFilesAsked({ files, answer }));
-    setFilesAsked(null);
-    if (chosen === null || chatIdRef.current !== of) return false;
-    if (chosen.length === 0) return true;
-    try {
-      const done = await api.chats.restoreFiles(id, of, {
-        kind: "from",
-        turn,
-        files: chosen.map(({ path, now }) => ({ path, now })),
-      });
-      pushBubble("system", "", { restored: { ...done, chat: of } });
-      return true;
-    } catch (e) {
-      pushBubble("system", t("errorLine", { message: e instanceof Error ? e.message : String(e) }));
+    if (settling.current) return false;
+    settling.current = true;
+    setSettlingFiles(true);
+    const here = () => chatIdRef.current === of && chatRef.current !== null;
+    // Files put back stay so though nothing was sent: that is said.
+    const sendable = (put: boolean) => {
+      if (here() && online.current) return true;
+      if (here()) pushBubble("system", t(put ? "notice.putBackNotSent" : "notice.notSent"));
       return false;
+    };
+    try {
+      for (let refused: string[] = []; ; ) {
+        let told: { files: ChangedFile[]; more: number };
+        try {
+          told = await api.chats.changedFiles(id, of, turn);
+        } catch (e) {
+          // As it was before there was anything to ask.
+          console.warn("[chat] changed files unavailable", e);
+          return sendable(false);
+        }
+        if (told.files.length === 0 || !here()) return sendable(false);
+        const chosen = await new Promise<FilesAnswer>((answer) => setFilesAsked({ ...told, refused, answer }));
+        setFilesAsked(null);
+        if (chosen === null || !sendable(false)) return false;
+        if (chosen.length === 0) return true;
+        const done = await api.chats.restoreFiles(id, of, {
+          kind: "from",
+          turn,
+          files: chosen.map(({ path, now }) => ({ path, now })),
+        });
+        if (done.id) {
+          if (here()) pushBubble("system", "", { restored: { chat: of, id: done.id, files: done.restored } });
+          return sendable(true);
+        }
+        // None was: asked again, with the files as they are now.
+        refused = done.skipped;
+      }
+    } catch (e) {
+      if (here()) pushBubble("system", t("errorLine", { message: e instanceof Error ? e.message : String(e) }));
+      return false;
+    } finally {
+      settling.current = false;
+      setSettlingFiles(false);
     }
   }
 
@@ -1655,8 +1712,7 @@ function Chat({ id }: { id: string }) {
                   agentId={id}
                   chat={b.restored.chat}
                   id={b.restored.id}
-                  files={b.restored.restored}
-                  skipped={b.restored.skipped}
+                  files={b.restored.files}
                 />
               ) : b.memory ? (
                 <MemoryNote key={b.id} agentId={id} changes={b.memory} />
@@ -1668,7 +1724,7 @@ function Chat({ id }: { id: string }) {
                 found={b.turn !== undefined && b.turn === found}
                 chatId={chat}
                 scope={scope}
-                busy={pending || wsState !== "open"}
+                busy={pending || settlingFiles || wsState !== "open"}
                 onUpload={uploadFiles}
                 onEdit={
                   // A chat-app chat is read-only here.
@@ -1706,6 +1762,11 @@ function Chat({ id }: { id: string }) {
                 }
               />
               ),
+            )}
+            {settlingFiles && !filesAsked && (
+              <p className="text-xs" role="status" style={{ color: "var(--color-body)" }}>
+                {t("settlingFiles")}
+              </p>
             )}
             {approvals.map((a) =>
               a.kind === "call" || a.kind === "result" ? (
@@ -1813,7 +1874,14 @@ function Chat({ id }: { id: string }) {
             </div>
           )}
 
-        {filesAsked && <RestoreFilesDialog files={filesAsked.files} onAnswer={filesAsked.answer} />}
+        {filesAsked && (
+          <RestoreFilesDialog
+            files={filesAsked.files}
+            more={filesAsked.more}
+            refused={filesAsked.refused}
+            onAnswer={filesAsked.answer}
+          />
+        )}
 
         {/* Composer; a channel chat continues in its app, or moves here */}
         {scope ? (

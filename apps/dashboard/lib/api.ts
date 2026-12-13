@@ -275,17 +275,19 @@ export type ChangedFile = {
   did: "added" | "changed" | "deleted";
   /** What it is now, given back with the answer. */
   now: string;
-  /** What it was is kept. */
+  /** What it was is kept, and what it is, to undo it. */
   restorable: boolean;
   /** Why it is not put back unless chosen. */
-  why?: "not_kept" | "uncertain" | "between" | "since";
+  why?: "not_kept" | "blocked" | "uncertain" | "moved" | "between" | "since";
 };
 
 /** Files to put back from `turn` of a chat on, or a restore to undo. */
 export type RestoreWhat =
   | { kind: "from"; turn: string; files: { path: string; now: string }[] }
-  | { kind: "undo"; id: string };
+  | { kind: "undo"; id: string; except: string[] };
 
+/** All that were asked for, and `id` to undo it by; or none, for those
+ * `skipped`. */
 export type RestoredFiles = { id: string | null; restored: string[]; skipped: string[] };
 
 export type SkillView = {
@@ -1315,8 +1317,13 @@ export const api = {
     /** What the chat's replies changed in the workspace from `turn` on;
      * the agent's owner only. */
     changedFiles: (agentId: string, chat: string, turn: string) =>
-      request<{ files: ChangedFile[] }>(
+      request<{ files: ChangedFile[]; more: number }>(
         `/agents/${agentId}/chats/${encodeURIComponent(chat)}/files?turn=${encodeURIComponent(turn)}`,
+      ),
+    /** What was put back for the chat, and can be undone. */
+    restores: (agentId: string, chat: string) =>
+      request<{ restores: { id: string; at: string; files: string[] }[] }>(
+        `/agents/${agentId}/chats/${encodeURIComponent(chat)}/restores`,
       ),
     restoreFiles: (agentId: string, chat: string, what: RestoreWhat) =>
       request<RestoredFiles>(`/agents/${agentId}/chats/${encodeURIComponent(chat)}/files`, {

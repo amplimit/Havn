@@ -751,13 +751,9 @@ async fn execute_tool_use(
     if traced(context) {
         show_step(handle, name, &input);
     }
-    let call = async {
-        crate::snapshots::before(name).await;
-        handle
-            .registry
-            .execute_for(context, name, input, &handle.tool_env)
-            .await
-    };
+    let call = handle
+        .registry
+        .execute_for(context, name, input, &handle.tool_env);
     let (result, inner) = if is_subagent(block) {
         let own = Arc::new(std::sync::Mutex::new(Trace::default()));
         let result = TRACE.scope(Arc::clone(&own), call).await;
