@@ -1,7 +1,8 @@
 /**
  * Messages being written, as this browser keeps them: one for each chat,
  * by who writes it, so a reload or a look at another chat does not lose
- * it. Without storage, they last while the page is open.
+ * it. What storage does not take lasts while the page is open. Two tabs
+ * on one chat share its draft: the one that writes last keeps it.
  */
 
 import type { Attachment } from "@/lib/protocol";
@@ -16,6 +17,7 @@ export const NEW_CHAT = "new";
 const PREFIX = "havn.draft.";
 /** Drafts not touched for this long are forgotten. */
 const KEPT_MS = 30 * 24 * 60 * 60 * 1000;
+/** Drafts storage did not take (full, or not there), read before it. */
 const here = new Map<string, Draft>();
 
 const keyOf = (user: string, agent: string, chat: string) => `${PREFIX}${user}.${agent}.${chat}`;
@@ -32,24 +34,28 @@ function parsed(value: string | null): (Draft & { at: number }) | null {
 
 export function readDraft(user: string, agent: string, chat: string): Draft {
   const key = keyOf(user, agent, chat);
+  const unstored = here.get(key);
+  if (unstored) return unstored;
   try {
     const kept = parsed(localStorage.getItem(key));
     return kept && Date.now() - kept.at < KEPT_MS ? { text: kept.text, files: kept.files } : EMPTY_DRAFT;
   } catch {
-    return here.get(key) ?? EMPTY_DRAFT;
+    return EMPTY_DRAFT;
   }
 }
 
 export function keepDraft(user: string, agent: string, chat: string, draft: Draft) {
   const key = keyOf(user, agent, chat);
   const empty = !draft.text.trim() && draft.files.length === 0;
-  if (empty) here.delete(key);
-  else here.set(key, draft);
+  const before = readDraft(user, agent, chat);
+  // Shown, not changed: it is as old as it was.
+  if (before.text === draft.text && JSON.stringify(before.files) === JSON.stringify(draft.files)) return;
+  here.delete(key);
   try {
     if (empty) localStorage.removeItem(key);
     else localStorage.setItem(key, JSON.stringify({ ...draft, at: Date.now() }));
   } catch {
-    // Kept for this page only.
+    if (!empty) here.set(key, draft);
   }
 }
 

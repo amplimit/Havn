@@ -805,23 +805,27 @@ pub async fn download(
     Query(q): Query<DownloadQuery>,
     headers: HeaderMap,
 ) -> Result<axum::response::Response, ApiError> {
-    if q.shown {
+    // Pictures of a chat are asked for together, each held whole: they
+    // take turns. A download someone asked for does not wait for them.
+    let reading = if q.shown {
         same_site(&headers)?;
-    }
+        Some(reading_slot().await?)
+    } else {
+        None
+    };
     let agent = crate::api::agents::resolve_agent(&id, &user, &state).await?;
     let own = own_scopes(&state, &user, agent.id).await?;
     let outbox = crate::outbox::dir(&state.workspace_root, agent.id);
-    let reading = reading_slot().await?;
     let (sent, bytes) = tokio::task::spawn_blocking(move || crate::outbox::read(&outbox, &file))
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .filter(|(sent, _)| own.contains(&sent.channel_id))
         .ok_or(ApiError::NotFound)?;
+    let Some(reading) = reading else {
+        return Ok(attachment_response(&sent, bytes));
+    };
     // By its bytes, not the name the agent gave it.
-    let image = q
-        .shown
-        .then(|| crate::llm_proxy::image_type(&bytes))
-        .flatten();
+    let image = crate::llm_proxy::image_type(&bytes);
     let response = file_response(&sent.name, Vec::new(), image);
     Ok(streamed(response, bytes, reading))
 }
@@ -973,9 +977,10 @@ fn streamed(
                 .map(|piece| (Ok::<_, std::convert::Infallible>(piece), (pieces, reading)))
         },
     );
-    response
-        .headers_mut()
-        .remove(axum::http::header::CONTENT_LENGTH);
+    response.headers_mut().insert(
+        axum::http::header::CONTENT_LENGTH,
+        axum::http::HeaderValue::from(bytes.len()),
+    );
     *response.body_mut() = axum::body::Body::from_stream(body);
     response
 }

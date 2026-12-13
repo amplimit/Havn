@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useFormatter, useTranslations } from "use-intl";
@@ -424,15 +424,14 @@ function Chat({ id }: { id: string }) {
   useEffect(() => {
     chatsRef.current = chats;
   }, [chats]);
-  // The message being written is kept for its chat (see the effects
-  // below): a chat given its id here and nothing sent in it yet is still
-  // the new one after a reload. `null` until what was kept has been read.
+  // Whose message the composer holds: the chat it is kept under (see
+  // `lib/drafts`), `null` until that is known. Another chat's is another
+  // object; a new chat that becomes one the agent keeps renames its own,
+  // and a file still being uploaded goes where the object says.
+  const held = useRef<{ chat: string | null }>({ chat: null });
+  // The chat on screen while it is one only this page knows: its message
+  // is the new chat's, which a reload still finds.
   const unsent = useRef<string | null>(null);
-  const draftChat = useRef<string | null>(null);
-  // Counts the chats shown: a file still being uploaded when another is
-  // goes with the message it was picked for.
-  const opened = useRef(0);
-  const draftOf = (of: string | null) => (of === null || of === unsent.current ? NEW_CHAT : of);
   // Replies still due in chats not on screen, kept for when they are.
   const waitingElsewhere = useRef(new Map<string, number>());
   // Chats deleted here: what they still send is dropped.
@@ -504,41 +503,52 @@ function Chat({ id }: { id: string }) {
     };
   }, []);
 
-  // What this browser kept of the chat's message comes back once the chat
-  // is known, unless the person has begun another meanwhile.
   const user = me?.id;
-  function showDraft(of: string | null) {
-    draftChat.current = draftOf(of);
-    opened.current += 1;
-    const kept = user ? readDraft(user, id, draftChat.current) : EMPTY_DRAFT;
+  // The composer takes the message kept for chat `of`.
+  function takeDraft(of: string) {
+    held.current = { chat: user ? of : null };
+    const kept = user ? readDraft(user, id, of) : EMPTY_DRAFT;
     setDraft(kept.text);
     setAttached(kept.files);
   }
-  const unwritten = !draft && attached.length === 0;
-  useEffect(() => {
-    if (!user || !loaded || scope) return;
-    const of = draftOf(chat);
-    if (draftChat.current !== of) {
-      const from = draftChat.current;
-      if (unwritten) {
-        showDraft(chat);
-        return;
-      }
-      // The chat on screen got its id: its message goes with it.
-      if (from !== null) keepDraft(user, id, from, EMPTY_DRAFT);
-      draftChat.current = of;
+  // The new chat on screen is one the agent keeps now: so is its message.
+  function keepUnsent() {
+    if (unsent.current === null || unsent.current !== chatIdRef.current) return;
+    if (user && held.current.chat === NEW_CHAT) {
+      keepDraft(user, id, unsent.current, readDraft(user, id, NEW_CHAT));
+      keepDraft(user, id, NEW_CHAT, EMPTY_DRAFT);
+      held.current.chat = unsent.current;
     }
-    keepDraft(user, id, of, { text: draft, files: attached });
+    unsent.current = null;
+  }
+  // The chat known at last (the page just opened, or a chat-app chat moved
+  // here): what was kept for it comes before what was written meanwhile.
+  useEffect(() => {
+    if (!user || !loaded || !chat || scope || held.current.chat !== null) return;
+    held.current.chat = chat === unsent.current ? NEW_CHAT : chat;
+    const kept = readDraft(user, id, held.current.chat);
+    if (kept.text) setDraft((now) => (now ? `${kept.text}\n${now}` : kept.text));
+    if (kept.files.length > 0) setAttached((now) => [...kept.files, ...now]);
+  }, [user, id, loaded, chat, scope]);
+  // A command (`/model`) made the new chat one the agent keeps.
+  useEffect(() => {
+    if (chats.some((c) => c.id === unsent.current)) keepUnsent();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user, id, loaded, scope, chat, draft, attached]);
+  }, [chats]);
+  // Every change is kept as it is made, before another chat can be shown.
+  useLayoutEffect(() => {
+    if (user && held.current.chat !== null) {
+      keepDraft(user, id, held.current.chat, { text: draft, files: attached });
+    }
+  }, [user, id, draft, attached]);
   useEffect(forgetOldDrafts, []);
 
   // Replies and questions that came while the tab was hidden, in its
   // title until it is looked at.
   const [unseen, setUnseen] = useState(0);
   const askedFor = useRef(new Set<string>());
-  function cameUnseen() {
-    if (document.hidden) setUnseen((n) => n + 1);
+  function cameUnseen(n = 1) {
+    if (document.hidden) setUnseen((seen) => seen + n);
   }
   useEffect(() => {
     const look = () => {
@@ -570,7 +580,10 @@ function Chat({ id }: { id: string }) {
         const r = await api.conversation.list(id, HISTORY_LIMIT, chat ?? undefined, scope ?? undefined);
         if (cancelled) return;
         setLoaded(true);
-        if (!chatIdRef.current && r.conversation) selectChat(r.conversation);
+        if (!chatIdRef.current) {
+          if (!r.conversation) unsent.current = newChatId();
+          selectChat(r.conversation ?? unsent.current);
+        }
         // A reply still running when the page was left shows again; the
         // agent's count is the count. A chat-app chat's replies are the
         // app's to show.
@@ -642,6 +655,8 @@ function Chat({ id }: { id: string }) {
 
     let cancelled = false;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    // When the socket closed: the replies since come with the history.
+    let awaySince: number | null = null;
 
     // `reconnected`: the socket is new, and with it what this tab knew of
     // the replies running; the agent says how many still are.
@@ -654,7 +669,10 @@ function Chat({ id }: { id: string }) {
         const changes = settingsChanged.current;
         const r = await api.conversation.list(id, HISTORY_LIMIT, asked ?? undefined);
         if (cancelled || chatIdRef.current !== asked) return;
-        if (!asked && r.conversation) selectChat(r.conversation);
+        if (!asked) {
+          if (!r.conversation) unsent.current = newChatId();
+          selectChat(r.conversation ?? unsent.current);
+        }
         if (reconnected && r.waiting !== undefined) setWaiting(r.waiting);
         if (settingsChanged.current === changes) {
           setChatModel(r.model ?? null);
@@ -662,6 +680,11 @@ function Chat({ id }: { id: string }) {
         }
         const stored = turnBubbles(r.turns, () => bubbleIdRef.current++);
         setBubbles((prev) => mergeStored(prev, stored, since));
+        if (reconnected && awaySince !== null) {
+          const from = awaySince;
+          cameUnseen(stored.filter((b) => b.role === "agent" && b.ts > from).length);
+          awaySince = null;
+        }
       } catch (e) {
         console.warn("[chat] history reload failed", e);
       }
@@ -693,7 +716,12 @@ function Chat({ id }: { id: string }) {
             setApprovals((prev) => (prev.some((a) => a.id === msg.id) ? prev : [...prev, msg]));
             return;
           }
-          if (msg.type === "agent_message" || msg.type === "error") cameUnseen();
+          if (
+            msg.type === "error" ||
+            (msg.type === "agent_message" && !(msg.conversation && deletedChats.current.has(msg.conversation)))
+          ) {
+            cameUnseen();
+          }
           // The socket carries the web chats; a chat-app chat on screen
           // shows none of it, and the web chats' list keeps up.
           if (scopeRef.current) {
@@ -760,6 +788,8 @@ function Chat({ id }: { id: string }) {
             const current = chatIdRef.current;
             if (msg.conversation && current && msg.conversation !== current) return;
             pushBubble("system", msg.content);
+            // What a command answers in a new chat may have made it one.
+            if (current && current === unsent.current) void refreshChats();
             // A choice the gateway answered (a question answered already,
             // or expired) gets no reply.
             if (choicesWaiting.current > 0) {
@@ -841,6 +871,7 @@ function Chat({ id }: { id: string }) {
         onClose: () => {
           chatRef.current = null;
           if (cancelled) return;
+          awaySince ??= Date.now();
           setWsState("closed");
           // A reply still due arrives through the reload on reconnect, and
           // the agent says again what is still running.
@@ -1045,7 +1076,7 @@ function Chat({ id }: { id: string }) {
     }
     // In the shape of the stored turn, which shows the same.
     pushBubble("you", joinMessage(text, files));
-    unsent.current = null;
+    keepUnsent();
     chatRef.current.send(text, chatIdRef.current ?? undefined, undefined, files);
     // Text left from a stopped reply goes before a new one starts.
     if (waiting === 0) clearLive();
@@ -1080,6 +1111,11 @@ function Chat({ id }: { id: string }) {
     try {
       await api.chats.settings(id, chatId, settings);
       settingsChanged.current += 1;
+      // The agent keeps a chat that has settings.
+      if (unsent.current === chatId) {
+        keepUnsent();
+        void refreshChats();
+      }
       if (settings.model !== undefined) setChatModel(settings.model);
       if (settings.thinking !== undefined) setChatThinking(settings.thinking);
     } catch (e) {
@@ -1126,15 +1162,15 @@ function Chat({ id }: { id: string }) {
     const room = MAX_ATTACHMENTS - attached.length - uploading;
     const counted = Math.min(files.length, Math.max(0, room));
     setUploading((n) => n + counted);
-    const at = opened.current;
-    const of = draftChat.current;
+    // It goes with the message it was picked for, on screen or not.
+    const of = held.current;
     try {
       await uploadFiles(files, room, (a) => {
-        if (opened.current === at) {
+        if (held.current === of || held.current.chat === of.chat) {
           setAttached((prev) => [...prev, a]);
-        } else if (user && of) {
-          const kept = readDraft(user, id, of);
-          keepDraft(user, id, of, { ...kept, files: [...kept.files, a] });
+        } else if (user && of.chat) {
+          const kept = readDraft(user, id, of.chat);
+          keepDraft(user, id, of.chat, { ...kept, files: [...kept.files, a] });
         }
       });
     } finally {
@@ -1227,12 +1263,11 @@ function Chat({ id }: { id: string }) {
     selectChat(target, nextScope);
     if (nextScope) {
       // Nothing is written here, and what was written stays with its chat.
-      draftChat.current = null;
-      opened.current += 1;
+      held.current = { chat: null };
       setDraft("");
       setAttached([]);
     } else {
-      showDraft(target);
+      takeDraft(next ?? NEW_CHAT);
     }
     setBubbles([]);
     // A new chat is empty; another one is once its history says so.
@@ -1295,8 +1330,9 @@ function Chat({ id }: { id: string }) {
     if (user) keepDraft(user, id, c.id, EMPTY_DRAFT);
     if (c.id === chatIdRef.current) {
       // The next message starts a new chat.
-      selectChat(null);
-      showDraft(null);
+      unsent.current = newChatId();
+      selectChat(unsent.current);
+      takeDraft(NEW_CHAT);
       setBubbles([]);
       setWaiting(0);
       setStep(null);
@@ -1318,7 +1354,7 @@ function Chat({ id }: { id: string }) {
     // message of its own.
     setDraft("");
     setAttached([]);
-    if (user && draftChat.current) keepDraft(user, id, draftChat.current, EMPTY_DRAFT);
+    if (user && held.current.chat) keepDraft(user, id, held.current.chat, EMPTY_DRAFT);
     sendText(draft, attached);
   }
 
@@ -2877,7 +2913,7 @@ function ActionRow({
     >
       <button
         type="button"
-        onClick={() => void copy(text)}
+        onClick={(e) => void copy(text, e.currentTarget)}
         title={t("actions.copyTitle")}
         aria-label={copied ? t("actions.copied") : t("actions.copyLabel")}
         className="rounded px-2 py-1 transition-colors hover:bg-[rgba(100,116,141,0.08)]"
@@ -3506,7 +3542,7 @@ function LiveBubble({ text }: { text: string }) {
     <div className="enter flex flex-col items-start">
       <div className="live-grow w-full" style={{ height }}>
         <div ref={inner} style={{ color: "var(--color-deep-navy)" }} aria-live="polite">
-          <Markdown>{text}</Markdown>
+          <Markdown writing>{text}</Markdown>
         </div>
       </div>
     </div>

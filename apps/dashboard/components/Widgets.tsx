@@ -10,8 +10,9 @@ import { useEffect, useRef, useState } from "react";
 import { X, type LucideIcon } from "lucide-react";
 import { useTranslations } from "use-intl";
 
-/** Copy a text, and whether it was just copied, for the button to say so. */
-export function useCopy(): [boolean, (text: string) => Promise<void>] {
+/** Copy a text, and whether it was just copied, for the button (`from`)
+ *  to say so. */
+export function useCopy(): [boolean, (text: string, from: Element) => Promise<void>] {
   const [copied, setCopied] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(
@@ -20,25 +21,26 @@ export function useCopy(): [boolean, (text: string) => Promise<void>] {
     },
     [],
   );
-  async function copy(text: string) {
+  async function copy(text: string, from: Element) {
     let done = true;
     try {
       await navigator.clipboard.writeText(text);
     } catch {
       // No clipboard on a page over plain http, or no permission: select
-      // the text and have the browser copy it.
+      // the text and have the browser copy it. In the open dialog the
+      // button is in, as nothing outside it can be selected.
       const ta = document.createElement("textarea");
       ta.value = text;
       ta.style.position = "fixed";
       ta.style.opacity = "0";
-      document.body.appendChild(ta);
+      (from.closest("dialog") ?? document.body).appendChild(ta);
       ta.select();
       try {
         done = document.execCommand("copy");
       } catch {
         done = false;
       }
-      document.body.removeChild(ta);
+      ta.remove();
     }
     if (!done) return;
     setCopied(true);
