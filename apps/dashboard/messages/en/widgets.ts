@@ -96,6 +96,7 @@ const widgets = {
     text: "SKILL.md",
     files: "{count, plural, one {# more file} other {# more files}}",
     executable: "executable",
+    hash: "SHA-256:",
     cancel: "cancel",
     close: "close",
     install: "install {count}",

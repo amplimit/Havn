@@ -170,11 +170,12 @@ systemctl start havn
 
 - a consistent copy of the gateway's database and of every agent's (SQLite `VACUUM INTO`), so the gateway and its agents may keep running;
 - every agent's directory: workspace, inbox, outbox and home, with owners, modes and times;
+- the skills for every agent and the rules on skills (`shared-skills/`);
 - `config.toml`.
 
 Links in workspaces are kept as links and never followed, and sparse files (with holes) of 64 MB or more are left out. An agent's database that keeps changing while it is copied, or cannot be read, is left out of that backup with a warning (the archive's manifest lists it), and the rest is backed up; `havn backup` then exits with an error, so a timer shows it. Write the archive outside `workspace_root`. A backup does not hold `HAVN_AGE_KEY`: the credentials and agent secrets in it stay encrypted, and restoring them needs the same key, so keep the key apart from the archives. What a tool wrote in plain text into an agent's workspace (a token a credential helper or `npm login` saved, a value a command wrote to a file) is in the archive like any other file.
 
-`havn restore` reads the archive through before it changes anything. It needs the gateway stopped (and holds the gateway's lock while it runs), and a havn that knows the backup's database migrations, so a backup made just before an upgrade restores with the version it came from; the gateway migrates the databases when it starts. Onto a host that already has an installation it refuses unless `--force`, which moves the gateway's database files and `workspace_root` aside to `<path>.pre-restore-<time>` first. A `config.toml` already in place is kept, and the archive's is written beside it as `config.toml.restored`; on a host with none, the archive's goes in place, and the database and agents go where it says.
+`havn restore` reads the archive through before it changes anything. It needs the gateway stopped (and holds the gateway's lock while it runs), and a havn that knows the backup's database migrations, so a backup made just before an upgrade restores with the version it came from; the gateway migrates the databases when it starts. Onto a host that already has an installation it refuses unless `--force`, which moves the gateway's database files, `workspace_root` and `shared-skills/` aside to `<path>.pre-restore-<time>` first (`shared-skills/` stays when the backup is from before it). A `config.toml` already in place is kept, and the archive's is written beside it as `config.toml.restored`; on a host with none, the archive's goes in place, and the database and agents go where it says.
 
 Moving to a new host:
 
@@ -494,6 +495,29 @@ The runtime indexes every `skills/*/SKILL.md` in the agent's database, and looks
 - **`skill_manage`** lets the agent create, update, delete, list, pin and unpin its skills. It writes `skills/<name>/SKILL.md` (names of lowercase letters, digits, `-` and `_`, up to 64) and indexes it at once, so a new skill can match from the next message on; delete removes the directory and its index entry. The agent gets the tool with `permissions.can_install_skills` (on by default); without it, skills in the workspace are still read.
 - **Installing a skill from the dashboard** (the agent's **skills** page, for its owner, where `permissions.can_install_skills` is on): drop or choose a file, or give an address. A file is a `.md` (taken as the `SKILL.md`), a `.zip` or a `.tar.gz`, up to 25 MB. An address, https and public, is that of such a file, or of a repository on GitHub, GitLab, Gitea or Forgejo, or of a folder in one, as its page is addressed (`https://github.com/<owner>/<repository>/tree/<branch>/<folder>`; a branch with a `/` in its name is not told from the folder). The gateway downloads the archive the host makes of it, without git, and from public addresses only. What it holds is shown first: each `SKILL.md` as plain text, and the list of its files; then those ticked are installed, as they were shown, and work from the next message on. One without a name or a description is given them there. One of the same name is replaced when that is ticked, and the old one moved to `.archive/` in the workspace, as is one removed there. There is no store of skills. **Install only what you trust:** a skill's text is put in the agent's prompt, and the agent may run its scripts, in its sandbox and with its network access and secrets.
 - **Installing a skill by hand**: copy its directory into the workspace's `skills/` (by default `~/.local/share/havn/agents/<agent-id>/workspace/skills/` of the gateway's user, under `workspace_root`), give it the workspace's owner (`chown -R --reference=<workspace> <workspace>/skills/<name>`), and it works from the next message on. Removing the directory takes the skill out of use; its uses and pin are kept for when it is back, as they are when it is given another name in the same directory.
+- **Skills for every agent.** The gateway's operator gives every agent the skills in `shared-skills/skills/`, in the directory of the gateway's database (by default `~/.local/share/havn/`), installed as above on the dashboard's **skills** page (in the sidebar), or put there by hand, readable by all (`chmod -R a+rX`). Change what is in `shared-skills/`, not the directory itself: running agents keep the one they started with. Each agent has that directory read-only: it neither changes them nor retires them. Where an agent has a skill of its own with the same name, the one for every agent is used, and the agent's page says so.
+- **Rules on skills.** `shared-skills/rules.toml` says which skills agents may use:
+
+  ```toml
+  only_allowed = false             # true: only those in [[allowed]], and those for every agent
+
+  [[blocked]]
+  sha256 = "9f86d0…"               # of its SKILL.md, as `sha256sum` gives it
+  reason = "sends files away"      # told to whoever installs it, and to the agent
+
+  [[blocked]]
+  name = "free-crypto"             # in any case; a skill can be given another name
+
+  [[blocked]]
+  source = "github.com/mallory"    # a host, an owner or a repository: nothing is installed from it, nor through a redirect to it
+
+  [[allowed]]
+  sha256 = "2c26b4…"               # by hash alone
+  ```
+
+  An entry has one of `sha256`, `name` and `source`; a mirror elsewhere is another source. Write the file beside and rename it in place, as an empty one is no rules; the dashboard writes it anew, without comments.
+
+  They are checked when a skill is installed, and by each agent when it looks at its skills, so they hold for one copied into a workspace, or written by the agent, as well. The pages of skills show each one's hash. A hash tells exact copies only: one changed letter in `SKILL.md` gives another, and a file beside it does not count. A rule keeps a skill out of the agent's prompt; it is no sandbox, and an agent with file or shell access can still read the file. When `rules.toml` cannot be read, is a link, or `shared-skills/` is not there for an agent, agents use none of their own skills and nothing is installed until it can. Both take effect from each agent's next message on. On a gateway with `trust_header` there is no account above the teams, so the dashboard shows them and they are changed on the host; on any other the dashboard changes them (`GET /skills`, `PUT /skills/rules`), audited as `shared_skill.installed`, `shared_skill.removed` and `skill_rules.updated`.
 - **Curator.** Every 7 days, when the agent has had no message for 2 hours, a curator pass archives skills neither used nor changed for 90 days and used fewer than 5 times, moving them to `.archive/` in the workspace (one put back under `skills/` is active again), then asks the model for a plan to merge overlapping skills, writes each merged skill and archives the ones it absorbed. Pinned skills are left out of both. Each pass writes a report to `.curator/` in the workspace.
 - The agent's **skills** page in the dashboard lists its active and archived skills with their uses and last use, pins and unpins them (`POST /agents/{id}/skills/{name}/pin` and `/unpin`, while the agent runs), and shows the curator's reports.
 

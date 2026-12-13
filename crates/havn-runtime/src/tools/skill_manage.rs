@@ -171,6 +171,7 @@ async fn set_pinned(ctx: &ToolCtx, name: &str, pinned: bool) -> ToolResult {
     let (dir, skill) = match skills.find(name) {
         Found::In(dir, skill) => (dir, skill),
         Found::Other(other) => return ToolResult::Error(holds_another(name, other)),
+        Found::Shared => return ToolResult::Error(given(name)),
         Found::Unusable(why) => {
             return ToolResult::Error(format!("`skills/{name}/` cannot be used: {why}"));
         }
@@ -212,6 +213,10 @@ fn validate_name(name: &str) -> Result<(), String> {
 
 fn holds_another(dir: &str, name: &str) -> String {
     format!("`skills/{dir}/` holds the skill {name:?}; give that name")
+}
+
+fn given(name: &str) -> String {
+    format!("skill {name:?} is the administrator's, for every agent, and cannot be changed")
 }
 
 fn skill_dir(workspace: &Path, name: &str) -> PathBuf {
@@ -312,6 +317,9 @@ async fn create(
                 "skill {name:?} already exists; use update to modify"
             ));
         }
+        Found::Shared => {
+            return ToolResult::Error(format!("{}; choose another name", given(name)));
+        }
         Found::Other(other) => {
             return ToolResult::Error(format!(
                 "`skills/{name}/` holds the skill {other:?} already; choose another name"
@@ -329,6 +337,9 @@ async fn create(
         Ok(skill) => skill,
         Err(e) => return ToolResult::Error(e),
     };
+    if let Some(why) = skills.refuse(&skill) {
+        return ToolResult::Error(format!("skill {name:?} would not be used: {why}"));
+    }
     let dir = skill_dir(&ctx.workspace_dir, name);
     let path = skill_path(&ctx.workspace_dir, name);
     if let Err(e) = fs::create_dir_all(&dir).await {
@@ -367,6 +378,7 @@ async fn update(
             return ToolResult::Error(format!("existing SKILL.md is malformed: {why}"));
         }
         Found::Other(other) => return ToolResult::Error(holds_another(name, other)),
+        Found::Shared => return ToolResult::Error(given(name)),
         Found::Nowhere => {
             return ToolResult::Error(format!("skill {name:?} does not exist"));
         }
@@ -399,6 +411,9 @@ async fn update(
         Ok(skill) => skill,
         Err(e) => return ToolResult::Error(e),
     };
+    if let Some(why) = skills.refuse(&skill) {
+        return ToolResult::Error(format!("skill {name:?} would not be used: {why}"));
+    }
     if let Err(e) = fs::write(&path, &content).await {
         return ToolResult::Error(format!("writing SKILL.md: {e}"));
     }
@@ -419,6 +434,9 @@ async fn delete(ctx: &ToolCtx, name: &str) -> ToolResult {
     let dir = match skills.find(name) {
         Found::In(dir, _) => Some(dir),
         Found::Unusable(_) => Some(name),
+        // One of its own by this name, which that hides, may go.
+        Found::Shared if skills.problems.iter().any(|p| p.dir == name) => Some(name),
+        Found::Shared => return ToolResult::Error(given(name)),
         Found::Other(other) => return ToolResult::Error(holds_another(name, other)),
         Found::Nowhere => {
             // Broken since the index had it, in a directory of another name.
@@ -438,7 +456,12 @@ async fn delete(ctx: &ToolCtx, name: &str) -> ToolResult {
     {
         return ToolResult::Error(format!("removing skill dir: {e}"));
     }
-    let indexed = match skills_index::remove(&ctx.agent_db, name).await {
+    let removed = if matches!(skills.find(name), Found::Shared) {
+        Ok(false)
+    } else {
+        skills_index::remove(&ctx.agent_db, name).await
+    };
+    let indexed = match removed {
         Ok(indexed) => indexed,
         Err(e) => {
             warn!(name, error = %e, "skill files removed but FTS index entry remains");
@@ -457,13 +480,20 @@ async fn list(ctx: &ToolCtx) -> ToolResult {
         Ok(s) => s,
         Err(e) => return ToolResult::Error(format!("listing workspace skills: {e}")),
     };
-    if skills.installed.is_empty() && skills.problems.is_empty() {
+    if skills.installed.is_empty() && skills.problems.is_empty() && skills.shared.is_empty() {
         return ToolResult::Ok("(no workspace skills installed)".into());
     }
     use std::fmt::Write as _;
     let mut out = String::from("# Workspace skills\n\n");
     for s in skills.installed.values() {
         let _ = writeln!(out, "- `{}`: {}", s.name, s.description);
+    }
+    for s in skills.shared.values() {
+        let _ = writeln!(
+            out,
+            "- `{}` (the administrator's, for every agent): {}",
+            s.name, s.description
+        );
     }
     for p in &skills.problems {
         let _ = writeln!(out, "- `skills/{}/` cannot be used: {}", p.dir, p.error);

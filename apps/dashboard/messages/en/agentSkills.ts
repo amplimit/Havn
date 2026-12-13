@@ -19,7 +19,7 @@ const agentSkills = {
   },
   problems: {
     heading: "not in use <muted>({count})</muted>",
-    body: "These directories hold a skill that cannot be used. Once its SKILL.md is fixed, it works from the next message on.",
+    body: "These directories hold a skill that is not used. Once what is said of it is mended, or the administrator's rules let it, it works from the next message on.",
   },
   active: {
     heading: "active skills <muted>({count})</muted>",
@@ -42,8 +42,8 @@ const agentSkills = {
     size: "{size} bytes",
   },
   sources: {
-    bundled: "bundled",
-    bundledTitle: "ships with havn — immune to the curator",
+    bundled: "for every agent",
+    bundledTitle: "given to every agent by the administrator; the agent only reads it",
     workspace: "workspace",
     workspaceTitle: "installed in this workspace",
   },

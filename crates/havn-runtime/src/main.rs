@@ -453,14 +453,6 @@ async fn run(
     let heartbeat_fallback = Arc::new(bootstrap.heartbeat.clone());
     let workspace_dir = Arc::new(args.workspace.clone());
 
-    // 2b. Index workspace skills (spec §9.3), looked at again before each
-    //     turn. v0.6 ships zero bundled skills — earlier drafts had a
-    //     compiled-in `include_dir!` set that nobody actually used in
-    //     production.
-    let library = Arc::new(skills::Library::default());
-    if let Err(e) = library.refresh(&args.workspace, &pool).await {
-        warn!(error = %e, "indexing skills failed");
-    }
     snapshots::follow(args.workspace.clone(), pool.clone());
 
     // 2c. (Sandbox application moved to step 3b — see comment there.
@@ -518,7 +510,11 @@ async fn run(
             cuts_calls,
             secrets: welcome_secrets,
             own_mcp_servers,
+            shared_skills,
         }) => {
+            if let Some(dir) = shared_skills {
+                skills::share(std::path::PathBuf::from(dir));
+            }
             // One agent per runtime: its language is the process's.
             let _ = LANGUAGE.set(language);
             // Before anything that logs them or starts a process with them.
@@ -578,6 +574,13 @@ async fn run(
             ));
         }
     };
+
+    // 3a. Index the skills (spec §9.3), looked at again before each turn:
+    //     the Welcome says where those for every agent are.
+    let library = Arc::new(skills::Library::default());
+    if let Err(e) = library.refresh(&args.workspace, &pool).await {
+        warn!(error = %e, "indexing skills failed");
+    }
 
     // 3b. Sandbox application — after Welcome, which carries the extra
     //     and tmpfs mounts the rules allow. No user-controlled code runs
@@ -4369,10 +4372,13 @@ async fn augment_with_skills(
     }
 
     // Section 2: relevant skills, as their files are now.
-    if let Err(e) = ctx.library.refresh(&ctx.workspace_dir, &ctx.pool).await {
-        warn!(error = %e, "looking at the workspace's skills failed; using those indexed");
-    }
-    match skills::relevant_for(&ctx.pool, user_text, skills::RELEVANT_LIMIT).await {
+    let refreshed = ctx.library.refresh(&ctx.workspace_dir, &ctx.pool).await;
+    let relevant = match refreshed {
+        Ok(_) => skills::relevant_for(&ctx.pool, user_text, skills::RELEVANT_LIMIT).await,
+        // Those indexed may be kept out by now.
+        Err(e) => Err(e),
+    };
+    match relevant {
         Ok(hits) => {
             if let Some(extra) = skills::render_for_prompt(&hits) {
                 debug!(matched = hits.len(), "augmenting prompt with skills");
@@ -5041,8 +5047,8 @@ async fn answer_data_request(req: DataRequest, ctx: &Ctx) -> DataResponse {
                     .refresh(&ctx.workspace_dir, &ctx.pool)
                     .await
                     .unwrap_or_else(|e| {
-                        // Those indexed are still used, and told with why
-                        // no others are.
+                        // None is used while this lasts; those indexed are
+                        // told with why.
                         warn!(error = %e, "looking at the workspace's skills failed");
                         vec![skills_index::SkillProblem {
                             dir: String::new(),

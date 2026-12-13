@@ -6,7 +6,7 @@ import { useSearchParams } from "next/navigation";
 import { Pin } from "lucide-react";
 import { useTranslations } from "use-intl";
 import { confirmed } from "@/components/Confirm";
-import { InstallSkills } from "@/components/InstallSkills";
+import { InstallSkills, SkillHash } from "@/components/InstallSkills";
 import {
   ApiError,
   api,
@@ -17,7 +17,7 @@ import {
 
 /**
  * `/agent/skills?id=` — installing and removing skills, and a view of:
- *   - what skills the agent has installed (bundled + workspace);
+ *   - what skills the agent has installed, and those every agent is given;
  *   - what the curator has consolidated / archived (its `.curator/`
  *     report log).
  *
@@ -202,6 +202,7 @@ function Skills({ id }: { id: string }) {
                     <p className="mt-1 text-sm wrap-anywhere" style={{ color: "var(--color-ruby)" }}>
                       {p.error}
                     </p>
+                    {p.sha256 && <SkillHash sha256={p.sha256} />}
                     {installs && p.dir && (
                       <div className="text-xs font-mono">
                         <RemoveButton name={p.dir} busy={removing !== null} onClick={() => void remove(p.dir)} />
@@ -238,6 +239,7 @@ function Skills({ id }: { id: string }) {
                           {s.pinned && <PinPill />}
                         </div>
                         <p className="mt-1 text-sm">{s.description}</p>
+                        {s.sha256 && <SkillHash sha256={s.sha256} />}
                       </div>
                       <div
                         className="shrink-0 text-right text-xs font-mono"
@@ -267,7 +269,7 @@ function Skills({ id }: { id: string }) {
                                 : t("active.pin")}
                           </button>
                         )}
-                        {installs && s.dir && (
+                        {installs && s.source === "workspace" && s.dir && (
                           <RemoveButton name={s.name} busy={removing !== null} onClick={() => void remove(s.dir!)} />
                         )}
                       </div>

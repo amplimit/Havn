@@ -274,6 +274,21 @@ impl WorkspaceDir {
         }
     }
 
+    /// Let every user read this directory, as far as they cannot.
+    pub fn open_up(&self) -> io::Result<()> {
+        let mode = std::os::unix::fs::PermissionsExt::mode(&self.dir.metadata()?.permissions());
+        if mode & 0o055 == 0o055 {
+            return Ok(());
+        }
+        self.set_mode(mode & 0o7777 | 0o055)
+    }
+
+    /// Give this directory `mode`, whatever the umask made of it.
+    pub fn set_mode(&self, mode: u32) -> io::Result<()> {
+        self.dir
+            .set_permissions(std::os::unix::fs::PermissionsExt::from_mode(mode))
+    }
+
     /// How many entries of any kind this directory has, counting up to
     /// `max`.
     pub fn entry_count(&self, max: usize) -> io::Result<usize> {

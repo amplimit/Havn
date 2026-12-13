@@ -308,6 +308,40 @@ export type SkillView = {
   last_used_at: string | null;
   /** Its directory under the workspace's `skills/`. */
   dir: string | null;
+  /** What the rules on skills tell it by: the SHA-256 of its SKILL.md. */
+  sha256: string | null;
+};
+
+/** A skill on a list, or a source of them: told by one of the three. */
+export type SkillRule = {
+  sha256?: string;
+  name?: string;
+  source?: string;
+  reason?: string;
+  at?: string;
+};
+
+export type SkillRules = { only_allowed: boolean; blocked?: SkillRule[]; allowed?: SkillRule[] };
+
+/** The skills every agent is given, and the rules on skills (issue #447). */
+export type SharedSkills = {
+  /** Where they are on the host. */
+  dir: string;
+  editable: boolean;
+  skills: {
+    dir: string;
+    name: string | null;
+    description: string | null;
+    sha256: string | null;
+    /** Why no agent uses it. */
+    problem?: string;
+  }[];
+  rules: SkillRules;
+  version: string;
+  /** Why the rules cannot be read. */
+  problem?: string;
+  /** What of it agents that run as other users cannot read. */
+  closed?: string;
 };
 
 /** A package to install skills from, as it is shown first (issue #442). */
@@ -321,6 +355,7 @@ export type SkillPackage = {
     description: string | null;
     /** Its SKILL.md, with the characters that do not show written out. */
     text: string;
+    sha256: string | null;
     /** How many of these there are in it. */
     unseen: number;
     files: { path: string; size: number; executable: boolean }[];
@@ -354,7 +389,7 @@ export type SkillListResponse = {
   active: SkillView[];
   archived: SkillView[];
   /** Directories of `skills/` whose skill is not used, and why. */
-  problems: { dir: string; error: string }[];
+  problems: { dir: string; error: string; sha256: string | null }[];
   /** Whether the caller may install and remove skills. */
   installs: boolean;
   uninitialised: boolean;
@@ -1076,6 +1111,9 @@ export function workspaceFileUrl(agentId: string, path: string): string {
   return `${BASE}/agents/${agentId}/workspace/file?path=${encodeURIComponent(path)}`;
 }
 
+/** Where the skills of an agent are, or those for every agent. */
+const skillsOf = (agentId: string | null) => (agentId === null ? "/skills" : `/agents/${agentId}/skills`);
+
 export const api = {
   /** What model calls used (issue #235): the caller's, or `user`'s (`all`) for the gateway's owner. */
   usage: (days = 30, user?: string) => request<UsageView>(`/usage${qs({ days, user })}`),
@@ -1550,10 +1588,15 @@ export const api = {
       request<SkillListResponse>(`/agents/${agentId}/skills`),
     curatorReports: (agentId: string) =>
       request<CuratorReportsResponse>(`/agents/${agentId}/curator/reports`),
-    /** Show what a .md, .zip or .tar.gz file would install. */
-    upload: async (agentId: string, file: File): Promise<SkillPackage> => {
+    /** Those every agent is given, and the rules on skills. */
+    shared: () => request<SharedSkills>("/skills"),
+    setRules: (version: string, rules: SkillRules) =>
+      request<SharedSkills>("/skills/rules", { method: "PUT", body: JSON.stringify({ version, rules }) }),
+    /** Show what a .md, .zip or .tar.gz file would install: in an agent, or,
+     * with `null`, for every agent. */
+    upload: async (agentId: string | null, file: File): Promise<SkillPackage> => {
       const res = await fetch(
-        `${BASE}/agents/${agentId}/skills/packages?name=${encodeURIComponent(file.name)}`,
+        `${BASE}${skillsOf(agentId)}/packages?name=${encodeURIComponent(file.name)}`,
         {
           method: "POST",
           body: file,
@@ -1567,21 +1610,21 @@ export const api = {
       return (await res.json()) as SkillPackage;
     },
     /** The same of what is at an address. */
-    fetch: (agentId: string, url: string) =>
-      request<SkillPackage>(`/agents/${agentId}/skills/packages/fetch`, {
+    fetch: (agentId: string | null, url: string) =>
+      request<SkillPackage>(`${skillsOf(agentId)}/packages/fetch`, {
         method: "POST",
         body: JSON.stringify({ url }),
       }),
-    install: (agentId: string, id: string, skills: SkillToInstall[]) =>
-      request<InstallOutcome[]>(`/agents/${agentId}/skills/packages/${id}/install`, {
+    install: (agentId: string | null, id: string, skills: SkillToInstall[]) =>
+      request<InstallOutcome[]>(`${skillsOf(agentId)}/packages/${id}/install`, {
         method: "POST",
         body: JSON.stringify({ skills }),
       }),
-    dismiss: (agentId: string, id: string) =>
-      request<void>(`/agents/${agentId}/skills/packages/${id}`, { method: "DELETE" }),
+    dismiss: (agentId: string | null, id: string) =>
+      request<void>(`${skillsOf(agentId)}/packages/${id}`, { method: "DELETE" }),
     /** Move a skill's directory out of `skills/`, to `.archive/`. */
-    remove: (agentId: string, dir: string) =>
-      request<void>(`/agents/${agentId}/skills/dirs/${encodeURIComponent(dir)}`, { method: "DELETE" }),
+    remove: (agentId: string | null, dir: string) =>
+      request<void>(`${skillsOf(agentId)}/dirs/${encodeURIComponent(dir)}`, { method: "DELETE" }),
     /** Pin a skill — curator will skip it. */
     pin: (agentId: string, name: string) =>
       request<void>(

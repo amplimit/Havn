@@ -4,7 +4,8 @@
 //! The archive holds a consistent copy of the gateway's database and of
 //! each agent's (SQLite's `VACUUM INTO`, which a running gateway allows),
 //! every agent's directory (workspace, outbox) with owners, modes and
-//! times, and `config.toml`. Credentials stay encrypted as they are at
+//! times, the skills for every agent with the rules on skills, and
+//! `config.toml`. Credentials stay encrypted as they are at
 //! rest: restoring needs the same `HAVN_AGE_KEY`, which the archive does
 //! not hold.
 //!
@@ -37,6 +38,7 @@ const MANIFEST: &str = "manifest.json";
 const GATEWAY_DB: &str = "havn.db";
 const CONFIG: &str = "config.toml";
 const AGENTS: &str = "agents";
+const SHARED: &str = havn_core::skill::SHARED_DIR;
 /// The directories an agent's database is in, in its directory: its own,
 /// or, until the agent starts on a havn that moves it there, its
 /// workspace.
@@ -125,6 +127,24 @@ impl Install {
             CliConfig::default()
         };
         Ok(Self::of(&cfg, config, home))
+    }
+
+    /// The skills for every agent: beside the database, as the gateway has
+    /// them.
+    fn shared(&self) -> PathBuf {
+        self.db
+            .parent()
+            .unwrap_or_else(|| Path::new(""))
+            .join(SHARED)
+    }
+
+    /// Whether there is anything in [`Self::shared`] but what a gateway makes
+    /// there as it starts.
+    fn shares(&self) -> bool {
+        let shared = self.shared();
+        let holds = |dir: &Path| fs::read_dir(dir).is_ok_and(|mut d| d.next().is_some());
+        holds(&shared.join("skills"))
+            || fs::read_dir(&shared).is_ok_and(|d| d.flatten().any(|e| e.file_name() != "skills"))
     }
 
     fn of(cfg: &CliConfig, config: PathBuf, home: Option<&std::ffi::OsStr>) -> Self {
@@ -453,16 +473,23 @@ pub async fn backup(install: &Install, output: &Path) -> anyhow::Result<Manifest
         tar.append_data(&mut header, CONFIG, File::open(&install.config)?)?;
     }
 
+    let walk = Walk {
+        copies: &copies,
+        left_out: &left_out,
+        skipped: std::cell::RefCell::new(Vec::new()),
+    };
     if let Some(root) = &workspaces {
-        let walk = Walk {
-            copies: &copies,
-            left_out: &left_out,
-            skipped: std::cell::RefCell::new(Vec::new()),
-        };
         walk.add_tree(&mut tar, &open_dir(root)?, Path::new(AGENTS))?;
-        // Found after the manifest went in: reported, not in the archive's.
-        manifest.incomplete.extend(walk.skipped.into_inner());
     }
+    // The gateway follows a link to where they are kept.
+    let shared = install.shared();
+    match open_dir(&fs::canonicalize(&shared).unwrap_or(shared)) {
+        Ok(shared) => walk.add_tree(&mut tar, &shared, Path::new(SHARED))?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e).context("reading the skills for every agent"),
+    }
+    // Found after the manifest went in: reported, not in the archive's.
+    manifest.incomplete.extend(walk.skipped.into_inner());
     let file = tar.into_inner()?.finish()?;
     file.sync_all()?;
     fs::rename(&partial.path, output)?;
@@ -648,6 +675,8 @@ pub struct Restored {
 struct Contents {
     manifest: Manifest,
     has_db: bool,
+    /// Skills for every agent and rules on skills: not one from before them.
+    has_shared: bool,
     config: Option<Vec<u8>>,
 }
 
@@ -662,6 +691,7 @@ fn inspect(archive: &Path) -> anyhow::Result<Contents> {
     let mut tar = open_archive(archive)?;
     let mut manifest: Option<Manifest> = None;
     let mut has_db = false;
+    let mut has_shared = false;
     let mut config = None;
     for entry in tar
         .entries()
@@ -694,6 +724,8 @@ fn inspect(archive: &Path) -> anyhow::Result<Contents> {
             manifest = Some(serde_json::from_slice(&json).context("reading the manifest")?);
         } else if path == Path::new(GATEWAY_DB) {
             has_db = true;
+        } else if path.starts_with(SHARED) {
+            has_shared = true;
         } else if path == Path::new(CONFIG) {
             let mut text = Vec::new();
             entry.read_to_end(&mut text)?;
@@ -703,6 +735,7 @@ fn inspect(archive: &Path) -> anyhow::Result<Contents> {
     Ok(Contents {
         manifest: manifest.context("the archive is empty")?,
         has_db,
+        has_shared,
         config,
     })
 }
@@ -794,8 +827,27 @@ pub fn restore(install: &Install, archive: &Path, force: bool) -> anyhow::Result
         p.push(f);
         PathBuf::from(p)
     });
+    // Rules on skills that the archive has none to take the place of stay.
+    let shared = contents.has_shared.then(|| target.shared());
+    if let Some(link) = shared
+        .as_ref()
+        .filter(|p| fs::symlink_metadata(p).is_ok_and(|m| m.is_symlink()))
+    {
+        bail!(
+            "{} is a link, which the backup's skills for every agent would not go through: \
+             remove it first (what it leads to stays), and put it back after",
+            link.display()
+        );
+    }
+    if shared.is_none() && target.shares() {
+        eprintln!(
+            "note: the backup is from before the skills for every agent; those in {} stay",
+            target.shared().display()
+        );
+    }
     let occupied = db_files.iter().any(|p| fs::symlink_metadata(p).is_ok())
-        || fs::read_dir(&target.workspaces).is_ok_and(|mut d| d.next().is_some());
+        || fs::read_dir(&target.workspaces).is_ok_and(|mut d| d.next().is_some())
+        || (shared.is_some() && target.shares());
     let mut moved = Vec::new();
     if occupied {
         if !force {
@@ -806,20 +858,22 @@ pub fn restore(install: &Install, archive: &Path, force: bool) -> anyhow::Result
         }
         // A mount point cannot be moved aside: found out before anything
         // is, not half way.
-        if let (Ok(root), Some(up)) = (fs::metadata(&target.workspaces), target.workspaces.parent())
-            && fs::metadata(up).is_ok_and(|parent| parent.dev() != root.dev())
-        {
-            bail!(
-                "{} is a mount point, which `--force` cannot move aside: empty it first",
-                target.workspaces.display()
-            );
+        for dir in std::iter::once(&target.workspaces).chain(&shared) {
+            if let (Ok(root), Some(up)) = (fs::metadata(dir), dir.parent())
+                && fs::metadata(up).is_ok_and(|parent| parent.dev() != root.dev())
+            {
+                bail!(
+                    "{} is a mount point, which `--force` cannot move aside: empty it first",
+                    dir.display()
+                );
+            }
         }
         let stamp = format!(
             "{}-{}",
             chrono::Utc::now().format("%Y%m%d-%H%M%S"),
             std::process::id()
         );
-        for path in db_files.iter().chain([&target.workspaces]) {
+        for path in db_files.iter().chain([&target.workspaces]).chain(&shared) {
             if fs::symlink_metadata(path).is_ok() {
                 let to = aside(path, &stamp);
                 fs::rename(path, &to).with_context(|| {
@@ -904,6 +958,11 @@ fn place(
                 continue;
             }
             let at = within(&target.workspaces, rel)?;
+            entry
+                .unpack(&at)
+                .with_context(|| format!("restoring {}", path.display()))?;
+        } else if path.starts_with(SHARED) {
+            let at = within(data, &path)?;
             entry
                 .unpack(&at)
                 .with_context(|| format!("restoring {}", path.display()))?;
@@ -994,6 +1053,9 @@ mod tests {
         assert!(at.workspaces.join("a1/workspace/agent.db-wal").exists());
         fs::write(at.workspaces.join("a1/workspace/inbox/notes.txt"), "kept").unwrap();
         fs::write(&at.config, "listen = \"127.0.0.1:8080\"\n").unwrap();
+        fs::create_dir_all(at.shared().join("skills/tea")).unwrap();
+        fs::write(at.shared().join("skills/tea/SKILL.md"), "for all").unwrap();
+        fs::write(at.shared().join("rules.toml"), "only_allowed = true\n").unwrap();
         // A link an agent made to a host file: kept as a link, not read.
         let secret = from.path().join("secret");
         fs::write(&secret, "host secret").unwrap();
@@ -1039,6 +1101,11 @@ mod tests {
         );
         assert_eq!(read(&into.workspaces.join("a3/db/agent.db")).await, "moved");
         assert_eq!(
+            fs::read_to_string(into.shared().join("skills/tea/SKILL.md")).unwrap(),
+            "for all"
+        );
+        assert!(into.shared().join("rules.toml").is_file());
+        assert_eq!(
             fs::read_to_string(into.workspaces.join("a3/workspace/agent.db")).unwrap(),
             "the agent's"
         );
@@ -1064,6 +1131,34 @@ mod tests {
                 & 0o7777,
             0o755
         );
+
+        // Kept elsewhere, they are in the backup, and a restore does not
+        // write there.
+        let kept = from.path().join("kept");
+        fs::rename(at.shared(), &kept).unwrap();
+        std::os::unix::fs::symlink(&kept, at.shared()).unwrap();
+        let linked = from.path().join("linked.tar.gz");
+        backup(&at, &linked).await.expect("backup through a link");
+        let fourth = tempfile::tempdir().expect("dir");
+        let led = install(fourth.path());
+        fs::create_dir_all(led.db.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&kept, led.shared()).unwrap();
+        let err = restore(&led, &linked, true).expect_err("a link");
+        assert!(err.to_string().contains("is a link"), "{err}");
+        assert!(!led.db.exists());
+        fs::remove_file(led.shared()).unwrap();
+        restore(&led, &linked, false).expect("restore");
+        assert!(led.shared().join("rules.toml").is_file());
+
+        // Rules put there by hand are not written over, nor the rest
+        // restored around them.
+        let third = tempfile::tempdir().expect("dir");
+        let ruled = install(third.path());
+        fs::create_dir_all(ruled.shared().join("skills")).unwrap();
+        assert!(!ruled.shares());
+        fs::write(ruled.shared().join("rules.toml"), "mine").unwrap();
+        assert!(restore(&ruled, &archive, false).is_err());
+        assert!(!ruled.db.exists());
 
         // A second restore needs --force, and moves the first aside.
         let err = restore(&into, &archive, false).expect_err("occupied");

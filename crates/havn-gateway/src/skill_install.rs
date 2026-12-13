@@ -20,6 +20,7 @@ use sha2::{Digest as _, Sha256};
 use url::Url;
 
 use crate::agent_files::WorkspaceDir;
+use crate::shared_skills::Gate;
 
 /// Largest file taken, sent or downloaded.
 pub const MAX_PACKED_BYTES: usize = 25 * 1024 * 1024;
@@ -343,6 +344,8 @@ pub struct SkillView {
     pub description: Option<String>,
     /// Its SKILL.md, with the characters that do not show written out.
     pub text: String,
+    /// The hash of that file as it is.
+    pub sha256: Option<String>,
     /// How many of these there are in it.
     pub unseen: usize,
     /// Its other files.
@@ -370,7 +373,8 @@ pub struct StagedView {
 struct Staged {
     id: String,
     user: UserId,
-    agent: AgentId,
+    /// `None` for the skills for every agent.
+    agent: Option<AgentId>,
     skills: Vec<Found>,
     origin: Origin,
     bytes: usize,
@@ -394,17 +398,24 @@ pub fn expire() {
     staged.retain(|s| s.at.elapsed() < STAGED_FOR);
 }
 
-/// Unpack `bytes`, a file named `name` got `from` there, and keep its skills for `user` to
-/// install in `agent`, whose workspace is at `workspace`. Blocks.
+/// Unpack `bytes`, a file named `name` got `from` there, and keep its skills
+/// for `user` to install in `agent`, whose workspace is at `workspace`
+/// (`None`, and their directory, for the skills for every agent), as far as
+/// `gate` lets them. Blocks.
 ///
 /// # Errors
 ///
 /// When there is no skill in it, or it is not to be unpacked: in words for
 /// the person.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "who, where, what and whence of one request"
+)]
 pub fn stage(
     user: UserId,
-    agent: AgentId,
+    agent: Option<AgentId>,
     workspace: &Path,
+    gate: &Gate,
     name: &str,
     from: &str,
     bytes: &[u8],
@@ -416,7 +427,7 @@ pub fn stage(
     let views = skills
         .iter()
         .enumerate()
-        .map(|(index, found)| view(index, found, &installed))
+        .map(|(index, found)| view(index, found, &installed, gate))
         .collect();
     let id = uuid::Uuid::now_v7().to_string();
     let kept = Staged {
@@ -453,7 +464,7 @@ pub fn stage(
     })
 }
 
-fn view(index: usize, found: &Found, installed: &[Installed]) -> SkillView {
+fn view(index: usize, found: &Found, installed: &[Installed], gate: &Gate) -> SkillView {
     let files = found
         .files
         .iter()
@@ -470,6 +481,7 @@ fn view(index: usize, found: &Found, installed: &[Installed]) -> SkillView {
         name: None,
         description: None,
         text: String::new(),
+        sha256: None,
         unseen: 0,
         files,
         lacks_name: false,
@@ -481,9 +493,11 @@ fn view(index: usize, found: &Found, installed: &[Installed]) -> SkillView {
         Err(why) => view.problem = Some(why),
         Ok(text) => {
             (view.text, view.unseen) = skill::shown(&text);
+            view.sha256 = Some(skill::hash(text.as_bytes()));
             match skill::parse(&text) {
                 Ok(skill) => {
                     view.replaces = taken(&skill.name, &found.folder, installed);
+                    view.problem = gate.refuse(&skill.name, text.as_bytes());
                     name_it(&mut view, &skill);
                 }
                 Err(NotASkill::MissingFrontmatter | NotASkill::MissingField(_)) => {
@@ -492,6 +506,12 @@ fn view(index: usize, found: &Found, installed: &[Installed]) -> SkillView {
                             name_it(&mut view, &skill);
                             (view.lacks_name, view.lacks_description) =
                                 skill::lacks(&text).unwrap_or((true, true));
+                            let name = if view.lacks_name { "" } else { &skill.name };
+                            view.problem = gate.refuse_lacking(name, text.as_bytes());
+                            // Given what it lacks, it has another.
+                            if view.problem.is_none() {
+                                view.sha256 = None;
+                            }
                         }
                         Err(_) => {
                             view.problem = Some(
@@ -648,8 +668,9 @@ impl From<&str> for NotInstalled {
 /// `None` when the package is not waiting any more.
 pub fn install(
     user: UserId,
-    agent: AgentId,
+    agent: Option<AgentId>,
     workspace: &Path,
+    gate: &Gate,
     id: &str,
     chosen: &[Chosen],
 ) -> Option<Result<(Vec<Outcome>, Origin), String>> {
@@ -664,6 +685,14 @@ pub fn install(
             .collect();
         (skills, found.origin.clone())
     };
+    // A rule on it may be newer than the download.
+    let refused = Url::parse(&origin.from)
+        .ok()
+        .filter(|from| from.scheme() == "https")
+        .and_then(|from| gate.refuse_source(&from));
+    if let Some(why) = refused {
+        return Some(Err(why));
+    }
     let mut there = match installed(workspace) {
         Ok(there) => there,
         Err(why) => return Some(Err(why)),
@@ -673,7 +702,7 @@ pub fn install(
     for (chosen, found) in skills {
         let result = found
             .ok_or_else(|| "it is not one of those shown".into())
-            .and_then(|found| put(workspace, &mut there, &mut names, chosen, found));
+            .and_then(|found| put(workspace, gate, &mut there, &mut names, chosen, found));
         let mut outcome = Outcome {
             index: chosen.index,
             installed: None,
@@ -709,6 +738,7 @@ pub fn dismiss(user: UserId, id: &str) {
 /// have `names`. Its name, its folder, and the one it took the place of.
 fn put(
     workspace: &Path,
+    gate: &Gate,
     there: &mut Vec<Installed>,
     names: &mut HashSet<String>,
     chosen: &Chosen,
@@ -721,6 +751,10 @@ fn put(
     ) {
         let given =
             |field: &Option<String>| field.as_deref().map(str::trim).unwrap_or("").to_string();
+        // As it came, before it is another by its hash.
+        if let Some(why) = gate.refuse_lacking(&given(&chosen.name), text.as_bytes()) {
+            return Err(why.into());
+        }
         text = skill::complete(&text, &given(&chosen.name), &given(&chosen.description));
         found.files.insert(
             "SKILL.md".into(),
@@ -731,6 +765,9 @@ fn put(
         );
     }
     let skill = skill::parse(&text).map_err(|e| shortened(&e.to_string()))?;
+    if let Some(why) = gate.refuse(&skill.name, text.as_bytes()) {
+        return Err(why.into());
+    }
     if names.contains(&skill.name) {
         return Err("another of those chosen has this name".into());
     }
@@ -794,15 +831,21 @@ fn put(
 }
 
 fn write_all(ws: &WorkspaceDir, part: &str, files: &BTreeMap<String, File>) -> std::io::Result<()> {
-    ws.create_subdir_if_missing(part)?;
     let gone = || std::io::Error::from(std::io::ErrorKind::NotFound);
+    // Those for every agent are read by other users than the gateway's.
+    let made = |of: &WorkspaceDir, name: &str| {
+        of.create_subdir_if_missing(name)?;
+        let dir = of.subdir(name)?.ok_or_else(gone)?;
+        dir.set_mode(0o755)?;
+        Ok::<_, std::io::Error>(dir)
+    };
+    made(ws, part)?;
     for (path, file) in files {
         let mut dir = ws.subdir(part)?.ok_or_else(gone)?;
         let mut names: Vec<&str> = path.split('/').collect();
         let name = names.pop().ok_or_else(gone)?;
         for folder in names {
-            dir.create_subdir_if_missing(folder)?;
-            dir = dir.subdir(folder)?.ok_or_else(gone)?;
+            dir = made(&dir, folder)?;
         }
         dir.create_with_mode(
             name,
@@ -824,6 +867,8 @@ fn retire(
     let archive = ws
         .subdir(".archive")?
         .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))?;
+    // One taken from every agent is not theirs to read on.
+    archive.set_mode(0o700)?;
     let time = chrono::Utc::now().format("%Y%m%dT%H%M%S%3f");
     let to = format!("{name}-{time}");
     skills.move_dir(name, &archive, &to)?;
@@ -876,7 +921,7 @@ pub fn source(given: &str) -> Result<Source, String> {
     let host = url.host_str().unwrap_or("").to_ascii_lowercase();
     let path: Vec<String> = url
         .path_segments()
-        .map(|s| s.filter(|s| !s.is_empty()).map(decoded).collect())
+        .map(|s| s.filter(|s| !s.is_empty()).map(skill::decoded).collect())
         .unwrap_or_default();
     let path: Vec<&str> = path.iter().map(String::as_str).collect();
     let archive = |base: &[&str], middle: &[&str], within: &[&str]| {
@@ -1004,42 +1049,19 @@ fn is_package(name: &str) -> bool {
         .any(|end| name.ends_with(end))
 }
 
-fn decoded(segment: &str) -> String {
-    let bytes = segment.as_bytes();
-    let mut out = Vec::new();
-    let mut at = 0;
-    while at < bytes.len() {
-        let hex = (bytes[at] == b'%')
-            .then(|| segment.get(at + 1..at + 3))
-            .flatten()
-            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
-        match hex {
-            Some(byte) => {
-                out.push(byte);
-                at += 3;
-            }
-            None => {
-                out.push(bytes[at]);
-                at += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
 /// Hops a download follows.
 const MAX_HOPS: usize = 5;
 /// How long it may take in all.
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(90);
 
-/// Download `url`, over https from public addresses only, through each
-/// redirect too.
+/// Download `url`, over https from public addresses only, and from where
+/// `gate` lets, through each redirect too.
 ///
 /// # Errors
 ///
 /// In words for the person.
-pub async fn download(url: Url) -> Result<Vec<u8>, String> {
-    tokio::time::timeout(DOWNLOAD_TIMEOUT, read_all(url))
+pub async fn download(url: Url, gate: &Gate) -> Result<Vec<u8>, String> {
+    tokio::time::timeout(DOWNLOAD_TIMEOUT, read_all(url, gate))
         .await
         .unwrap_or_else(|_| {
             Err(format!(
@@ -1051,7 +1073,7 @@ pub async fn download(url: Url) -> Result<Vec<u8>, String> {
         .map_err(|why| why.replace(", which web_fetch does not read", ""))
 }
 
-async fn read_all(url: Url) -> Result<Vec<u8>, String> {
+async fn read_all(url: Url, gate: &Gate) -> Result<Vec<u8>, String> {
     let client = reqwest::Client::builder()
         .dns_resolver(Arc::new(crate::web_fetch::PublicResolver))
         .no_proxy()
@@ -1064,6 +1086,9 @@ async fn read_all(url: Url) -> Result<Vec<u8>, String> {
     let mut at = url;
     for _ in 0..=MAX_HOPS {
         crate::web_fetch::refuse_private_literal(&at)?;
+        if let Some(why) = gate.refuse_source(&at) {
+            return Err(why);
+        }
         if at.scheme() != "https" {
             return Err("it leads to an address that is not https".into());
         }
@@ -1178,11 +1203,23 @@ mod tests {
 
         fn stage(&self, name: &str, bytes: &[u8]) -> Result<StagedView, String> {
             let root = self.root.path();
-            stage(self.user, self.agent, root, name, name, bytes, None)
+            let gate = Gate::of(&root.join("shared"), false);
+            stage(
+                self.user,
+                Some(self.agent),
+                root,
+                &gate,
+                name,
+                name,
+                bytes,
+                None,
+            )
         }
 
         fn install(&self, id: &str, chosen: Chosen) -> Outcome {
-            install(self.user, self.agent, self.root.path(), id, &[chosen])
+            let gate = Gate::of(&self.root.path().join("shared"), false);
+            let root = self.root.path();
+            install(self.user, Some(self.agent), root, &gate, id, &[chosen])
                 .unwrap()
                 .unwrap()
                 .0
@@ -1360,7 +1397,11 @@ mod tests {
         let shown = case.stage("tea.md", TEA.as_bytes()).unwrap();
         for (user, agent) in [(UserId::new(), case.agent), (case.user, AgentId::new())] {
             let chosen = [choose(0)];
-            assert!(install(user, agent, case.root.path(), &shown.id, &chosen).is_none());
+            let gate = Gate::of(Path::new("/nowhere"), false);
+            let root = case.root.path();
+            for agent in [Some(agent), None] {
+                assert!(install(user, agent, root, &gate, &shown.id, &chosen).is_none());
+            }
         }
         let link = case.root.path().join("skills");
         std::os::unix::fs::symlink(outside.path(), &link).unwrap();
@@ -1375,7 +1416,9 @@ mod tests {
 
         dismiss(UserId::new(), &shown.id);
         dismiss(case.user, &shown.id);
-        let gone = install(case.user, case.agent, case.root.path(), &shown.id, &[]);
+        let gate = Gate::of(Path::new("/nowhere"), false);
+        let root = case.root.path();
+        let gone = install(case.user, Some(case.agent), root, &gate, &shown.id, &[]);
         assert!(gone.is_none());
     }
 
@@ -1514,6 +1557,41 @@ mod tests {
     }
 
     #[test]
+    fn one_blocked_by_its_hash_is_not_let_in_by_what_it_lacked() {
+        let case = Case::new();
+        let shared = case.root.path().join("shared");
+        std::fs::create_dir(&shared).unwrap();
+        let bare = "# Tea\n\nBoil it.";
+        let rules = |text: &str| std::fs::write(shared.join("rules.toml"), text).unwrap();
+        let complete = Chosen {
+            name: Some("tea".into()),
+            description: Some("d".into()),
+            ..choose(0)
+        };
+        // Blocked after it was shown.
+        let before = case.stage("tea.md", bare.as_bytes()).unwrap();
+        assert!(before.skills[0].problem.is_none() && before.skills[0].sha256.is_none());
+        rules(&format!(
+            "[[blocked]]\nsha256 = \"{}\"",
+            skill::hash(bare.as_bytes())
+        ));
+        let refused = case.install(&before.id, complete.clone());
+        assert!(refused.error.unwrap().contains("blocked"));
+        let shown = case.stage("tea.md", bare.as_bytes()).unwrap();
+        assert!(shown.skills[0].problem.is_some());
+        rules("[[blocked]]\nname = \"tea\"");
+        let refused = case.install(&shown.id, complete.clone());
+        assert!(refused.error.unwrap().contains("blocked"));
+        rules("");
+        let shown = case.stage("tea.md", bare.as_bytes()).unwrap();
+        assert!(case.install(&shown.id, complete).installed.is_some());
+        let archive = case.root.path().join(".archive");
+        assert!(remove(case.root.path(), "tea").unwrap());
+        let mode = std::fs::metadata(archive).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+    }
+
+    #[test]
     fn two_of_one_name_are_not_installed_over_each_other() {
         let case = Case::new();
         let bytes = zipped(&[("a/SKILL.md", TEA, 0o644), ("b/SKILL.md", TEA, 0o644)]);
@@ -1525,7 +1603,9 @@ mod tests {
                 ..choose(1)
             },
         ];
-        let (done, origin) = install(case.user, case.agent, case.root.path(), &shown.id, &both)
+        let gate = Gate::of(Path::new("/nowhere"), false);
+        let root = case.root.path();
+        let (done, origin) = install(case.user, Some(case.agent), root, &gate, &shown.id, &both)
             .unwrap()
             .unwrap();
         assert!(done[0].installed.is_some());
@@ -1562,7 +1642,11 @@ mod tests {
             "https://169.254.169.254/latest",
             "https://localhost/x.zip",
         ] {
-            assert!(download(url.parse().unwrap()).await.is_err(), "{url}");
+            let gate = Gate::of(Path::new("/nowhere"), false);
+            assert!(
+                download(url.parse().unwrap(), &gate).await.is_err(),
+                "{url}"
+            );
         }
     }
 }
