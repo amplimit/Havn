@@ -10,20 +10,17 @@
 import { useEffect, useRef, useState } from "react";
 import { Undo2 } from "lucide-react";
 import { useTranslations } from "use-intl";
-import { api, type ChangedFile } from "@/lib/api";
+import { api, type ChangedFile, type ChangedFiles } from "@/lib/api";
 
 /** Go on with these put back (none: the files stay), or `null`: do not. */
 export type FilesAnswer = ChangedFile[] | null;
 
 export function RestoreFilesDialog({
-  files,
-  more,
+  changed: { files, more, partial },
   refused,
   onAnswer,
 }: {
-  files: ChangedFile[];
-  /** How many are not listed. */
-  more: number;
+  changed: ChangedFiles;
   /** For which none was put back just now. */
   refused: string[];
   onAnswer: (answer: FilesAnswer) => void;
@@ -53,7 +50,16 @@ export function RestoreFilesDialog({
     uncertain: t("uncertain"),
     between: t("between"),
     since: t("since"),
+    partial: t("partial"),
+    only_copy: null,
   };
+  // Put back without any of the files that held it, what this one holds would
+  // be gone from the workspace, unless another that holds it too stays.
+  const content = (f: ChangedFile) => f.now.slice(f.now.lastIndexOf(":") + 1);
+  const onlyCopy = (f: ChangedFile) =>
+    (chosen.has(f.path) || f.why === "only_copy") &&
+    f.holds?.every((p) => !chosen.has(p)) === true &&
+    !files.some((o) => o.path !== f.path && !chosen.has(o.path) && content(o) === content(f));
   return (
     <dialog
       ref={dialog}
@@ -78,6 +84,11 @@ export function RestoreFilesDialog({
           <p id="restore-body" className="mt-2 text-sm">
             {t("body")}
           </p>
+          {partial && (
+            <p className="mt-2 text-sm" style={{ color: "var(--color-attention-text)" }}>
+              {t("partialAll")}
+            </p>
+          )}
           {refused.length > 0 && (
             <p className="mt-2 text-sm" role="alert" style={{ color: "var(--color-attention-text)" }}>
               {t("refused", { files: refused.join(", ") })}
@@ -104,9 +115,14 @@ export function RestoreFilesDialog({
                     <span className="text-xs" style={{ color: "var(--color-body)" }}>
                       {did[f.did]}
                     </span>
-                    {f.why && (
+                    {f.why && why[f.why] && (
                       <span className="block text-xs" style={{ color: "var(--color-attention-text)" }}>
                         {why[f.why]}
+                      </span>
+                    )}
+                    {onlyCopy(f) && (
+                      <span className="block text-xs" style={{ color: "var(--color-ruby)" }}>
+                        {t("onlyCopy", { file: f.holds![0] })}
                       </span>
                     )}
                   </span>
@@ -151,7 +167,7 @@ export function RestoredNote({
   files: string[];
 }) {
   const t = useTranslations("widgets.restore");
-  const [state, setState] = useState<"done" | "undoing" | "undone">("done");
+  const [state, setState] = useState<"done" | "undoing" | "undone" | "gone">("done");
   const [changed, setChanged] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const rest = files.filter((f) => !changed.includes(f));
@@ -164,7 +180,8 @@ export function RestoredNote({
         setChanged([...changed, ...r.skipped]);
         setState("done");
       } else {
-        setState("undone");
+        // Forgotten since, or undone elsewhere.
+        setState(r.id ? "undone" : "gone");
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -182,7 +199,7 @@ export function RestoredNote({
           ? t("undone", { count: String(rest.length) })
           : t("restored", { count: String(files.length), files: files.slice(0, 5).join(", ") })}
         {files.length > 5 && state !== "undone" && "…"}
-        {rest.length > 0 && state !== "undone" && (
+        {rest.length > 0 && (state === "done" || state === "undoing") && (
           <button
             type="button"
             className="ml-2 inline-flex items-center gap-1 underline disabled:opacity-40"
@@ -194,6 +211,7 @@ export function RestoredNote({
           </button>
         )}
       </p>
+      {state === "gone" && <p>{t("gone")}</p>}
       {changed.length > 0 && <p className="wrap-anywhere">{t("skipped", { files: changed.join(", ") })}</p>}
       {error && <p style={{ color: "var(--color-ruby)" }}>{error}</p>}
     </div>

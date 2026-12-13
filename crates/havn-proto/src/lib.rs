@@ -707,17 +707,20 @@ pub enum DataQuery {
     },
     /// What the turns of chat `conversation` of `channel_id`, from `turn` on
     /// its branch to the newest, changed in the workspace (issue #441):
-    /// `{"files": [...], "more": n}`, each with its `path`, what they `did`
-    /// to it, what it is `now`, whether it is `restorable`, and `why` it is
-    /// not to be put back unless chosen; `more` are not listed.
+    /// `{"files": [...], "more": n, "partial": bool}`, each with its `path`,
+    /// what they `did` to it, what it is `now`, whether it is `restorable`,
+    /// `why` it is not to be put back unless chosen, and what it alone
+    /// `holds`; `more` are not listed, and `partial` says that what some of
+    /// the turns changed is forgotten.
     ChangedFiles {
         channel_id: String,
         conversation: String,
         turn: String,
     },
     /// Put files back, all of those chosen or none: `{"id": string | null,
-    /// "restored": [...], "skipped": [...]}`, `id` to undo it by; when none
-    /// was, `skipped` are those that could not be.
+    /// "restored": [...], "skipped": [...], "aside": [...]}`, `id` to undo it
+    /// by; when none was, `skipped` are those that could not be. What is
+    /// `aside` could not be given its own name again.
     RestoreFiles {
         channel_id: String,
         conversation: String,

@@ -118,6 +118,8 @@ struct Active {
     since: SystemTime,
     /// Something else was at work since the last look.
     crowded: bool,
+    /// Approvals its tools wait for.
+    waiting: usize,
     changes: BTreeMap<String, Change>,
 }
 
@@ -176,6 +178,13 @@ impl Turn {
         self.began.get_or_init(|| self.files.begin()).await;
     }
 
+    async fn look(&self) {
+        let mut known = self.files.known.lock().await;
+        if let Err(e) = self.files.look(&mut known, &HashSet::new()).await {
+            debug!(error = format!("{e:#}"), "the workspace was not looked at");
+        }
+    }
+
     /// It is over: record what changed since it began, as what reply `of`
     /// (its chat and turn) did; as nobody's when `None`.
     pub async fn end(&self, of: Option<(&str, &str)>) {
@@ -192,10 +201,12 @@ impl Turn {
 
 impl Drop for Turn {
     // One cut short leaves nothing to be laid on; what it did until then is
-    // laid on others in doubt, as they are still marked.
+    // laid on others in doubt.
     fn drop(&mut self) {
-        if let Some(key) = self.began.get() {
-            self.files.active().remove(key);
+        if let Some(key) = self.began.get()
+            && self.files.active().remove(key).is_some()
+        {
+            self.files.crowd();
         }
     }
 }
@@ -249,22 +260,39 @@ pub async fn while_waiting<T>(someone: impl Future<Output = T>) -> T {
     let Some(turn) = turn.filter(|t| t.began.initialized()) else {
         return someone.await;
     };
-    let look = |crowded: bool| {
-        let files = Arc::clone(&turn.files);
-        async move {
-            let mut known = files.known.lock().await;
-            if crowded {
-                files.crowd();
-            }
-            if let Err(e) = files.look(&mut known, &HashSet::new()).await {
-                debug!(error = format!("{e:#}"), "the workspace was not looked at");
-            }
-        }
-    };
-    look(false).await;
+    turn.look().await;
+    let waiting = Waiting::new(&turn);
     let out = someone.await;
-    look(true).await;
+    drop(waiting);
+    turn.look().await;
     out
+}
+
+/// A turn that waits, however that ends: what is found at any look until it
+/// does, and at the first after, is in doubt.
+struct Waiting<'a>(&'a Turn);
+
+impl<'a> Waiting<'a> {
+    fn new(turn: &'a Turn) -> Self {
+        let own = Self(turn);
+        own.count(|waiting| waiting + 1);
+        own
+    }
+
+    fn count(&self, to: impl Fn(usize) -> usize) {
+        if let Some(key) = self.0.began.get()
+            && let Some(turn) = self.0.files.active().get_mut(key)
+        {
+            turn.waiting = to(turn.waiting);
+            turn.crowded = true;
+        }
+    }
+}
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.count(|waiting| waiting.saturating_sub(1));
+    }
 }
 
 /// A file seen on a walk.
@@ -377,6 +405,35 @@ fn same(meta: &std::fs::Metadata) -> String {
     )
 }
 
+/// Give file `from` of `folder` the name `to`, if that is free.
+fn rename_free(folder: &OwnedFd, from: &CString, to: &CString) -> std::io::Result<()> {
+    let at = folder.as_raw_fd();
+    // SAFETY: an open folder and valid C strings.
+    let renamed = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            at,
+            from.as_ptr(),
+            at,
+            to.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if renamed == 0 {
+        return Ok(());
+    }
+    let why = std::io::Error::last_os_error();
+    if why.kind() == std::io::ErrorKind::AlreadyExists {
+        return Err(why);
+    }
+    // Not every filesystem knows that; a link takes a free name only too.
+    // SAFETY: as above.
+    checked(unsafe { libc::linkat(at, from.as_ptr(), at, to.as_ptr(), 0) })?;
+    // SAFETY: as above; a failure leaves a name that is not followed.
+    unsafe { libc::unlinkat(at, from.as_ptr(), 0) };
+    Ok(())
+}
+
 fn checked(done: libc::c_int) -> std::io::Result<()> {
     if done == 0 {
         Ok(())
@@ -417,6 +474,13 @@ struct Content {
     data: Vec<u8>,
 }
 
+fn hash_of(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 /// The content of `seen`; `None` when it is too large to keep.
 fn read(workspace: &Path, seen: &Seen) -> std::io::Result<Option<Content>> {
     if seen.len > MAX_FILE_BYTES {
@@ -429,10 +493,7 @@ fn read(workspace: &Path, seen: &Seen) -> std::io::Result<Option<Content>> {
     if bytes.len() as u64 > MAX_FILE_BYTES {
         return Ok(None);
     }
-    let hash = Sha256::digest(&bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let hash = hash_of(&bytes);
     let mut packed = flate2::write::DeflateEncoder::new(vec![1], flate2::Compression::fast());
     packed.write_all(&bytes)?;
     let packed = packed.finish()?;
@@ -472,41 +533,43 @@ struct Swap {
 
 /// What was set aside: its folder, its name, and the name it has meanwhile.
 struct Aside {
+    /// Where its folder is, as it is told.
+    of: String,
     folder: OwnedFd,
     name: CString,
     aside: CString,
 }
 
 impl Aside {
-    /// Give the entry `name` of `folder` the name `aside`.
-    fn set(folder: OwnedFd, name: CString, aside: String) -> std::io::Result<Self> {
+    /// Give the entry `name` of `folder`, which is that of `path`, the name
+    /// `aside`.
+    fn set(path: &str, folder: OwnedFd, name: CString, aside: String) -> std::io::Result<Self> {
         let aside = CString::new(aside)?;
         let at = folder.as_raw_fd();
         // SAFETY: an open folder and valid C strings.
         checked(unsafe { libc::renameat(at, name.as_ptr(), at, aside.as_ptr()) })?;
         Ok(Self {
+            of: path.rsplit_once('/').map_or("", |(of, _)| of).into(),
             folder,
             name,
             aside,
         })
     }
 
+    /// Where it is while it is aside.
+    fn told(&self) -> String {
+        let name = self.aside.to_string_lossy();
+        if self.of.is_empty() {
+            name.into_owned()
+        } else {
+            format!("{}/{name}", self.of)
+        }
+    }
+
     /// Give a file its name again, if nothing else took it.
     fn put_back(&self) -> std::io::Result<()> {
-        let at = self.folder.as_raw_fd();
         clear_folders(&self.folder, &self.name)?;
-        // SAFETY: an open folder and valid C strings.
-        let linked =
-            checked(unsafe { libc::linkat(at, self.aside.as_ptr(), at, self.name.as_ptr(), 0) });
-        match linked {
-            Ok(()) => {
-                self.drop_aside();
-                Ok(())
-            }
-            // Links are not everywhere, nor of every file.
-            Err(_) if lstat(&self.folder, &self.name).is_err() => self.rename_back(),
-            Err(e) => Err(e),
-        }
+        rename_free(&self.folder, &self.aside, &self.name)
     }
 
     /// The same for a folder, which takes the place of an empty one at most.
@@ -537,25 +600,28 @@ struct Done {
 type Failed = (String, anyhow::Error);
 
 /// Make every swap of `swaps` in `workspace`, or none: the path that could
-/// not be, and why. No link is followed, and nothing written meanwhile is
-/// lost: what is there is set aside first and looked at, and a new file
-/// takes only a name that is free.
-fn swap(workspace: &Path, swaps: &[Swap]) -> Result<(), Failed> {
+/// not be, and why. With it, what stays set aside: something took its name.
+/// No link is followed. What is there is set aside first and looked at, and
+/// a new file takes only a name that is free, so that a file written
+/// meanwhile is not lost; what a program writes on into one it holds open is.
+fn swap(workspace: &Path, swaps: &[Swap]) -> (Result<(), Failed>, Vec<String>) {
     let mut done = Done::default();
     let token = uuid::Uuid::now_v7().simple().to_string();
     let swapped = swap_out(workspace, swaps, &token, &mut done)
         .and_then(|()| swap_in(workspace, swaps, &token, &mut done));
-    let Err((path, why)) = swapped else {
+    let mut left = Vec::new();
+    if swapped.is_ok() {
         for aside in &done.files {
             aside.drop_aside();
         }
         for aside in &done.folders {
-            if let Err(e) = clear_folders(&aside.folder, &aside.aside) {
-                warn!(folder = ?aside.aside, error = %e, "a folder set aside was not removed");
+            // Something was written in it since.
+            if clear_folders(&aside.folder, &aside.aside).is_err() {
+                left.push(aside.told());
             }
         }
-        return Ok(());
-    };
+        return (swapped, left);
+    }
     // Back as it was: first what was made goes, if it is still that.
     for (folder, name, is) in &done.made {
         if lstat(folder, name).is_ok_and(|now| same(&now) == *is) {
@@ -563,24 +629,17 @@ fn swap(workspace: &Path, swaps: &[Swap]) -> Result<(), Failed> {
             unsafe { libc::unlinkat(folder.as_raw_fd(), name.as_ptr(), 0) };
         }
     }
-    let folders = done.folders.iter().rev().map(|a| (a, a.rename_back()));
-    let mut left: Vec<String> = Vec::new();
-    for (aside, back) in folders.collect::<Vec<_>>() {
-        if back.is_err() {
-            left.push(aside.aside.to_string_lossy().into_owned());
+    for aside in done.folders.iter().rev() {
+        if aside.rename_back().is_err() {
+            left.push(aside.told());
         }
     }
     for aside in done.files.iter().rev() {
         if aside.put_back().is_err() {
-            left.push(aside.aside.to_string_lossy().into_owned());
+            left.push(aside.told());
         }
     }
-    let why = if left.is_empty() {
-        why
-    } else {
-        why.context(format!("set aside and not put back: {}", left.join(", ")))
-    };
-    Err((path, why))
+    (swapped, left)
 }
 
 fn swap_out(workspace: &Path, swaps: &[Swap], token: &str, done: &mut Done) -> Result<(), Failed> {
@@ -589,7 +648,9 @@ fn swap_out(workspace: &Path, swaps: &[Swap], token: &str, done: &mut Done) -> R
             continue;
         };
         let set = folder_in(workspace, &swap.path, false)
-            .and_then(|(folder, name)| Aside::set(folder, name, format!("{ASIDE}{token}-{n}")))
+            .and_then(|(folder, name)| {
+                Aside::set(&swap.path, folder, name, format!("{ASIDE}{token}-{n}"))
+            })
             .map_err(|e| (swap.path.clone(), e.into()))?;
         let is = lstat(&set.folder, &set.aside);
         done.files.push(set);
@@ -612,6 +673,7 @@ fn swap_in(workspace: &Path, swaps: &[Swap], token: &str, done: &mut Done) -> Re
                 let ours = format!("{ASIDE}{token}-");
                 holds_only(&at(&folder, &name), &ours, 0)?;
                 let set = Aside::set(
+                    &swap.path,
                     folder.try_clone()?,
                     name.clone(),
                     format!("{ASIDE}{token}-in-{n}"),
@@ -640,13 +702,13 @@ fn swap_in(workspace: &Path, swaps: &[Swap], token: &str, done: &mut Done) -> Re
                 file.write_all(&body)?;
                 file.set_permissions(std::fs::Permissions::from_mode(*mode))?;
                 file.sync_all()?;
-                // A link, as it takes a free name only.
-                // SAFETY: an open folder and valid C strings.
-                checked(unsafe { libc::linkat(into, next.as_ptr(), into, name.as_ptr(), 0) })?;
+                rename_free(&folder, &next, &name)?;
                 Ok(same(&file.metadata()?))
             })();
-            // SAFETY: as above; a failure is ignored.
-            unsafe { libc::unlinkat(into, next.as_ptr(), 0) };
+            if named.is_err() {
+                // SAFETY: as above; a failure is ignored.
+                unsafe { libc::unlinkat(into, next.as_ptr(), 0) };
+            }
             done.made.push((folder, name, named?));
             Ok(())
         };
@@ -754,10 +816,27 @@ pub struct Told {
     /// Why it is not put back unless chosen: `not_kept`; `blocked`, by
     /// something in its place that is not followed; `since` (it was changed
     /// after them); `between` (something else changed it between two of the
-    /// replies); `uncertain` (others were at work meanwhile); or `moved`
-    /// (it is older than the reply, and may have been elsewhere before).
+    /// replies); `uncertain` (others were at work meanwhile); `moved` (it is
+    /// older than the reply, and may have been elsewhere before); `partial`
+    /// (what replies before it did is forgotten); or `only_copy`, of what a
+    /// file held that is not put back.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub why: Option<&'static str>,
+    /// Files that held before what this one does now, when no file that is
+    /// not listed does: were this one put back and none of them, that would
+    /// be gone.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub holds: Vec<String>,
+}
+
+/// What replies changed.
+#[derive(Debug, Default, Serialize)]
+pub struct Changed {
+    pub files: Vec<Told>,
+    /// How many are not listed.
+    pub more: usize,
+    /// What some of them changed is forgotten.
+    pub partial: bool,
 }
 
 /// What several changes of one path come to.
@@ -806,6 +885,9 @@ pub struct Restored {
     pub restored: Vec<String>,
     /// Those that could not be, for which none was.
     pub skipped: Vec<String>,
+    /// Files and folders that stay under a name of this module's, as
+    /// something else took theirs meanwhile.
+    pub aside: Vec<String>,
 }
 
 /// What was read of a file that differs.
@@ -835,12 +917,13 @@ impl Files {
         }
     }
 
-    /// From here on only the turns themselves are at work.
+    /// From here on only the turns themselves are at work, but for one that
+    /// waits.
     fn clear(&self) {
         let mut active = self.active();
         let crowded = active.len() > 1;
         for turn in active.values_mut() {
-            turn.crowded = crowded;
+            turn.crowded = crowded || turn.waiting > 0;
         }
     }
 
@@ -853,13 +936,18 @@ impl Files {
             Active {
                 since: SystemTime::now(),
                 crowded: true,
+                waiting: 0,
                 changes: BTreeMap::new(),
             },
         );
         match looked {
             Ok(()) => self.clear(),
-            // What differs at the next look may be older.
-            Err(e) => warn!(error = format!("{e:#}"), "the workspace was not looked at"),
+            // What differs at the next look may be older, and is laid on the
+            // others too.
+            Err(e) => {
+                self.crowd();
+                warn!(error = format!("{e:#}"), "the workspace was not looked at");
+            }
         }
         key
     }
@@ -904,11 +992,14 @@ impl Files {
         let Walk { seen, unread } = tokio::task::spawn_blocking(move || walk(&root)).await??;
         let states = known.states.get_or_insert_default();
         let there: HashSet<&str> = seen.iter().map(|s| s.path.as_str()).collect();
+        let unread: HashSet<&str> = unread.iter().map(|u| u.trim_end_matches('/')).collect();
         let is_unread = |path: &str| {
-            unread.iter().any(|u| {
-                path.strip_prefix(u.trim_end_matches('/'))
-                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-            })
+            !unread.is_empty()
+                && path
+                    .match_indices('/')
+                    .map(|(at, _)| at)
+                    .chain([path.len()])
+                    .any(|end| unread.contains(&path[..end]))
         };
         let gone: Vec<String> = states
             .keys()
@@ -1145,10 +1236,10 @@ impl Files {
     }
 
     /// What the turns of `chat` from `turn` on changed and is not as it was
-    /// before them, and how many more there are.
-    pub async fn told(&self, chat: &str, turn: &str) -> anyhow::Result<(Vec<Told>, usize)> {
+    /// before them.
+    pub async fn told(&self, chat: &str, turn: &str) -> anyhow::Result<Changed> {
         let mut known = self.known.lock().await;
-        let mut all = self.changed_from(&mut known, chat, turn).await?;
+        let (mut all, partial) = self.changed_from(&mut known, chat, turn).await?;
         let states = known.states.get_or_insert_default();
         let now = |path: &str| states.get(path).map_or(State::Absent, |l| l.state.clone());
         all.retain(|path, net| now(path) != net.before);
@@ -1172,6 +1263,10 @@ impl Files {
                 .collect()
         })
         .await?;
+        let before: HashMap<String, State> = all
+            .iter()
+            .map(|(path, net)| (path.clone(), net.before.clone()))
+            .collect();
         let mut told = Vec::new();
         let mut db = self.pool.acquire().await?;
         for (path, net) in all.into_iter().take(MAX_TOLD) {
@@ -1190,11 +1285,13 @@ impl Files {
                 Some("since")
             } else if net.between {
                 Some("between")
-            } else {
-                net.doubt.map(|doubt| match doubt {
+            } else if let Some(doubt) = net.doubt {
+                Some(match doubt {
                     Doubt::Others => "uncertain",
                     Doubt::Moved => "moved",
                 })
+            } else {
+                partial.then_some("partial")
             };
             told.push(Told {
                 did: match (&net.before, &net.after) {
@@ -1205,10 +1302,16 @@ impl Files {
                 now: now.to_string(),
                 restorable: !matches!(why, Some("not_kept" | "blocked")),
                 why,
+                holds: Vec::new(),
                 path,
             });
         }
-        Ok((told, more))
+        keep_only_copies(&mut told, &before, states);
+        Ok(Changed {
+            files: told,
+            more,
+            partial,
+        })
     }
 
     async fn changed_from(
@@ -1216,18 +1319,19 @@ impl Files {
         known: &mut Known,
         chat: &str,
         turn: &str,
-    ) -> anyhow::Result<BTreeMap<String, Net>> {
+    ) -> anyhow::Result<(BTreeMap<String, Net>, bool)> {
         let mut changes = Vec::new();
-        for turn in files::leaving(&self.pool, chat, turn)
+        let turns = files::leaving(&self.pool, chat, turn)
             .await?
-            .unwrap_or_default()
-        {
+            .unwrap_or_default();
+        let partial = files::forgotten(&self.pool, &turns).await?;
+        for turn in turns {
             changes.extend(files::changes_of(&self.pool, chat, &turn).await?);
         }
         if !changes.is_empty() {
             self.look(known, &HashSet::new()).await?;
         }
-        Ok(net(changes))
+        Ok((net(changes), partial))
     }
 
     /// Put the files in `chosen` (a path, and what it was shown to be now)
@@ -1240,7 +1344,7 @@ impl Files {
         chosen: Vec<(String, String)>,
     ) -> anyhow::Result<Restored> {
         let mut known = self.known.lock().await;
-        let mut all = self.changed_from(&mut known, chat, turn).await?;
+        let (mut all, _) = self.changed_from(&mut known, chat, turn).await?;
         let mut wanted = Vec::new();
         let mut skipped = Vec::new();
         for (path, shown) in chosen {
@@ -1336,12 +1440,19 @@ impl Files {
         // Should this be cut short, it is laid on no turn for certain.
         self.crowd();
         let root = self.workspace.clone();
-        let swapped = tokio::task::spawn_blocking(move || swap(&root, &swaps)).await?;
+        let (swapped, aside) = tokio::task::spawn_blocking(move || swap(&root, &swaps)).await?;
+        if !aside.is_empty() {
+            warn!(
+                ?aside,
+                "what was set aside could not be given its name again"
+            );
+        }
         if let Err((path, e)) = swapped {
             warn!(%path, error = format!("{e:#}"), "no file was put back, as one could not be");
             files::forget(&self.pool, chat, &id, &[]).await?;
             return Ok(Restored {
                 skipped: vec![path],
+                aside,
                 ..Restored::default()
             });
         }
@@ -1355,7 +1466,71 @@ impl Files {
             id: Some(id),
             restored,
             skipped,
+            aside,
         })
+    }
+}
+
+/// Leave a file of `told` alone, unless chosen, when it is the last to hold
+/// what one had `before` that is not put back: moved there, say, and its old
+/// place taken since. `states` is the workspace as it is.
+fn keep_only_copies(
+    told: &mut [Told],
+    before: &HashMap<String, State>,
+    states: &BTreeMap<String, Looked>,
+) {
+    /// Files named for one.
+    const MOST: usize = 20;
+    let empty = hash_of(b"");
+    let hash = |state: Option<&State>| match state {
+        Some(State::Kept { hash, .. }) if *hash != empty => Some(hash.clone()),
+        _ => None,
+    };
+    let now = |path: &str| hash(states.get(path).map(|l| &l.state));
+    let was = |path: &str| hash(before.get(path));
+    let listed: HashSet<String> = told.iter().map(|t| t.path.clone()).collect();
+    let mut held: HashMap<String, Vec<String>> = HashMap::new();
+    for path in before.keys() {
+        if let Some(hash) = was(path) {
+            held.entry(hash).or_default().push(path.clone());
+        }
+    }
+    let elsewhere: HashSet<String> = states
+        .iter()
+        .filter(|(path, _)| !listed.contains(*path))
+        .filter_map(|(_, l)| hash(Some(&l.state)))
+        .collect();
+    for t in told.iter_mut() {
+        if let Some(hash) = now(&t.path).filter(|hash| !elsewhere.contains(hash))
+            && let Some(paths) = held.get(&hash)
+        {
+            t.holds = paths.iter().filter(|p| **p != t.path).cloned().collect();
+            t.holds.sort();
+            t.holds.truncate(MOST);
+        }
+    }
+    // One left alone may hold what another does, and may leave what it held
+    // itself to a third: until none changes.
+    loop {
+        let back: HashSet<String> = told
+            .iter()
+            .filter(|t| t.why.is_none())
+            .filter_map(|t| was(&t.path))
+            .collect();
+        let stays: HashSet<String> = told
+            .iter()
+            .filter(|t| t.why.is_some())
+            .filter_map(|t| now(&t.path))
+            .collect();
+        let only = told.iter_mut().find(|t| {
+            t.why.is_none()
+                && !t.holds.is_empty()
+                && now(&t.path).is_some_and(|hash| !back.contains(&hash) && !stays.contains(&hash))
+        });
+        match only {
+            Some(only) => only.why = Some("only_copy"),
+            None => return,
+        }
     }
 }
 
@@ -1479,14 +1654,18 @@ mod tests {
         }
 
         async fn told(&self, turn: &str) -> Vec<(String, &'static str, Option<&'static str>)> {
-            let (told, more) = self.files.told(&self.chat, turn).await.unwrap();
-            assert_eq!(more, 0);
-            told.into_iter().map(|t| (t.path, t.did, t.why)).collect()
+            let told = self.files.told(&self.chat, turn).await.unwrap();
+            assert_eq!(told.more, 0);
+            told.files
+                .into_iter()
+                .map(|t| (t.path, t.did, t.why))
+                .collect()
         }
 
         async fn chosen(&self, turn: &str) -> Vec<(String, String)> {
-            let (told, _) = self.files.told(&self.chat, turn).await.unwrap();
-            told.into_iter()
+            let told = self.files.told(&self.chat, turn).await.unwrap();
+            told.files
+                .into_iter()
                 .filter(|t| t.restorable)
                 .map(|t| (t.path, t.now))
                 .collect()
@@ -1658,6 +1837,116 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn nor_is_it_certain_when_the_wait_is_cut_short_or_looked_into() {
+        let case = Case::new().await;
+        let turn = case.turn();
+        TURN.scope(Arc::clone(&turn), async {
+            before("shell").await;
+            case.write("mine", "1");
+            // Another asks what changed while the approval is waited for.
+            let looked = async {
+                case.write("meanwhile", "1");
+                other_look(&case).await;
+                case.write("still", "1");
+            };
+            while_waiting(looked).await;
+            case.write("between", "1");
+            // Stopped: the wait never ends.
+            let mut wait = Box::pin(while_waiting(std::future::pending::<()>()));
+            let soon = Duration::from_millis(300);
+            assert!(tokio::time::timeout(soon, &mut wait).await.is_err());
+            case.write("owners", "1");
+        })
+        .await;
+        let (_, reply) = case.done(&turn).await;
+        assert_eq!(
+            case.told(&reply).await,
+            [
+                ("between".to_string(), "added", None),
+                ("meanwhile".to_string(), "added", Some("uncertain")),
+                ("mine".to_string(), "added", None),
+                ("owners".to_string(), "added", Some("uncertain")),
+                ("still".to_string(), "added", Some("uncertain")),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn the_only_copy_of_a_file_is_left_alone() {
+        let case = Case::new().await;
+        for name in ["a", "f", "g"] {
+            case.write(name, &format!("what {name} holds"));
+        }
+        case.write("h", "mine");
+        let (_, reply) = case
+            .reply(|case| {
+                let mv = |from: &str, to: &str| {
+                    std::fs::rename(case.path(from), case.path(to)).unwrap();
+                };
+                mv("a", "b");
+                std::fs::create_dir(case.path("data")).unwrap();
+                mv("f", "data/f");
+                mv("g", "g2");
+                case.write("h", "what a holds");
+            })
+            .await;
+        assert!(case.told(&reply).await.iter().all(|t| t.2.is_none()));
+        // The owner takes one's place, and something not followed another's.
+        case.write("a", "the owner's");
+        case.write("f/node_modules/m.js", "x");
+        let told = case.files.told(&case.chat, &reply).await.unwrap().files;
+        let why: Vec<_> = told.iter().map(|t| (t.path.as_str(), t.why)).collect();
+        assert_eq!(
+            why,
+            [
+                ("a", Some("since")),
+                // One copy stays, so the other may go.
+                ("b", Some("only_copy")),
+                ("data/f", Some("only_copy")),
+                ("f", Some("blocked")),
+                ("g", None),
+                ("g2", None),
+                ("h", None),
+            ]
+        );
+        assert_eq!(told[1].holds, ["a"]);
+        assert_eq!(told[5].holds, ["g"]);
+        assert!(told[0].holds.is_empty() && told[4].holds.is_empty());
+    }
+
+    #[tokio::test]
+    async fn what_is_forgotten_of_older_replies_is_told() {
+        let case = Case::new().await;
+        case.write("f", "original");
+        let (asked, first) = case
+            .reply(|case| {
+                case.write("f", "one");
+                case.write("g", "one");
+            })
+            .await;
+        let (_, second) = case.reply(|case| case.write("f", "two")).await;
+        assert!(!case.files.told(&case.chat, &asked).await.unwrap().partial);
+        let pool = &case.files.pool;
+        for (table, turn) in [("file_changes", "turn"), ("conversations", "id")] {
+            let at = if turn == "id" { "created_at" } else { "at" };
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "UPDATE {table} SET {at} = '2020-01-01T00:00:00.000Z' WHERE {turn} = ?1"
+            )))
+            .bind(&first)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+        files::sweep(pool, KEPT_DAYS, &[]).await.unwrap();
+        let told = case.files.told(&case.chat, &asked).await.unwrap();
+        assert!(told.partial);
+        assert_eq!(told.files.len(), 1);
+        assert_eq!(told.files[0].why, Some("partial"));
+        let told = case.files.told(&case.chat, &second).await.unwrap();
+        assert!(!told.partial && told.files[0].why.is_none());
+    }
+
+    #[tokio::test]
     async fn nothing_is_written_over_what_was_not_shown_or_through_a_link() {
         let case = Case::new().await;
         let outside = tempfile::tempdir().unwrap();
@@ -1762,8 +2051,9 @@ mod tests {
                 one("z", None, true),
                 last,
             ];
-            let (path, _) = swap(case.root.path(), &swaps).unwrap_err();
-            assert_eq!(path, "taken");
+            let (swapped, left) = swap(case.root.path(), &swaps);
+            assert_eq!(swapped.unwrap_err().0, "taken");
+            assert!(left.is_empty());
             let now: Vec<_> = case.names();
             let files: Vec<_> = now.iter().filter(|n| !n.starts_with("made/")).collect();
             assert_eq!(files, was.iter().collect::<Vec<_>>());
@@ -1879,11 +2169,11 @@ mod tests {
         let again = Files::new(case.root.path().to_path_buf(), case.files.pool.clone());
         let undone = again.undo(&case.chat, &done.id.unwrap(), &[]).await;
         assert_eq!(undone.unwrap().restored, ["f"]);
-        let (told, _) = again.told(&case.chat, &reply).await.unwrap();
+        let told = again.told(&case.chat, &reply).await.unwrap().files;
         assert_eq!(told.len(), 1, "{told:?}");
         assert_eq!((told[0].path.as_str(), told[0].why), ("f", None));
         // Not a turn of this chat, or of its branch.
-        assert!(again.told("other", &reply).await.unwrap().0.is_empty());
+        assert!(again.told("other", &reply).await.unwrap().files.is_empty());
         conversations::rewind(
             &case.files.pool,
             &case.chat,
@@ -1891,7 +2181,8 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(again.told(&case.chat, &reply).await.unwrap().0.is_empty());
+        let told = again.told(&case.chat, &reply).await.unwrap();
+        assert!(told.files.is_empty());
     }
 
     #[test]

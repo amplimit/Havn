@@ -191,10 +191,14 @@ pub async fn content(pool: &SqlitePool, hash: &str) -> Result<Option<Vec<u8>>> {
 /// Record what reply (or restore) `turn` of `chat` changed.
 pub async fn record(pool: &SqlitePool, chat: &str, turn: &str, changes: &[Change]) -> Result<()> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    // One time for all: they are forgotten together.
+    let at: String = sqlx::query_scalar("SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now')")
+        .fetch_one(&mut *tx)
+        .await?;
     for c in changes {
         sqlx::query(
-            "INSERT INTO file_changes (turn, chat, path, before, after, doubt) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO file_changes (turn, chat, path, before, after, doubt, at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         )
         .bind(turn)
         .bind(chat)
@@ -202,6 +206,7 @@ pub async fn record(pool: &SqlitePool, chat: &str, turn: &str, changes: &[Change
         .bind(c.before.to_string())
         .bind(c.after.to_string())
         .bind(c.doubt.map(Doubt::as_str))
+        .bind(&at)
         .execute(&mut *tx)
         .await?;
     }
@@ -268,10 +273,16 @@ pub async fn restores(pool: &SqlitePool, chat: &str) -> Result<Vec<(String, Stri
 /// Forget changes older than `days`, and the contents nothing needs: no
 /// state, no change, and not `needed` by one not recorded yet.
 pub async fn sweep(pool: &SqlitePool, days: u32, needed: &[String]) -> Result<()> {
-    sqlx::query("DELETE FROM file_changes WHERE at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?1)")
-        .bind(format!("-{days} days"))
-        .execute(pool)
-        .await?;
+    let until: Option<String> = sqlx::query_scalar(
+        "SELECT MAX(at) FROM file_changes \
+         WHERE at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?1)",
+    )
+    .bind(format!("-{days} days"))
+    .fetch_one(pool)
+    .await?;
+    if let Some(until) = until {
+        forget_until(pool, &until).await?;
+    }
     sqlx::query(
         "DELETE FROM file_contents WHERE hash NOT IN ( \
              SELECT hash FROM file_states WHERE hash IS NOT NULL \
@@ -285,15 +296,46 @@ pub async fn sweep(pool: &SqlitePool, days: u32, needed: &[String]) -> Result<()
     Ok(())
 }
 
-/// Forget the oldest tenth of the changes; whether there were any.
+/// Forget the oldest tenth of the changes, and all the same replies did;
+/// whether there were any.
 pub async fn forget_oldest(pool: &SqlitePool) -> Result<bool> {
-    let res = sqlx::query(
-        "DELETE FROM file_changes WHERE id <= (SELECT id FROM file_changes ORDER BY id \
-         LIMIT 1 OFFSET (SELECT COUNT(*) / 10 FROM file_changes))",
+    let until: Option<String> = sqlx::query_scalar(
+        "SELECT at FROM file_changes ORDER BY at \
+         LIMIT 1 OFFSET (SELECT COUNT(*) / 10 FROM file_changes)",
     )
-    .execute(pool)
+    .fetch_optional(pool)
     .await?;
-    Ok(res.rows_affected() > 0)
+    if let Some(until) = &until {
+        forget_until(pool, until).await?;
+    }
+    Ok(until.is_some())
+}
+
+/// Forget the changes recorded up to `until`, and note that they are.
+async fn forget_until(pool: &SqlitePool, until: &str) -> Result<()> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    sqlx::query("DELETE FROM file_changes WHERE at <= ?1")
+        .bind(until)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("UPDATE file_history SET since = MAX(since, ?1)")
+        .bind(until)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Whether what one of the replies among `turns` changed may be forgotten.
+pub async fn forgotten(pool: &SqlitePool, turns: &[String]) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM conversations c, file_history h \
+         WHERE c.role = 'assistant' AND c.created_at <= h.since \
+         AND c.id IN (SELECT value FROM json_each(?1)))",
+    )
+    .bind(serde_json::json!(turns).to_string())
+    .fetch_one(pool)
+    .await?)
 }
 
 /// The turns of chat `chat`'s branch from `turn` to its newest, oldest

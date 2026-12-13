@@ -9,6 +9,7 @@ const agentChat = {
     furtherBack: "That message is further back than this chat shows.",
     otherVersion: "That message is on another version of this chat; wait for the reply, then open it again.",
     noReply: "There is no reply here to answer again.",
+    leftAside: "Something else took their names meanwhile, so these were left beside them: {files}",
     notSent: "The connection was lost: nothing was sent. Try again once it is back.",
     putBackNotSent: "The files were put back, but the connection was lost and nothing was sent. Try again once it is back.",
     tooManyFiles: "error: a message carries up to {max} files",

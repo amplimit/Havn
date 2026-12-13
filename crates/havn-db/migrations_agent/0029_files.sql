@@ -38,6 +38,13 @@ CREATE TABLE file_changes (
     after_hash  TEXT GENERATED ALWAYS AS (iif(after GLOB 'kept:*', substr(after, -64), NULL)) VIRTUAL
 ) STRICT;
 
+-- What replies from before this changed is not known, or not any more.
+CREATE TABLE file_history (
+    since TEXT NOT NULL
+) STRICT;
+
+INSERT INTO file_history (since) VALUES (strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 seconds'));
+
 CREATE INDEX idx_file_changes_turn ON file_changes(turn);
 CREATE INDEX idx_file_changes_chat ON file_changes(chat);
 CREATE INDEX idx_file_changes_at ON file_changes(at);

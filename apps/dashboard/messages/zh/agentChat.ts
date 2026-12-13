@@ -10,6 +10,7 @@ const agentChat = {
     furtherBack: "那条消息比这个聊天显示的范围更早。",
     otherVersion: "那条消息在这个聊天的另一个版本上；请等回复完成后再打开它。",
     noReply: "这里没有可以重新回答的回复。",
+    leftAside: "原来的名字在此期间被占用，以下文件留在了旁边：{files}",
     notSent: "连接断了，消息没有发出。恢复连接后请重试。",
     putBackNotSent: "文件已经还原，但连接断了，消息没有发出。恢复连接后请重试。",
     tooManyFiles: "错误：一条消息最多带 {max} 个文件",

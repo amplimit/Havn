@@ -8,7 +8,7 @@ import {
   api,
   type AgentView,
   type AgentModels,
-  type ChangedFile,
+  type ChangedFiles,
   type ChatCommand,
   type ChatSearch,
   thinkingChoices,
@@ -1239,8 +1239,7 @@ function Chat({ id }: { id: string }) {
 
   // The files the replies that leave the chat changed, asked about.
   const [filesAsked, setFilesAsked] = useState<{
-    files: ChangedFile[];
-    more: number;
+    changed: ChangedFiles;
     refused: string[];
     answer: (a: FilesAnswer) => void;
   } | null>(null);
@@ -1270,7 +1269,7 @@ function Chat({ id }: { id: string }) {
     };
     try {
       for (let refused: string[] = []; ; ) {
-        let told: { files: ChangedFile[]; more: number };
+        let told: ChangedFiles;
         try {
           told = await api.chats.changedFiles(id, of, turn);
         } catch (e) {
@@ -1279,7 +1278,7 @@ function Chat({ id }: { id: string }) {
           return sendable(false);
         }
         if (told.files.length === 0 || !here()) return sendable(false);
-        const chosen = await new Promise<FilesAnswer>((answer) => setFilesAsked({ ...told, refused, answer }));
+        const chosen = await new Promise<FilesAnswer>((answer) => setFilesAsked({ changed: told, refused, answer }));
         setFilesAsked(null);
         if (chosen === null || !sendable(false)) return false;
         if (chosen.length === 0) return true;
@@ -1288,6 +1287,9 @@ function Chat({ id }: { id: string }) {
           turn,
           files: chosen.map(({ path, now }) => ({ path, now })),
         });
+        if (done.aside.length > 0 && here()) {
+          pushBubble("system", t("notice.leftAside", { files: done.aside.join(", ") }));
+        }
         if (done.id) {
           if (here()) pushBubble("system", "", { restored: { chat: of, id: done.id, files: done.restored } });
           return sendable(true);
@@ -1876,8 +1878,7 @@ function Chat({ id }: { id: string }) {
 
         {filesAsked && (
           <RestoreFilesDialog
-            files={filesAsked.files}
-            more={filesAsked.more}
+            changed={filesAsked.changed}
             refused={filesAsked.refused}
             onAnswer={filesAsked.answer}
           />

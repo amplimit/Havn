@@ -206,7 +206,9 @@ pub async fn changed_files(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let agent = crate::api::agents::resolve_agent(&id, &user, &state).await?;
     if agent.owner_id != user.id {
-        return Ok(Json(serde_json::json!({ "files": [], "more": 0 })));
+        return Ok(Json(serde_json::json!({
+            "files": [], "more": 0, "partial": false
+        })));
     }
     let told = crate::api::agents::agent_data(
         &state,

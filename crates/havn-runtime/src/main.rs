@@ -5217,14 +5217,14 @@ async fn answer_data_request(req: DataRequest, ctx: &Ctx) -> DataResponse {
                     conversations::existing_chat(&ctx.pool, &channel_id, Some(&conversation))
                         .await
                         .map_err(|e| e.to_string())?;
-                let (files, more) = match (chat, snapshots::files()) {
+                let changed = match (chat, snapshots::files()) {
                     (Some(chat), Some(files)) => files
                         .told(&chat, &turn)
                         .await
                         .map_err(|e| format!("{e:#}"))?,
-                    _ => (Vec::new(), 0),
+                    _ => snapshots::Changed::default(),
                 };
-                Ok(serde_json::json!({ "files": files, "more": more }))
+                serde_json::to_value(changed).map_err(|e| e.to_string())
             }
             DataQuery::Restores {
                 channel_id,
