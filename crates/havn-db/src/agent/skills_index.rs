@@ -108,6 +108,34 @@ pub async fn put(db: impl sqlx::SqliteExecutor<'_>, skill: Installed<'_>) -> Res
     Ok(res.rows_affected() > 0)
 }
 
+/// [`put`] `skill`, one of the workspace's `installed`. Given another name
+/// where it is, it stays the skill it was, with its uses and pin.
+pub async fn put_among(
+    db: &mut sqlx::SqliteConnection,
+    skill: Installed<'_>,
+    installed: &[Installed<'_>],
+) -> Result<bool> {
+    let before: Option<String> = sqlx::query_scalar(
+        "SELECT name FROM skills_index \
+         WHERE dir = ?1 AND source = 'workspace' AND archived_at IS NULL \
+           AND unusable IS NOT ?2 \
+           AND NOT EXISTS (SELECT 1 FROM skills_index WHERE name = ?3)",
+    )
+    .bind(skill.dir)
+    .bind(GONE)
+    .bind(skill.name)
+    .fetch_optional(&mut *db)
+    .await?;
+    if let Some(before) = before.filter(|b| installed.iter().all(|s| s.name != *b)) {
+        sqlx::query("UPDATE skills_index SET name = ?1 WHERE name = ?2")
+            .bind(skill.name)
+            .bind(before)
+            .execute(&mut *db)
+            .await?;
+    }
+    put(&mut *db, skill).await
+}
+
 /// Make the index say what the workspace's `skills/` holds: `installed`,
 /// and the directories whose skill cannot be used. A skill in neither is
 /// not used, and keeps its uses and pin for when it is back.
@@ -118,26 +146,7 @@ pub async fn sync(
 ) -> Result<()> {
     let mut tx = pool.begin().await?;
     for skill in installed {
-        // One given another name where it is stays the skill it was.
-        let before: Option<String> = sqlx::query_scalar(
-            "SELECT name FROM skills_index \
-             WHERE dir = ?1 AND source = 'workspace' AND archived_at IS NULL \
-               AND unusable IS NOT ?2 \
-               AND NOT EXISTS (SELECT 1 FROM skills_index WHERE name = ?3)",
-        )
-        .bind(skill.dir)
-        .bind(GONE)
-        .bind(skill.name)
-        .fetch_optional(&mut *tx)
-        .await?;
-        if let Some(before) = before.filter(|b| installed.iter().all(|s| s.name != *b)) {
-            sqlx::query("UPDATE skills_index SET name = ?1 WHERE name = ?2")
-                .bind(skill.name)
-                .bind(before)
-                .execute(&mut *tx)
-                .await?;
-        }
-        put(&mut *tx, *skill).await?;
+        put_among(&mut tx, *skill, installed).await?;
     }
     let rows: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(
         "SELECT name, dir, unusable FROM skills_index \
@@ -146,7 +155,8 @@ pub async fn sync(
     .fetch_all(&mut *tx)
     .await?;
     for (name, dir, unusable) in rows {
-        if installed.iter().any(|s| s.name == name) {
+        // What is in the directory of one that is gone is another skill.
+        if installed.iter().any(|s| s.name == name) || unusable.as_deref() == Some(GONE) {
             continue;
         }
         let why = problems
@@ -163,6 +173,16 @@ pub async fn sync(
     }
     tx.commit().await?;
     Ok(())
+}
+
+/// The directory the index last had skill `name` in.
+pub async fn dir_of(pool: &SqlitePool, name: &str) -> Result<Option<String>> {
+    let dir: Option<Option<String>> =
+        sqlx::query_scalar("SELECT dir FROM skills_index WHERE name = ?1 AND archived_at IS NULL")
+            .bind(name)
+            .fetch_optional(pool)
+            .await?;
+    Ok(dir.flatten())
 }
 
 /// Whether the index holds a skill `name` that is not archived, used or not.

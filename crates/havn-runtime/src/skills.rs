@@ -247,6 +247,23 @@ pub enum Found<'a> {
 }
 
 impl Skills {
+    /// Index `skill`, in directory `dir`, as one of these.
+    pub async fn index(
+        &self,
+        pool: &SqlitePool,
+        dir: &str,
+        skill: &LoadedSkill,
+    ) -> Result<(), havn_db::DbError> {
+        let all: Vec<Installed<'_>> = self
+            .installed
+            .iter()
+            .map(|(dir, skill)| skill.installed(dir))
+            .collect();
+        let mut db = pool.acquire().await?;
+        skills_index::put_among(&mut db, skill.installed(dir), &all).await?;
+        Ok(())
+    }
+
     pub fn find(&self, name: &str) -> Found<'_> {
         if let Some((dir, skill)) = self.installed.iter().find(|(_, s)| s.name == name) {
             Found::In(dir, skill)
@@ -500,10 +517,6 @@ impl Library {
             let from = workspace.join("skills").join(dir);
             let now = match read_skill(&from.join("SKILL.md")) {
                 Ok(now) => now,
-                // Gone already.
-                Err(Unusable::Unread(e)) if e.kind() == std::io::ErrorKind::NotFound => {
-                    return Ok(());
-                }
                 Err(why) => return Err(std::io::Error::other(why.to_string())),
             };
             if (&now.name, &now.description, &now.body)

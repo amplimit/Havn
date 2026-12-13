@@ -670,7 +670,19 @@ mod tests {
         .unwrap();
         assert!(archive_skill(&bridge, after).await.is_err());
         assert!(ws.path().join("skills/swap").exists());
-        for taken in ["after", "swap"] {
+        // Nor is one retired that is no longer where it was.
+        library.refresh(ws.path(), &pool).await.unwrap();
+        let judged = skills_index::list_curatable(&pool, 9).await.unwrap();
+        let after = judged.iter().find(|s| s.name == "after").unwrap();
+        std::fs::rename(
+            ws.path().join("skills/swap"),
+            ws.path().join("skills/moved"),
+        )
+        .unwrap();
+        library.refresh(ws.path(), &pool).await.unwrap();
+        assert!(archive_skill(&bridge, after).await.is_err());
+        assert!(skills_index::holds(&pool, "after").await.unwrap());
+        for taken in ["after", "moved"] {
             let merged = write_umbrella(&pool, ws.path(), taken, "d", "b", &[]).await;
             assert!(merged.is_err(), "{taken}");
         }

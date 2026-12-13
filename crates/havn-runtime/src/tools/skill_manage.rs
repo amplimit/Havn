@@ -164,18 +164,20 @@ impl Tool for SkillManageTool {
 }
 
 async fn set_pinned(ctx: &ToolCtx, name: &str, pinned: bool) -> ToolResult {
-    if let Err(e) = validate_name(name) {
-        return ToolResult::Error(e);
-    }
     let skills = match skills::load_workspace(&ctx.workspace_dir).await {
         Ok(skills) => skills,
         Err(e) => return ToolResult::Error(format!("reading the skills: {e}")),
     };
-    let Found::In(dir, skill) = skills.find(name) else {
-        return ToolResult::Error(format!("skill {name:?} not found"));
+    let (dir, skill) = match skills.find(name) {
+        Found::In(dir, skill) => (dir, skill),
+        Found::Other(other) => return ToolResult::Error(holds_another(name, other)),
+        Found::Unusable(why) => {
+            return ToolResult::Error(format!("`skills/{name}/` cannot be used: {why}"));
+        }
+        Found::Nowhere => return ToolResult::Error(format!("skill {name:?} not found")),
     };
     // One put there this turn is not indexed yet.
-    if let Err(e) = skills_index::put(&ctx.agent_db, skill.installed(dir)).await {
+    if let Err(e) = skills.index(&ctx.agent_db, dir, skill).await {
         return ToolResult::Error(format!("indexing {name:?} failed: {e}"));
     }
     match skills_index::set_pinned(&ctx.agent_db, name, pinned).await {
@@ -206,6 +208,10 @@ fn validate_name(name: &str) -> Result<(), String> {
         return Err("name must be kebab-case: lowercase letters, digits, '-' or '_' only".into());
     }
     Ok(())
+}
+
+fn holds_another(dir: &str, name: &str) -> String {
+    format!("`skills/{dir}/` holds the skill {name:?}; give that name")
 }
 
 fn skill_dir(workspace: &Path, name: &str) -> PathBuf {
@@ -331,7 +337,7 @@ async fn create(
     if let Err(e) = fs::write(&path, &content).await {
         return ToolResult::Error(format!("writing SKILL.md: {e}"));
     }
-    if let Err(e) = skills_index::put(&ctx.agent_db, skill.installed(name)).await {
+    if let Err(e) = skills.index(&ctx.agent_db, name, &skill).await {
         warn!(name, error = %e, "skill written but FTS index update failed");
     }
     info!(name, "skill created");
@@ -348,9 +354,6 @@ async fn update(
     version: Option<&str>,
     triggers: Option<&[String]>,
 ) -> ToolResult {
-    if let Err(e) = validate_name(name) {
-        return ToolResult::Error(e);
-    }
     if description.is_some_and(|d| d.trim().is_empty()) {
         return ToolResult::Error("description must be non-empty".into());
     }
@@ -363,7 +366,8 @@ async fn update(
         Found::Unusable(why) => {
             return ToolResult::Error(format!("existing SKILL.md is malformed: {why}"));
         }
-        Found::Other(_) | Found::Nowhere => {
+        Found::Other(other) => return ToolResult::Error(holds_another(name, other)),
+        Found::Nowhere => {
             return ToolResult::Error(format!("skill {name:?} does not exist"));
         }
     };
@@ -398,7 +402,7 @@ async fn update(
     if let Err(e) = fs::write(&path, &content).await {
         return ToolResult::Error(format!("writing SKILL.md: {e}"));
     }
-    if let Err(e) = skills_index::put(&ctx.agent_db, skill.installed(dir)).await {
+    if let Err(e) = skills.index(&ctx.agent_db, dir, &skill).await {
         warn!(name, error = %e, "skill updated but FTS index update failed");
     }
     info!(name, "skill updated");
@@ -406,9 +410,6 @@ async fn update(
 }
 
 async fn delete(ctx: &ToolCtx, name: &str) -> ToolResult {
-    if let Err(e) = validate_name(name) {
-        return ToolResult::Error(e);
-    }
     let skills = match skills::load_workspace(&ctx.workspace_dir).await {
         Ok(skills) => skills,
         Err(e) => return ToolResult::Error(format!("reading the skills: {e}")),
@@ -418,7 +419,19 @@ async fn delete(ctx: &ToolCtx, name: &str) -> ToolResult {
     let dir = match skills.find(name) {
         Found::In(dir, _) => Some(dir),
         Found::Unusable(_) => Some(name),
-        Found::Other(_) | Found::Nowhere => None,
+        Found::Other(other) => return ToolResult::Error(holds_another(name, other)),
+        Found::Nowhere => {
+            // Broken since the index had it, in a directory of another name.
+            if let Ok(Some(dir)) = skills_index::dir_of(&ctx.agent_db, name).await
+                && let Found::Unusable(why) = skills.find(&dir)
+            {
+                return ToolResult::Error(format!(
+                    "`skills/{dir}/`, where {name:?} was, cannot be used ({why}); to delete \
+                     it, give the name {dir:?}"
+                ));
+            }
+            None
+        }
     };
     if let Some(dir) = dir
         && let Err(e) = fs::remove_dir_all(skill_dir(&ctx.workspace_dir, dir)).await
@@ -637,7 +650,10 @@ mod tests {
         ] {
             let input = json!({"action": action, "name": name, "description": "x", "body": "y"});
             let r = tool.execute(&ctx, input).await;
-            assert!(action == "delete" || r.is_error(), "{action} {name}");
+            assert!(
+                (action, name) == ("delete", "tea") || r.is_error(),
+                "{action} {name}"
+            );
             let kept = |dir: &Path| std::fs::read_to_string(dir.join("SKILL.md")).unwrap();
             assert!(kept(&brew).contains("body of puer"), "{action} {name}");
             assert!(kept(&cup).contains("body of mug"), "{action} {name}");
@@ -650,6 +666,47 @@ mod tests {
             assert!(!r.is_error(), "{action}: {}", r.text());
         }
         assert!(!brew.exists());
+    }
+
+    #[tokio::test]
+    async fn a_skill_of_any_name_is_managed_by_it_and_keeps_its_pin_when_renamed() {
+        let ctx = ctx().await;
+        let tool = SkillManageTool;
+        let dir = ctx.workspace_dir.join("skills/code-review");
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |text: &str| std::fs::write(dir.join("SKILL.md"), text).unwrap();
+        write("---\nname: Code Review\ndescription: d\n---\nbody");
+        let run = |input: Value| tool.execute(&ctx, input);
+        for action in ["update", "delete", "pin"] {
+            let r = run(json!({"action": action, "name": "code-review", "body": "x"})).await;
+            assert!(r.is_error() && r.text().contains("Code Review"), "{action}");
+        }
+        let r = run(json!({"action": "pin", "name": "Code Review"})).await;
+        assert!(!r.is_error(), "{}", r.text());
+        let r = run(json!({"action": "update", "name": "Code Review", "body": "new"})).await;
+        assert!(!r.is_error(), "{}", r.text());
+
+        // Renamed and changed within one turn, before the next look.
+        write("---\nname: review\ndescription: d\n---\nbody");
+        let r = run(json!({"action": "update", "name": "review", "body": "newer"})).await;
+        assert!(!r.is_error(), "{}", r.text());
+        let rows = skills_index::list_all_active(&ctx.agent_db, 9)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].pinned && rows[0].name == "review", "{rows:?}");
+
+        // Broken: not said to be deleted while its files stay.
+        write("broken");
+        let r = run(json!({"action": "delete", "name": "review"})).await;
+        assert!(
+            r.is_error() && r.text().contains("code-review"),
+            "{}",
+            r.text()
+        );
+        let r = run(json!({"action": "delete", "name": "code-review"})).await;
+        assert!(!r.is_error(), "{}", r.text());
+        assert!(!dir.exists());
     }
 
     #[tokio::test]
