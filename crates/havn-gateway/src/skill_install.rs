@@ -134,7 +134,10 @@ impl Package {
                     package.left_out += 1;
                     continue;
                 }
-                let path = entry.name().to_string();
+                let path = entry
+                    .name()
+                    .map_err(|_| "a file's name is not text".to_string())?
+                    .into_owned();
                 package.add(&path, mode & 0o111 != 0, entry)?;
             }
         } else if bytes.starts_with(&[0x1f, 0x8b]) {
@@ -355,7 +358,7 @@ pub fn stage(
         .enumerate()
         .map(|(index, found)| view(index, found, &installed))
         .collect();
-    let id = uuid::Uuid::new_v4().to_string();
+    let id = uuid::Uuid::now_v7().to_string();
     let kept = Staged {
         id: id.clone(),
         user,
@@ -747,8 +750,7 @@ pub fn source(given: &str) -> Result<Source, String> {
         .path_segments()
         .map(|s| s.filter(|s| !s.is_empty()).map(decoded).collect())
         .unwrap_or_default();
-    let of = |path: &[String]| path.iter().map(String::as_str).collect::<Vec<_>>();
-    let path = of(&path);
+    let path: Vec<&str> = path.iter().map(String::as_str).collect();
     let archive = |base: &[&str], middle: &[&str], within: &[&str]| {
         let mut to = url.clone();
         to.set_query(None);
