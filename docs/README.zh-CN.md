@@ -517,7 +517,7 @@ Look at the diff first. Check that every change has a test.
 - **`skill_manage`** 让 Agent 创建、更新、删除、列出、置顶和取消置顶自己的技能。它写入 `skills/<name>/SKILL.md`（名称由小写字母、数字、`-` 和 `_` 组成，最长 64 个字符）并立即建立索引，因此新技能从下一条消息起即可被匹配；删除操作会移除目录及其索引条目。Agent 在拥有 `permissions.can_install_skills`（默认开启）时获得该工具；没有该权限时，工作区中的技能仍会被读取。
 - **在 Dashboard 中安装技能**（Agent 的**技能**页面，供其所有者使用，需开启 `permissions.can_install_skills`）：拖入或选择一个文件，或填写一个地址。文件可以是 `.md`（当作 `SKILL.md`）、`.zip` 或 `.tar.gz`，最大 25 MB。地址必须是公网的 https 地址，可以指向这样的文件，也可以是 GitHub、GitLab、Gitea 或 Forgejo 上的仓库或其中的文件夹，按其网页地址填写（`https://github.com/<owner>/<repository>/tree/<branch>/<folder>`；名称中带 `/` 的分支无法与文件夹区分）。网关下载托管方为它生成的归档，不使用 git，且只从公网地址下载。安装前会先展示其中的内容：每个 `SKILL.md` 的纯文本，以及它的文件列表；然后安装勾选的那些，内容与展示的一致，从下一条消息起生效。没有名称或描述的技能可以在那里补上。同名的技能只有在勾选后才会被替换，旧的会移到工作区的 `.archive/` 中；在那里删除的技能也是如此。Havn 没有技能商店。**只安装你信任的技能：**技能的文本会进入 Agent 的提示词，Agent 也可能运行它的脚本，在其沙箱中，带着它的网络访问和密钥。
 - **手动安装技能**：将技能目录复制到工作区的 `skills/` 中（默认为网关所属用户的 `~/.local/share/havn/agents/<agent-id>/workspace/skills/`，位于 `workspace_root` 下），将其属主设为工作区的属主（`chown -R --reference=<workspace> <workspace>/skills/<name>`），它从下一条消息起生效。删除该目录即停用该技能；其使用次数和置顶状态会保留，待它回来时恢复，在同一目录中改名时也是如此。
-- **提供给每个 Agent 的技能。**网关的运营者把 `shared-skills/skills/` 中的技能提供给每个 Agent；该目录位于网关数据库所在的目录中（默认为 `~/.local/share/havn/`）。可以在 Dashboard 的**技能**页面（在侧边栏中）按上述方式安装，也可以手动放入，且须所有人可读（`chmod -R a+rX`）。请修改 `shared-skills/` 中的内容，不要更换该目录本身：正在运行的 Agent 沿用启动时的那一个。每个 Agent 对该目录都只有读权限：既不会修改这些技能，也不会归档它们。若 Agent 自己也有同名的技能，则使用提供给每个 Agent 的那一个，Agent 的页面会说明这一点。
+- **提供给每个 Agent 的技能。**网关的运维者把 `shared-skills/skills/` 中的技能提供给每个 Agent；该目录位于网关数据库所在的目录中（默认为 `~/.local/share/havn/`）。可以在 Dashboard 的**技能**页面（在侧边栏中）按上述方式安装，也可以手动放入，且须所有人可读（`chmod -R a+rX`）。请修改 `shared-skills/` 中的内容，不要更换该目录本身：正在运行的 Agent 沿用启动时的那一个。每个 Agent 对该目录都只有读权限：既不会修改这些技能，也不会归档它们。若 Agent 自己也有同名的技能，则使用提供给每个 Agent 的那一个，Agent 的页面会说明这一点。
 - **技能规则。**`shared-skills/rules.toml` 规定 Agent 可以使用哪些技能：
 
   ```toml
@@ -539,7 +539,7 @@ Look at the diff first. Check that every change has a test.
 
   每一项只能有 `sha256`、`name` 和 `source` 中的一个；其他地方的镜像属于另一个来源。请先在旁边写好文件，再改名替换，因为空文件等于没有规则；Dashboard 会重写整个文件，不保留注释。
 
-  安装技能时会检查这些规则，每个 Agent 查看自己的技能时也会检查，因此对复制到工作区的技能和 Agent 自己写的技能同样有效。技能页面会显示每个技能的哈希。哈希只能识别完全相同的副本：`SKILL.md` 中改动一个字母就会得到另一个哈希，旁边的文件则不计入。规则使技能不进入 Agent 的提示词；它不是沙箱，能访问文件或 shell 的 Agent 仍然可以读取该文件。当 `rules.toml` 无法读取、是一个链接，或 Agent 那里没有 `shared-skills/` 时，Agent 不使用自己的任何技能，也不能安装任何技能，直到它可以读取。两者都从每个 Agent 的下一条消息起生效。在启用 `trust_header` 的网关上，没有高于各团队的账号，因此 Dashboard 只显示它们，修改要在主机上进行；在其他网关上可以通过 Dashboard 修改（`GET /skills`、`PUT /skills/rules`），审计为 `shared_skill.installed`、`shared_skill.removed` 和 `skill_rules.updated`。
+  安装技能时会检查这些规则，每个 Agent 查看自己的技能时也会检查，因此对复制到工作区的技能和 Agent 自己写的技能同样有效。技能页面会显示每个技能的哈希。哈希只能识别完全相同的副本：`SKILL.md` 中改动一个字母就会得到另一个哈希，旁边的文件则不计入。规则使技能不进入 Agent 的提示词；它不是沙箱，能访问文件或 shell 的 Agent 仍然可以读取该文件。当 `rules.toml` 无法读取、是一个链接，或 Agent 那里没有 `shared-skills/` 时，Agent 不使用自己的任何技能，也不能安装任何技能，直到它可以读取。对规则和提供给每个 Agent 的技能的改动，都从每个 Agent 的下一条消息起生效。在启用 `trust_header` 的网关上，没有高于各团队的账号，因此 Dashboard 只显示它们，修改要在主机上进行；在其他网关上可以通过 Dashboard 修改（`GET /skills`、`PUT /skills/rules`），审计为 `shared_skill.installed`、`shared_skill.removed` 和 `skill_rules.updated`。
 - **整理器。**每 7 天，在 Agent 已有 2 小时没有收到消息时，整理器会执行一轮：将 90 天内既未使用也未修改、且使用次数少于 5 次的技能归档，移动到工作区的 `.archive/` 中（放回 `skills/` 下的技能会重新启用）；然后请模型给出合并重叠技能的方案，写入每个合并后的技能，并归档被合并的技能。置顶的技能不参与这两步。每轮都会在工作区的 `.curator/` 中写入一份报告。
 - Dashboard 中 Agent 的**技能**页面列出其活跃和已归档的技能及其使用次数和最近使用时间，可以置顶和取消置顶（`POST /agents/{id}/skills/{name}/pin` 和 `/unpin`，需 Agent 正在运行），并展示整理器的报告。
 
@@ -969,7 +969,7 @@ Agent 只能通过 `[[bindings]]` 绑定给它的渠道账号发送消息。若�
 
 在 Dashboard 聊天中，可以编辑消息，也可以重新生成回复。两者都会开启一个分支：该点之后的消息仍保存在它们自己的分支上，消息下方的 `‹ 2/3 ›` 用于在不同版本之间切换，Agent 只能看到屏幕上显示的分支。在渠道对话中，`/retry`（或 `/retry@botname`）会重新回复最后一条消息。分支不会撤销工具已经做过的事：已发送的消息和已保存的记忆都会保留。对于文件，则会询问所有者。
 
-在那里编辑消息或重新生成回复时，如果被替换的回复改动过工作区中的文件（无论用的是哪个工具），页面会列出这些文件，由所有者选择全部或部分恢复，或者保留。只被这些回复改动过的文件默认勾选。以下文件默认不勾选，因为无法判断是谁改动的：此后或在其中两个回复之间又被改动过的文件；在有其他工作同时进行时被改动的文件（另一个使用了工具的轮次、整理器、正在等待的审批）；`SOUL.md`、`HEARTBEAT.md` 和 `skills/` 中的文件，因为 Dashboard 也会写入它们；以及修改时间早于回复的文件，它可能是从未被跟踪的文件夹移到这里的，或是带着旧日期解压出来的。如果某个文件是唯一还保留着另一个不恢复的文件的内容、或并非由这些回复写入的内容的文件，它也不会默认勾选，例如你修改过的草稿被后来的回复改了名。若其中一些回复早于所保留的记录，页面会说明，且不勾选任何文件。所选文件要么全部恢复，要么都不恢复：只要有一个在列出之后被改动过，或无法写入，就什么都不恢复，页面会重新询问。恢复了什么会记录在聊天中，30 天内可以在那里撤销。为此，运行时会在使用了可能写入的工具的轮次前后，把工作区文件最后一次见到的内容保存在 Agent 的数据库中，Agent 的工具无法触及：单个文件最大 5 MB，合计（压缩后）100 MB；它们此前的内容再占同样的额度，最旧的先被遗忘。超出限制的文件会被列出，但无法恢复。不跟踪的有：超过 20,000 个文件的工作区；链接；名称不是 UTF-8 的文件；文件夹的权限，以及空文件夹；`.git`、`.havn`、`.cache`、`node_modules`、`venv`、`.venv`、`__pycache__` 和带有 `CACHEDIR.TAG` 标记的文件夹；Agent 的 inbox、`.archive/` 和 `.curator/`；工作区之外的文件；命令留在后台的进程在其回复之后所做的事（除非那时有另一个轮次在运行）；以及聊天应用中的 `/retry` 和 `/undo`，它们会保留文件。回复改动了什么会保留 30 天。在此之前，已删除文件（例如 `.env`）的内容仍在 Agent 的数据库中，即使其聊天已被删除；在数据库文件尚未覆盖的部分中也是如此；在备份中则与备份保留得一样久。
+在 Dashboard 聊天中编辑消息或重新生成回复时，如果被替换的回复改动过工作区中的文件（无论用的是哪个工具），页面会列出这些文件，由所有者选择全部或部分恢复，或者保留。只被这些回复改动过的文件默认勾选。以下文件默认不勾选，因为无法判断是谁改动的：此后或在其中两个回复之间又被改动过的文件；在有其他工作同时进行时被改动的文件（另一个使用了工具的轮次、整理器、正在等待的审批）；`SOUL.md`、`HEARTBEAT.md` 和 `skills/` 中的文件，因为 Dashboard 也会写入它们；以及修改时间早于回复的文件，它可能是从不受跟踪的文件夹移到这里的，或是带着旧日期解压出来的。如果某个文件是唯一还保留着另一个不恢复的文件的内容、或并非由这些回复写入的内容的文件，它也不会默认勾选，例如你修改过的草稿被后来的回复改了名。若其中一些回复早于所保留的记录，页面会说明，且不勾选任何文件。所选文件要么全部恢复，要么都不恢复：只要有一个在列出之后被改动过，或无法写入，就什么都不恢复，页面会重新询问。恢复了什么会记录在聊天中，30 天内可以在那里撤销。为此，运行时会在使用了可能写入的工具的轮次前后，把工作区文件最后一次见到的内容保存在 Agent 的数据库中，Agent 的工具无法触及：单个文件最大 5 MB，合计（压缩后）100 MB；它们此前的内容再占同样的额度，最旧的先被遗忘。超出限制的文件会被列出，但无法恢复。不跟踪的有：超过 20,000 个文件的工作区；链接；名称不是 UTF-8 的文件；文件夹的权限，以及空文件夹；`.git`、`.havn`、`.cache`、`node_modules`、`venv`、`.venv`、`__pycache__` 和带有 `CACHEDIR.TAG` 标记的文件夹；Agent 的 inbox、`.archive/` 和 `.curator/`；工作区之外的文件；命令留在后台的进程在其回复之后所做的事（除非那时有另一个轮次在运行）；以及聊天应用中的 `/retry` 和 `/undo`，它们会保留文件。回复改动了什么会保留 30 天。在此之前，已删除文件（例如 `.env`）的内容仍在 Agent 的数据库中，即使其聊天已被删除；在数据库文件尚未覆盖的部分中也是如此；在备份中则与备份保留得一样久。
 
 <a id="chat-titles"></a>
 ### 聊天标题
@@ -1051,6 +1051,7 @@ max_mb = 20                                    # 默认值：发送的视频最�
 
 请选择接受视频的 OpenRouter 或 Gemini 模型：OpenRouter 的模型以 `video_url` data URL 的形式收到视频，Gemini 的模型以内联数据收到，而 Gemini 的 API 每个请求最多接受 20 MB 内联数据（含 base64 编码），因此 `gemini:` 模型最多收到约 15 MB 的视频，更大的会被拒绝（经由 OpenRouter 访问同一模型则可用满 `max_mb`）；其他提供方的模型会被拒绝。超出 1 到 30 范围的 `max_mb` 会被限制在该范围内，并在读取配置时给出警告。该模型必须已列出并允许该 Agent 使用。此配置节无需重启即可生效。
 
+<a id="pictures"></a>
 ### 图片
 
 设置了 `[images]` 时，Agent 会获得一个由网关代为运行的 `generate_image` 工具：Agent 描述一张图片，还可以指定工作区中的一张图片加以修改（PNG、JPEG 或 WebP，最大 15 MB，读取方式与 `transcribe` 读取文件相同），以及形状和名称；网关让 `[images]` 的模型生成图片，放入工作区的 `images/`，并发送到 Agent 正在回复的对话中（在定时任务中只保存）。Agent 不持有任何密钥，它自己的模型也不必会生成图片。
@@ -1061,9 +1062,9 @@ model   = "openrouter:google/gemini-nano-banana-3"  # provider:model
 per_day = 20                                        # 默认值：一个 Agent 每天（UTC）生成的图片数
 ```
 
-提供方可以是 `openrouter`、`openai` 或 `gemini`，使用 Agent 所有者的凭据；也可以是 `api = "openai"` 且提供 `/images/generations` 的 `[llm.endpoints]` 服务器，例如 LocalAI、SGLang 或 vLLM-Omni；要修改图片，它还须支持以 `image[]` 携带图片的 `/images/edits`，并非所有服务器都支持。该模型不回复聊天，因此不必列在 `[[llm.models]]` 中；策略的 `allowed_models` 若列出了模型，则也须列出它。图片按张计价，token 预算难以反映，因此一个 Agent 每天最多生成 `per_day` 张，同一用户的各 Agent 一次只生成一张，用量页面也会单独计数。提供方报告的一张图片所用的 token 计入 Agent 的每日 token 预算和凭据的上限。提供方因内容、请求或凭据而拒绝的，不计为一张图片；因其他原因没有得到的（超过 280 秒、代理放弃等待、应答中没有图片）则计入，因为可能已经产生费用。每张图片都以 `image.generated` 记入审计日志，附带其路径，但不包括描述。策略权限 `can_generate_images`（Agent 设置页面上的 "make pictures"）可移除该工具，在多用户模式下角色也可以禁止它；未设置它的策略沿用 `can_transcribe` 的值，进而沿用 `can_fetch_web` 的值。针对 `file_read` 的规则适用于它所修改的图片；在他人的对话中，它在运行前等待所有者。图片凭该工具自己的许可发送到对话中，即使那里禁用了 `send_file`；停止回复不会停止正在生成的图片。此配置节无需重启即可生效；在添加它之前启动的 Agent，会在下次启动时获得该工具。
+提供方可以是 `openrouter`、`openai` 或 `gemini`，使用 Agent 所有者的凭据；也可以是 `api = "openai"` 且提供 `/images/generations` 的 `[llm.endpoints]` 服务器，例如 LocalAI、SGLang 或 vLLM-Omni；要修改图片，它还须支持以 `image[]` 携带图片的 `/images/edits`，并非所有服务器都支持。该模型不回复聊天，因此不必列在 `[[llm.models]]` 中；策略的 `allowed_models` 若列出了模型，则也须列出它。图片按张计价，token 预算难以反映，因此一个 Agent 每天最多生成 `per_day` 张，同一用户的各 Agent 一次只生成一张，用量页面也会单独计数。提供方报告的一张图片所用的 token 计入 Agent 的每日 token 预算和凭据的上限。提供方因内容、请求或凭据而拒绝的，不计为一张图片；因其他原因没有得到的（超过 280 秒、代理放弃等待、应答中没有图片）则计入，因为可能已经产生费用。每张图片都以 `image.generated` 记入审计日志，附带其路径，但不包括描述。策略权限 `can_generate_images`（Agent 设置页面上的 "make pictures"）可移除该工具，在多用户模式下角色也可以禁止它；未设置它的策略沿用 `can_transcribe` 的值，若后者也未设置，则沿用 `can_fetch_web` 的值。针对 `file_read` 的规则适用于它所修改的图片；在他人的对话中，它在运行前等待所有者。图片凭该工具自己的许可发送到对话中，即使那里禁用了 `send_file`；停止回复不会停止正在生成的图片。此配置节无需重启即可生效；在添加它之前启动的 Agent，会在下次启动时获得该工具。
 
-Dashboard 的**媒体**页面显示 `[images]`、`[transcription]` 和 `[video]`，把它们写入 config.toml（文件的其余部分保持不变），可以移除其中一个，也可以用你的凭据各试一次（转写服务则使用网关的密钥）：一张小图片、一秒钟的提示音、两秒钟的红色视频。它不会写入以 `HAVN_` 开头的 `api_key_env`，那些变量属于网关自己。启用 `trust_header` 时它只显示这些配置，且不显示转写服务的地址和变量名，因为它们属于运营者。其背后的接口是 `GET /settings/media`、`PUT /settings/media/{images|transcription|video}` 加上 `{"version": ..., "set": {...} | null}`（审计为 `settings.media.changed`），以及 `POST /settings/media/{...}/check` 加上 `{"version": ...}`。
+Dashboard 的**媒体**页面显示 `[images]`、`[transcription]` 和 `[video]`，把它们写入 config.toml（文件的其余部分保持不变），可以移除其中一个，也可以用你的凭据各试一次（转写服务则使用网关的密钥）：一张小图片、一秒钟的提示音、两秒钟的红色视频。它不会写入以 `HAVN_` 开头的 `api_key_env`，那些变量属于网关自己。启用 `trust_header` 时它只显示这些配置，且不显示转写服务的地址和变量名，因为它们属于运维者。其背后的接口是 `GET /settings/media`、`PUT /settings/media/{images|transcription|video}` 加上 `{"version": ..., "set": {...} | null}`（审计为 `settings.media.changed`），以及 `POST /settings/media/{...}/check` 加上 `{"version": ...}`。
 
 <a id="chat-commands"></a>
 ### 聊天命令

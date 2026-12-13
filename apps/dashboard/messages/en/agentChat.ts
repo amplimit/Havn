@@ -117,10 +117,10 @@ const agentChat = {
   bubble: {
     edit: "edit",
     editTitle:
-      "Edit and send again; the messages after it stay on their own branch. What tools already did (files written, messages sent) is not undone.",
+      "Edit and send again; the messages after it stay on their own branch. Messages that tools sent are not taken back; files they changed can be put back by the owner.",
     regenerate: "regenerate",
     regenerateTitle:
-      "Answer your last message before this reply again; this reply stays as another version. What tools already did is not undone.",
+      "Answer your last message before this reply again; this reply stays as another version. Messages that tools sent are not taken back; files they changed can be put back by the owner.",
   },
   attachments: {
     label: "attached files",
