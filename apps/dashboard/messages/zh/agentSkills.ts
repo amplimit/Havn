@@ -41,8 +41,8 @@ const agentSkills = {
     size: "{size} 字节",
   },
   sources: {
-    bundled: "内置",
-    bundledTitle: "随 havn 提供：不受整理器影响",
+    bundled: "管理员提供",
+    bundledTitle: "管理员给所有 Agent 的技能，Agent 只能读取",
     workspace: "工作区",
     workspaceTitle: "安装在这个工作区中",
   },

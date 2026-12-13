@@ -20,6 +20,7 @@ use sha2::{Digest as _, Sha256};
 use url::Url;
 
 use crate::agent_files::WorkspaceDir;
+use crate::shared_skills::Gate;
 
 /// Largest file taken, sent or downloaded.
 pub const MAX_PACKED_BYTES: usize = 25 * 1024 * 1024;
@@ -343,6 +344,8 @@ pub struct SkillView {
     pub description: Option<String>,
     /// Its SKILL.md, with the characters that do not show written out.
     pub text: String,
+    /// The hash of that file as it is.
+    pub sha256: Option<String>,
     /// How many of these there are in it.
     pub unseen: usize,
     /// Its other files.
@@ -370,7 +373,8 @@ pub struct StagedView {
 struct Staged {
     id: String,
     user: UserId,
-    agent: AgentId,
+    /// `None` for the skills for every agent.
+    agent: Option<AgentId>,
     skills: Vec<Found>,
     origin: Origin,
     bytes: usize,
@@ -394,17 +398,24 @@ pub fn expire() {
     staged.retain(|s| s.at.elapsed() < STAGED_FOR);
 }
 
-/// Unpack `bytes`, a file named `name` got `from` there, and keep its skills for `user` to
-/// install in `agent`, whose workspace is at `workspace`. Blocks.
+/// Unpack `bytes`, a file named `name` got `from` there, and keep its skills
+/// for `user` to install in `agent`, whose workspace is at `workspace`
+/// (`None`, and their directory, for the skills for every agent), as far as
+/// `gate` lets them. Blocks.
 ///
 /// # Errors
 ///
 /// When there is no skill in it, or it is not to be unpacked: in words for
 /// the person.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "who, where, what and whence of one request"
+)]
 pub fn stage(
     user: UserId,
-    agent: AgentId,
+    agent: Option<AgentId>,
     workspace: &Path,
+    gate: &Gate,
     name: &str,
     from: &str,
     bytes: &[u8],
@@ -416,7 +427,7 @@ pub fn stage(
     let views = skills
         .iter()
         .enumerate()
-        .map(|(index, found)| view(index, found, &installed))
+        .map(|(index, found)| view(index, found, &installed, gate))
         .collect();
     let id = uuid::Uuid::now_v7().to_string();
     let kept = Staged {
@@ -453,7 +464,7 @@ pub fn stage(
     })
 }
 
-fn view(index: usize, found: &Found, installed: &[Installed]) -> SkillView {
+fn view(index: usize, found: &Found, installed: &[Installed], gate: &Gate) -> SkillView {
     let files = found
         .files
         .iter()
@@ -470,6 +481,7 @@ fn view(index: usize, found: &Found, installed: &[Installed]) -> SkillView {
         name: None,
         description: None,
         text: String::new(),
+        sha256: None,
         unseen: 0,
         files,
         lacks_name: false,
@@ -481,9 +493,11 @@ fn view(index: usize, found: &Found, installed: &[Installed]) -> SkillView {
         Err(why) => view.problem = Some(why),
         Ok(text) => {
             (view.text, view.unseen) = skill::shown(&text);
+            view.sha256 = Some(skill::hash(text.as_bytes()));
             match skill::parse(&text) {
                 Ok(skill) => {
                     view.replaces = taken(&skill.name, &found.folder, installed);
+                    view.problem = gate.refuse(&skill.name, text.as_bytes());
                     name_it(&mut view, &skill);
                 }
                 Err(NotASkill::MissingFrontmatter | NotASkill::MissingField(_)) => {
@@ -648,8 +662,9 @@ impl From<&str> for NotInstalled {
 /// `None` when the package is not waiting any more.
 pub fn install(
     user: UserId,
-    agent: AgentId,
+    agent: Option<AgentId>,
     workspace: &Path,
+    gate: &Gate,
     id: &str,
     chosen: &[Chosen],
 ) -> Option<Result<(Vec<Outcome>, Origin), String>> {
@@ -673,7 +688,7 @@ pub fn install(
     for (chosen, found) in skills {
         let result = found
             .ok_or_else(|| "it is not one of those shown".into())
-            .and_then(|found| put(workspace, &mut there, &mut names, chosen, found));
+            .and_then(|found| put(workspace, gate, &mut there, &mut names, chosen, found));
         let mut outcome = Outcome {
             index: chosen.index,
             installed: None,
@@ -709,6 +724,7 @@ pub fn dismiss(user: UserId, id: &str) {
 /// have `names`. Its name, its folder, and the one it took the place of.
 fn put(
     workspace: &Path,
+    gate: &Gate,
     there: &mut Vec<Installed>,
     names: &mut HashSet<String>,
     chosen: &Chosen,
@@ -731,6 +747,9 @@ fn put(
         );
     }
     let skill = skill::parse(&text).map_err(|e| shortened(&e.to_string()))?;
+    if let Some(why) = gate.refuse(&skill.name, text.as_bytes()) {
+        return Err(why.into());
+    }
     if names.contains(&skill.name) {
         return Err("another of those chosen has this name".into());
     }
@@ -794,15 +813,21 @@ fn put(
 }
 
 fn write_all(ws: &WorkspaceDir, part: &str, files: &BTreeMap<String, File>) -> std::io::Result<()> {
-    ws.create_subdir_if_missing(part)?;
     let gone = || std::io::Error::from(std::io::ErrorKind::NotFound);
+    // Those for every agent are read by other users than the gateway's.
+    let made = |of: &WorkspaceDir, name: &str| {
+        of.create_subdir_if_missing(name)?;
+        let dir = of.subdir(name)?.ok_or_else(gone)?;
+        dir.set_mode(0o755)?;
+        Ok::<_, std::io::Error>(dir)
+    };
+    made(ws, part)?;
     for (path, file) in files {
         let mut dir = ws.subdir(part)?.ok_or_else(gone)?;
         let mut names: Vec<&str> = path.split('/').collect();
         let name = names.pop().ok_or_else(gone)?;
         for folder in names {
-            dir.create_subdir_if_missing(folder)?;
-            dir = dir.subdir(folder)?.ok_or_else(gone)?;
+            dir = made(&dir, folder)?;
         }
         dir.create_with_mode(
             name,
@@ -1178,11 +1203,23 @@ mod tests {
 
         fn stage(&self, name: &str, bytes: &[u8]) -> Result<StagedView, String> {
             let root = self.root.path();
-            stage(self.user, self.agent, root, name, name, bytes, None)
+            let gate = Gate::of(&root.join("shared"), false);
+            stage(
+                self.user,
+                Some(self.agent),
+                root,
+                &gate,
+                name,
+                name,
+                bytes,
+                None,
+            )
         }
 
         fn install(&self, id: &str, chosen: Chosen) -> Outcome {
-            install(self.user, self.agent, self.root.path(), id, &[chosen])
+            let gate = Gate::of(&self.root.path().join("shared"), false);
+            let root = self.root.path();
+            install(self.user, Some(self.agent), root, &gate, id, &[chosen])
                 .unwrap()
                 .unwrap()
                 .0
@@ -1360,7 +1397,11 @@ mod tests {
         let shown = case.stage("tea.md", TEA.as_bytes()).unwrap();
         for (user, agent) in [(UserId::new(), case.agent), (case.user, AgentId::new())] {
             let chosen = [choose(0)];
-            assert!(install(user, agent, case.root.path(), &shown.id, &chosen).is_none());
+            let gate = Gate::of(Path::new("/nowhere"), false);
+            let root = case.root.path();
+            for agent in [Some(agent), None] {
+                assert!(install(user, agent, root, &gate, &shown.id, &chosen).is_none());
+            }
         }
         let link = case.root.path().join("skills");
         std::os::unix::fs::symlink(outside.path(), &link).unwrap();
@@ -1375,7 +1416,9 @@ mod tests {
 
         dismiss(UserId::new(), &shown.id);
         dismiss(case.user, &shown.id);
-        let gone = install(case.user, case.agent, case.root.path(), &shown.id, &[]);
+        let gate = Gate::of(Path::new("/nowhere"), false);
+        let root = case.root.path();
+        let gone = install(case.user, Some(case.agent), root, &gate, &shown.id, &[]);
         assert!(gone.is_none());
     }
 
@@ -1525,7 +1568,9 @@ mod tests {
                 ..choose(1)
             },
         ];
-        let (done, origin) = install(case.user, case.agent, case.root.path(), &shown.id, &both)
+        let gate = Gate::of(Path::new("/nowhere"), false);
+        let root = case.root.path();
+        let (done, origin) = install(case.user, Some(case.agent), root, &gate, &shown.id, &both)
             .unwrap()
             .unwrap();
         assert!(done[0].installed.is_some());

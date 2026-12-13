@@ -422,6 +422,7 @@ pub(crate) mod tests {
             init_binary: None,
             agent_socket_path: dummy_path,
             extra_mounts: Vec::new(),
+            shared_skills: Arc::new(std::path::PathBuf::from("/nowhere/shared-skills")),
             tmpfs_mounts: Vec::new(),
             seccomp_allow_extra: Vec::new(),
             agent_dns: Vec::new(),

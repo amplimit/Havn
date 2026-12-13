@@ -473,6 +473,11 @@ async fn write_umbrella(
     content.push_str("---\n\n");
     content.push_str(body.trim_end());
     content.push('\n');
+    // Those it is made of would be retired for one that is not used.
+    let made = crate::skills::parse_skill(&content, crate::skills::SkillSource::Workspace)?;
+    if let Some(why) = skills.refuse(&made) {
+        return Err(anyhow!("umbrella {name:?} would not be used: {why}"));
+    }
     // Before anything it absorbs is retired.
     let skill = crate::skills::parse_skill(&content, crate::skills::SkillSource::Workspace)?;
     tokio::fs::create_dir_all(&dir).await?;

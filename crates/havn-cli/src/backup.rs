@@ -4,7 +4,8 @@
 //! The archive holds a consistent copy of the gateway's database and of
 //! each agent's (SQLite's `VACUUM INTO`, which a running gateway allows),
 //! every agent's directory (workspace, outbox) with owners, modes and
-//! times, and `config.toml`. Credentials stay encrypted as they are at
+//! times, the skills for every agent with the rules on skills, and
+//! `config.toml`. Credentials stay encrypted as they are at
 //! rest: restoring needs the same `HAVN_AGE_KEY`, which the archive does
 //! not hold.
 //!
@@ -37,6 +38,7 @@ const MANIFEST: &str = "manifest.json";
 const GATEWAY_DB: &str = "havn.db";
 const CONFIG: &str = "config.toml";
 const AGENTS: &str = "agents";
+const SHARED: &str = havn_core::skill::SHARED_DIR;
 /// The directories an agent's database is in, in its directory: its own,
 /// or, until the agent starts on a havn that moves it there, its
 /// workspace.
@@ -125,6 +127,15 @@ impl Install {
             CliConfig::default()
         };
         Ok(Self::of(&cfg, config, home))
+    }
+
+    /// The skills for every agent: beside the database, as the gateway has
+    /// them.
+    fn shared(&self) -> PathBuf {
+        self.db
+            .parent()
+            .unwrap_or_else(|| Path::new(""))
+            .join(SHARED)
     }
 
     fn of(cfg: &CliConfig, config: PathBuf, home: Option<&std::ffi::OsStr>) -> Self {
@@ -453,16 +464,21 @@ pub async fn backup(install: &Install, output: &Path) -> anyhow::Result<Manifest
         tar.append_data(&mut header, CONFIG, File::open(&install.config)?)?;
     }
 
+    let walk = Walk {
+        copies: &copies,
+        left_out: &left_out,
+        skipped: std::cell::RefCell::new(Vec::new()),
+    };
     if let Some(root) = &workspaces {
-        let walk = Walk {
-            copies: &copies,
-            left_out: &left_out,
-            skipped: std::cell::RefCell::new(Vec::new()),
-        };
         walk.add_tree(&mut tar, &open_dir(root)?, Path::new(AGENTS))?;
-        // Found after the manifest went in: reported, not in the archive's.
-        manifest.incomplete.extend(walk.skipped.into_inner());
     }
+    match open_dir(&install.shared()) {
+        Ok(shared) => walk.add_tree(&mut tar, &shared, Path::new(SHARED))?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e).context("reading the skills for every agent"),
+    }
+    // Found after the manifest went in: reported, not in the archive's.
+    manifest.incomplete.extend(walk.skipped.into_inner());
     let file = tar.into_inner()?.finish()?;
     file.sync_all()?;
     fs::rename(&partial.path, output)?;
@@ -819,7 +835,8 @@ pub fn restore(install: &Install, archive: &Path, force: bool) -> anyhow::Result
             chrono::Utc::now().format("%Y%m%d-%H%M%S"),
             std::process::id()
         );
-        for path in db_files.iter().chain([&target.workspaces]) {
+        let shared = target.shared();
+        for path in db_files.iter().chain([&target.workspaces, &shared]) {
             if fs::symlink_metadata(path).is_ok() {
                 let to = aside(path, &stamp);
                 fs::rename(path, &to).with_context(|| {
@@ -904,6 +921,11 @@ fn place(
                 continue;
             }
             let at = within(&target.workspaces, rel)?;
+            entry
+                .unpack(&at)
+                .with_context(|| format!("restoring {}", path.display()))?;
+        } else if path.starts_with(SHARED) {
+            let at = within(data, &path)?;
             entry
                 .unpack(&at)
                 .with_context(|| format!("restoring {}", path.display()))?;
@@ -994,6 +1016,9 @@ mod tests {
         assert!(at.workspaces.join("a1/workspace/agent.db-wal").exists());
         fs::write(at.workspaces.join("a1/workspace/inbox/notes.txt"), "kept").unwrap();
         fs::write(&at.config, "listen = \"127.0.0.1:8080\"\n").unwrap();
+        fs::create_dir_all(at.shared().join("skills/tea")).unwrap();
+        fs::write(at.shared().join("skills/tea/SKILL.md"), "for all").unwrap();
+        fs::write(at.shared().join("rules.toml"), "only_allowed = true\n").unwrap();
         // A link an agent made to a host file: kept as a link, not read.
         let secret = from.path().join("secret");
         fs::write(&secret, "host secret").unwrap();
@@ -1038,6 +1063,11 @@ mod tests {
             "kept"
         );
         assert_eq!(read(&into.workspaces.join("a3/db/agent.db")).await, "moved");
+        assert_eq!(
+            fs::read_to_string(into.shared().join("skills/tea/SKILL.md")).unwrap(),
+            "for all"
+        );
+        assert!(into.shared().join("rules.toml").is_file());
         assert_eq!(
             fs::read_to_string(into.workspaces.join("a3/workspace/agent.db")).unwrap(),
             "the agent's"

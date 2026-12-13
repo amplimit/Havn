@@ -1634,7 +1634,9 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_norway",
+ "sha2 0.11.3",
  "thiserror 2.0.21",
+ "toml 1.2.3+spec-1.1.0",
  "url",
  "uuid",
 ]

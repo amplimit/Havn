@@ -15,6 +15,7 @@ const sidebar = {
   manage: "Manage",
   allAgents: "all agents",
   models: "models",
+  skills: "skills",
   credentials: "credentials",
   usage: "usage",
   teamsLink: "teams",

@@ -23,6 +23,7 @@ use crate::admin_rpc::{AdminRpcCallError, RpcError};
 use crate::api::ApiError;
 use crate::audit;
 use crate::auth::AuthedUser;
+use crate::shared_skills::{self, Gate};
 use crate::skill_install;
 
 const DEFAULT_LIMIT: u32 = 200;
@@ -37,6 +38,8 @@ pub struct SkillView {
     pub last_used_at: Option<DateTime<Utc>>,
     /// Its directory under the workspace's `skills/`.
     pub dir: Option<String>,
+    /// What the rules on skills tell it by.
+    pub sha256: Option<String>,
 }
 
 impl From<CuratableSkill> for SkillView {
@@ -53,6 +56,7 @@ impl From<CuratableSkill> for SkillView {
             use_count: s.use_count,
             last_used_at: s.last_used_at,
             dir: s.dir,
+            sha256: None,
         }
     }
 }
@@ -99,9 +103,21 @@ pub async fn list(
         false,
     )
     .await?;
+    let mut active: Vec<SkillView> = active.into_iter().map(SkillView::from).collect();
+    let dirs: Vec<Option<String>> = active
+        .iter()
+        .map(|s| s.dir.clone().filter(|_| s.source == "workspace"))
+        .collect();
+    let workspace = crate::api::agents::workspace_for(&state, agent_id);
+    let hashes = tokio::task::spawn_blocking(move || shared_skills::hashes(&workspace, &dirs))
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    for (skill, sha256) in active.iter_mut().zip(hashes) {
+        skill.sha256 = sha256;
+    }
     Ok(Json(ListResponse {
         agent_id: agent_id.to_string(),
-        active: active.into_iter().map(SkillView::from).collect(),
+        active,
         archived: archived.into_iter().map(SkillView::from).collect(),
         problems,
         installs,
@@ -126,18 +142,71 @@ async fn why_not(
         .then_some("this agent's policy does not let skills be installed (can_install_skills)")
 }
 
-/// Agent `id` when `user` may install skills in it, and its workspace.
-async fn installs_in(
-    state: &AppState,
-    user: &AuthedUser,
-    id: &str,
-) -> Result<(havn_core::AgentId, std::path::PathBuf), ApiError> {
+/// Where skills are installed.
+#[derive(Clone)]
+struct Place {
+    /// `None` for those for every agent.
+    agent: Option<havn_core::AgentId>,
+    /// The workspace, or the directory of those.
+    root: std::path::PathBuf,
+    /// The directory of those.
+    shared: std::path::PathBuf,
+}
+
+impl Place {
+    /// What is let into it, as the rules are now. Blocks.
+    fn gate(&self) -> Gate {
+        Gate::of(&self.shared, self.agent.is_none())
+    }
+
+    /// Record `action` on it by `user`.
+    async fn audit(
+        &self,
+        state: &AppState,
+        user: havn_core::UserId,
+        action: &str,
+        details: serde_json::Value,
+    ) {
+        match self.agent {
+            Some(agent) => {
+                audit::record_agent_action(&state.db, user, agent, action, details).await;
+            }
+            None => {
+                let action = format!("shared_{action}");
+                audit::record_user_action(&state.db, user, &action, details).await;
+            }
+        }
+    }
+}
+
+/// The skills for every agent, when `user` may change them: no one but the
+/// host's operator is above the teams of a gateway behind a proxy.
+fn for_all(state: &AppState) -> Result<Place, ApiError> {
+    if state.trusted_proxies.is_some() {
+        return Err(ApiError::Forbidden(format!(
+            "skills for every agent, and the rules on skills, are gateway-wide; with trust_header \
+             enabled they can only be changed on the host, in {}",
+            state.shared_skills.display()
+        )));
+    }
+    Ok(Place {
+        agent: None,
+        root: state.shared_skills.as_ref().clone(),
+        shared: state.shared_skills.as_ref().clone(),
+    })
+}
+
+/// Agent `id` when `user` may install skills in it.
+async fn installs_in(state: &AppState, user: &AuthedUser, id: &str) -> Result<Place, ApiError> {
     let agent = crate::api::agents::resolve_agent(id, user, state).await?;
     if let Some(why) = why_not(state, user, &agent).await {
         return Err(ApiError::Forbidden(why.into()));
     }
-    let workspace = crate::api::agents::workspace_for(state, agent.id);
-    Ok((agent.id, workspace))
+    Ok(Place {
+        agent: Some(agent.id),
+        root: crate::api::agents::workspace_for(state, agent.id),
+        shared: state.shared_skills.as_ref().clone(),
+    })
 }
 
 /// Packages sent or downloaded at once, and unpacked at once, across all
@@ -182,13 +251,14 @@ struct Package {
 async fn staged(
     user: &AuthedUser,
     coming: Coming,
-    agent: havn_core::AgentId,
-    workspace: std::path::PathBuf,
+    place: Place,
     package: Package,
 ) -> Result<Json<skill_install::StagedView>, ApiError> {
-    crate::workspace::ensure(&workspace)
-        .await
-        .map_err(|e| ApiError::Internal(format!("workspace: {e}")))?;
+    if place.agent.is_some() {
+        crate::workspace::ensure(&place.root)
+            .await
+            .map_err(|e| ApiError::Internal(format!("workspace: {e}")))?;
+    }
     let user = user.id;
     let turn = UNPACKING
         .acquire()
@@ -209,8 +279,9 @@ async fn staged(
         } = package;
         skill_install::stage(
             user,
-            agent,
-            &workspace,
+            place.agent,
+            &place.root,
+            &place.gate(),
             &name,
             &from,
             &bytes,
@@ -238,14 +309,35 @@ pub async fn package_upload(
     headers: HeaderMap,
     body: Body,
 ) -> Result<Json<skill_install::StagedView>, ApiError> {
+    let place = installs_in(&state, &user, &id).await?;
+    upload(&user, place, q, &headers, body).await
+}
+
+/// `POST /skills/packages?name=`: the same for every agent (issue #447).
+pub async fn shared_upload(
+    State(state): State<AppState>,
+    user: AuthedUser,
+    Query(q): Query<PackageQuery>,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<Json<skill_install::StagedView>, ApiError> {
+    upload(&user, for_all(&state)?, q, &headers, body).await
+}
+
+async fn upload(
+    user: &AuthedUser,
+    place: Place,
+    q: PackageQuery,
+    headers: &HeaderMap,
+    body: Body,
+) -> Result<Json<skill_install::StagedView>, ApiError> {
     if headers.get(crate::api::files::UPLOAD_HEADER).is_none() {
         return Err(ApiError::Forbidden(format!(
             "an upload carries the {} header",
             crate::api::files::UPLOAD_HEADER
         )));
     }
-    let (agent, workspace) = installs_in(&state, &user, &id).await?;
-    let coming = Coming::take(&user).await?;
+    let coming = Coming::take(user).await?;
     let most = skill_install::MAX_PACKED_BYTES;
     let bytes = tokio::time::timeout(UPLOAD_TIME, axum::body::to_bytes(body, most))
         .await
@@ -263,7 +355,7 @@ pub async fn package_upload(
         bytes: Vec::from(bytes),
         within: None,
     };
-    staged(&user, coming, agent, workspace, package).await
+    staged(user, coming, place, package).await
 }
 
 #[derive(Debug, Deserialize)]
@@ -278,9 +370,33 @@ pub async fn package_fetch(
     Path(id): Path<String>,
     Json(from): Json<PackageUrl>,
 ) -> Result<Json<skill_install::StagedView>, ApiError> {
-    let (agent, workspace) = installs_in(&state, &user, &id).await?;
+    let place = installs_in(&state, &user, &id).await?;
+    fetch(&user, place, from).await
+}
+
+/// `POST /skills/packages/fetch`: the same for every agent.
+pub async fn shared_fetch(
+    State(state): State<AppState>,
+    user: AuthedUser,
+    Json(from): Json<PackageUrl>,
+) -> Result<Json<skill_install::StagedView>, ApiError> {
+    fetch(&user, for_all(&state)?, from).await
+}
+
+async fn fetch(
+    user: &AuthedUser,
+    place: Place,
+    from: PackageUrl,
+) -> Result<Json<skill_install::StagedView>, ApiError> {
     let source = skill_install::source(&from.url).map_err(ApiError::BadRequest)?;
-    let coming = Coming::take(&user).await?;
+    let (at, asked) = (place.clone(), source.url.clone());
+    let refused = tokio::task::spawn_blocking(move || at.gate().refuse_source(&asked))
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if let Some(why) = refused {
+        return Err(ApiError::BadRequest(why));
+    }
+    let coming = Coming::take(user).await?;
     // For the audit log: a query may hold what opens it.
     let mut from = source.url.clone();
     from.set_query(None);
@@ -294,7 +410,7 @@ pub async fn package_fetch(
         bytes,
         within: source.within,
     };
-    staged(&user, coming, agent, workspace, package).await
+    staged(user, coming, place, package).await
 }
 
 #[derive(Debug, Deserialize)]
@@ -310,12 +426,34 @@ pub async fn package_install(
     Path((id, package)): Path<(String, String)>,
     Json(wanted): Json<InstallRequest>,
 ) -> Result<Json<Vec<skill_install::Outcome>>, ApiError> {
-    let (agent, workspace) = installs_in(&state, &user, &id).await?;
-    let by = user.id;
+    let place = installs_in(&state, &user, &id).await?;
+    install(state, user.id, place, package, wanted).await
+}
+
+/// `POST /skills/packages/:package/install`: the same for every agent.
+pub async fn shared_install(
+    State(state): State<AppState>,
+    user: AuthedUser,
+    Path(package): Path<String>,
+    Json(wanted): Json<InstallRequest>,
+) -> Result<Json<Vec<skill_install::Outcome>>, ApiError> {
+    let place = for_all(&state)?;
+    install(state, user.id, place, package, wanted).await
+}
+
+async fn install(
+    state: AppState,
+    by: havn_core::UserId,
+    place: Place,
+    package: String,
+    wanted: InstallRequest,
+) -> Result<Json<Vec<skill_install::Outcome>>, ApiError> {
     // On its own: what is installed is audited though the page is gone.
     let (done, _) = tokio::spawn(async move {
+        let at = place.clone();
         let installed = tokio::task::spawn_blocking(move || {
-            skill_install::install(by, agent, &workspace, &package, &wanted.skills)
+            let gate = at.gate();
+            skill_install::install(by, at.agent, &at.root, &gate, &package, &wanted.skills)
         })
         .await;
         if let Ok(Some(Ok((done, origin)))) = &installed {
@@ -323,20 +461,20 @@ pub async fn package_install(
                 let Some((name, dir)) = &outcome.installed else {
                     continue;
                 };
-                audit::record_agent_action(
-                    &state.db,
-                    by,
-                    agent,
-                    "skill.installed",
-                    serde_json::json!({
-                        "name": name,
-                        "dir": dir,
-                        "replaced": outcome.replaced,
-                        "from": origin.from,
-                        "package_sha256": origin.sha256,
-                    }),
-                )
-                .await;
+                place
+                    .audit(
+                        &state,
+                        by,
+                        "skill.installed",
+                        serde_json::json!({
+                            "name": name,
+                            "dir": dir,
+                            "replaced": outcome.replaced,
+                            "from": origin.from,
+                            "package_sha256": origin.sha256,
+                        }),
+                    )
+                    .await;
             }
         }
         installed
@@ -360,6 +498,12 @@ pub async fn package_dismiss(
     StatusCode::NO_CONTENT
 }
 
+/// `DELETE /skills/packages/:package`: the same.
+pub async fn shared_dismiss(user: AuthedUser, Path(package): Path<String>) -> StatusCode {
+    skill_install::dismiss(user.id, &package);
+    StatusCode::NO_CONTENT
+}
+
 /// `DELETE /agents/:id/skills/dirs/:dir`: take a skill out of use, its
 /// directory moved from `skills/` to `.archive/`.
 pub async fn remove(
@@ -367,21 +511,33 @@ pub async fn remove(
     user: AuthedUser,
     Path((id, dir)): Path<(String, String)>,
 ) -> Result<StatusCode, ApiError> {
-    let (agent, workspace) = installs_in(&state, &user, &id).await?;
-    let by = user.id;
+    let place = installs_in(&state, &user, &id).await?;
+    take_out(state, user.id, place, dir).await
+}
+
+/// `DELETE /skills/dirs/:dir`: the same for every agent.
+pub async fn shared_remove(
+    State(state): State<AppState>,
+    user: AuthedUser,
+    Path(dir): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    let place = for_all(&state)?;
+    take_out(state, user.id, place, dir).await
+}
+
+async fn take_out(
+    state: AppState,
+    by: havn_core::UserId,
+    place: Place,
+    dir: String,
+) -> Result<StatusCode, ApiError> {
     let there = tokio::spawn(async move {
-        let name = dir.clone();
-        let there =
-            tokio::task::spawn_blocking(move || skill_install::remove(&workspace, &name)).await;
+        let (root, name) = (place.root.clone(), dir.clone());
+        let there = tokio::task::spawn_blocking(move || skill_install::remove(&root, &name)).await;
         if let Ok(Ok(true)) = &there {
-            audit::record_agent_action(
-                &state.db,
-                by,
-                agent,
-                "skill.removed",
-                serde_json::json!({"dir": dir}),
-            )
-            .await;
+            place
+                .audit(&state, by, "skill.removed", serde_json::json!({"dir": dir}))
+                .await;
         }
         there
     })
@@ -393,6 +549,83 @@ pub async fn remove(
         return Err(ApiError::NotFound);
     }
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// The skills for every agent, and the rules on skills.
+#[derive(Debug, Serialize)]
+pub struct SharedView {
+    /// Where they are on the host.
+    pub dir: String,
+    pub editable: bool,
+    pub skills: Vec<shared_skills::SharedSkill>,
+    pub rules: havn_core::skill::Rules,
+    /// Of the rules, to change them by.
+    pub version: String,
+    /// Why the rules cannot be read; agents use no skill of their own then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+}
+
+/// `GET /skills`: what every agent is given, and what is kept out of them
+/// (issue #447), for anyone signed in: each has them in their agents.
+pub async fn shared(
+    State(state): State<AppState>,
+    _user: AuthedUser,
+) -> Result<Json<SharedView>, ApiError> {
+    let editable = state.trusted_proxies.is_none();
+    let dir = std::sync::Arc::clone(&state.shared_skills);
+    let view = tokio::task::spawn_blocking(move || {
+        let (rules, problem) = match shared_skills::rules(&dir) {
+            Ok(rules) => (rules, None),
+            Err(why) => (Default::default(), Some(why)),
+        };
+        SharedView {
+            dir: dir.display().to_string(),
+            editable,
+            skills: shared_skills::list(&dir),
+            rules: rules.0,
+            version: rules.1,
+            problem,
+        }
+    })
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(Json(view))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RulesPut {
+    pub version: String,
+    pub rules: havn_core::skill::Rules,
+}
+
+/// `PUT /skills/rules`: which skills agents may use, from their next message
+/// on.
+pub async fn set_rules(
+    State(state): State<AppState>,
+    user: AuthedUser,
+    Json(put): Json<RulesPut>,
+) -> Result<Json<SharedView>, ApiError> {
+    let place = for_all(&state)?;
+    let details = serde_json::json!({
+        "only_allowed": put.rules.only_allowed,
+        "blocked": put.rules.blocked,
+        "allowed": put.rules.allowed,
+    });
+    let written = tokio::task::spawn_blocking(move || {
+        shared_skills::set_rules(&place.shared, &put.version, put.rules)
+    })
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
+    .map_err(ApiError::BadRequest)?;
+    if !written {
+        return Err(ApiError::Conflict(
+            "the rules changed since they were read; load them again and retry".into(),
+        ));
+    }
+    audit::record_user_action(&state.db, user.id, "skill_rules.updated", details).await;
+    shared(State(state), user).await
 }
 
 #[derive(Debug, Serialize)]

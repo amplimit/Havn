@@ -26,10 +26,14 @@
 //!
 //! ## Loading
 //!
-//! One source: `<workspace>/skills/<dir>/SKILL.md`, put there by hand or by
-//! the agent, with [`crate::tools::skill_manage`] or without. [`Library`]
-//! looks before each turn whether any changed, and reads them again when
-//! one did, so a skill works from the next message on (issue #440).
+//! Two sources: `<workspace>/skills/<dir>/SKILL.md`, put there by hand or by
+//! the agent, with [`crate::tools::skill_manage`] or without; and those the
+//! gateway's operator gives every agent, in a directory of the gateway's
+//! that agents only read ([`share`], issue #447), which come first where two
+//! have one name. [`Library`] looks before each turn whether any changed,
+//! and reads them again when one did, so a skill works from the next message
+//! on (issue #440). Those the operator's [`Rules`] keep out are not used,
+//! whoever put them there.
 //!
 //! Earlier drafts shipped a bundled set of demo skills compiled into
 //! the runtime via `include_dir!`. Removed in v0.6 (spec §9.3): they
@@ -51,16 +55,28 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::Read as _;
-use std::path::Path;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 
-use havn_db::agent::skills_index::{self, CuratableSkill, Installed, SkillProblem};
+use havn_db::agent::skills_index::{self, CuratableSkill, Installed, SkillProblem, Source};
 use sqlx::SqlitePool;
 use thiserror::Error;
 use tracing::{debug, warn};
 
 pub use havn_core::skill::{MAX_BODY_BYTES, yaml};
-use havn_core::skill::{MAX_FILE_BYTES, NotASkill};
+use havn_core::skill::{MAX_FILE_BYTES, MAX_RULES_BYTES, NotASkill, RULES_FILE, Rules};
+
+/// Where the skills for every agent are; unset when the gateway gives none.
+static SHARED: OnceLock<PathBuf> = OnceLock::new();
+
+/// Use the skills in `dir`, and the rules there, from now on.
+pub fn share(dir: PathBuf) {
+    let _ = SHARED.set(dir);
+}
+
+fn shared() -> Option<&'static Path> {
+    SHARED.get().map(PathBuf::as_path)
+}
 
 /// Top-K skills retrieved per user turn. Tuned tight so context overhead
 /// stays bounded.
@@ -74,6 +90,8 @@ pub const RELEVANT_LIMIT: u32 = 3;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SkillSource {
     Workspace,
+    /// Given to every agent.
+    Shared,
 }
 
 /// Parsed skill (one `SKILL.md`).
@@ -96,6 +114,8 @@ pub struct LoadedSkill {
     pub triggers: Vec<String>,
     pub source: SkillSource,
     pub body: String,
+    /// What [`Rules`] tell it by.
+    pub hash: String,
 }
 
 #[derive(Debug, Error)]
@@ -122,6 +142,7 @@ pub fn parse_skill(content: &str, source: SkillSource) -> Result<LoadedSkill, Sk
         triggers: skill.triggers,
         source,
         body: skill.body,
+        hash: havn_core::skill::hash(content.as_bytes()),
     })
 }
 
@@ -153,16 +174,32 @@ impl Stamp {
 #[derive(Debug, Default)]
 pub struct Skills {
     pub installed: BTreeMap<String, LoadedSkill>,
+    /// Those given to every agent, by directory there.
+    pub shared: BTreeMap<String, LoadedSkill>,
     pub problems: Vec<SkillProblem>,
     /// Directories whose file could not be read, though it may be the next
     /// time.
     unread: Vec<String>,
+    shared_unread: Vec<String>,
+    rules: RulesRead,
+}
+
+/// The operator's rules, or why they cannot be read: no skill of the
+/// agent's own is used then.
+#[derive(Debug, Default)]
+enum RulesRead {
+    #[default]
+    None,
+    Read(Rules),
+    Unread(String),
 }
 
 /// Where skill `name` of a workspace is.
 #[derive(Debug)]
 pub enum Found<'a> {
     In(&'a str, &'a LoadedSkill),
+    /// It is given to every agent, and not this one's to change.
+    Shared,
     /// `skills/<name>/` holds one that cannot be used, for this reason.
     Unusable(&'a str),
     /// `skills/<name>/` holds the skill of this name instead.
@@ -191,12 +228,28 @@ impl Skills {
     pub fn find(&self, name: &str) -> Found<'_> {
         if let Some((dir, skill)) = self.installed.iter().find(|(_, s)| s.name == name) {
             Found::In(dir, skill)
+        } else if self.shared.values().any(|s| s.name == name) {
+            Found::Shared
         } else if let Some(p) = self.problems.iter().find(|p| p.dir == name) {
             Found::Unusable(&p.error)
         } else if let Some(skill) = self.installed.get(name) {
             Found::Other(&skill.name)
         } else {
             Found::Nowhere
+        }
+    }
+
+    /// Why the operator does not let `skill` be used.
+    pub fn refuse(&self, skill: &LoadedSkill) -> Option<String> {
+        let shared = skill.source == SkillSource::Shared;
+        match &self.rules {
+            RulesRead::None => None,
+            RulesRead::Read(rules) => rules.refuse(&skill.name, &skill.hash, shared),
+            RulesRead::Unread(why) => (!shared).then(|| {
+                format!(
+                    "the administrator's list of skills cannot be read, so it is not used: {why}"
+                )
+            }),
         }
     }
 }
@@ -223,12 +276,33 @@ struct Look {
     stamps: BTreeMap<String, Stamp>,
     /// Those whose SKILL.md cannot be got at.
     problems: Vec<SkillProblem>,
+    /// The same of those for every agent, and of the rules.
+    shared: BTreeMap<String, Stamp>,
+    rules: Option<Stamp>,
 }
 
-/// Look at `<workspace>/skills/`; nothing when there is none.
-fn look(workspace: &Path) -> std::io::Result<Look> {
+/// Look at `<workspace>/skills/`, and at what is `shared`.
+fn look(workspace: &Path, shared: Option<&Path>) -> std::io::Result<Look> {
+    let mut found = look_in(workspace)?;
+    if let Some(shared) = shared {
+        let given = look_in(shared)?;
+        for p in &given.problems {
+            debug!(dir = %p.dir, error = %p.error, "a skill for every agent cannot be used");
+        }
+        found.shared = given.stamps;
+        found.rules = match std::fs::metadata(shared.join(RULES_FILE)) {
+            Ok(meta) => Some(Stamp::of(&meta)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+    }
+    Ok(found)
+}
+
+/// Look at `<root>/skills/`; nothing when there is none.
+fn look_in(root: &Path) -> std::io::Result<Look> {
     let mut found = Look::default();
-    let entries = match std::fs::read_dir(workspace.join("skills")) {
+    let entries = match std::fs::read_dir(root.join("skills")) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(found),
         Err(e) => return Err(e),
@@ -287,7 +361,14 @@ impl std::fmt::Display for Unusable {
 
 /// The SKILL.md at `path`, parsed; or why it cannot be used. Never waits on
 /// what is not a file (a FIFO the agent made).
-fn read_skill(path: &Path) -> Result<LoadedSkill, Unusable> {
+fn read_skill(path: &Path, source: SkillSource) -> Result<LoadedSkill, Unusable> {
+    let bytes = read_file(path, MAX_FILE_BYTES)?;
+    let content = String::from_utf8(bytes)
+        .map_err(|_| Unusable::NotASkill("SKILL.md is not UTF-8 text".into()))?;
+    parse_skill(&content, source).map_err(|e| Unusable::NotASkill(e.to_string()))
+}
+
+fn read_file(path: &Path, most: u64) -> Result<Vec<u8>, Unusable> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -300,27 +381,65 @@ fn read_skill(path: &Path) -> Result<LoadedSkill, Unusable> {
         return Err(Unusable::NotASkill("SKILL.md is not a file".into()));
     }
     let mut bytes = Vec::new();
-    file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_FILE_BYTES {
+    file.take(most + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > most {
         return Err(Unusable::NotASkill(format!(
-            "SKILL.md is over {MAX_FILE_BYTES} bytes"
+            "SKILL.md is over {most} bytes"
         )));
     }
-    let content = String::from_utf8(bytes)
-        .map_err(|_| Unusable::NotASkill("SKILL.md is not UTF-8 text".into()))?;
-    parse_skill(&content, SkillSource::Workspace).map_err(|e| Unusable::NotASkill(e.to_string()))
+    Ok(bytes)
 }
 
-/// Read the skills `look` found. Of two with one name, the one in the
-/// directory of that name is used, else the first.
-fn read_all(workspace: &Path, look: &Look) -> Skills {
+/// The rules in `shared`.
+fn read_rules(shared: &Path) -> RulesRead {
+    let read = read_file(&shared.join(RULES_FILE), MAX_RULES_BYTES)
+        .map_err(|e| e.to_string())
+        .and_then(|bytes| String::from_utf8(bytes).map_err(|e| e.to_string()))
+        .and_then(|text| Rules::parse(&text));
+    match read {
+        Ok(rules) => RulesRead::Read(rules),
+        Err(why) => {
+            warn!(error = %why, "the list of skills kept out cannot be read");
+            RulesRead::Unread(problem("", why).error)
+        }
+    }
+}
+
+/// Read the skills `look` found. Of two with one name, the one for every
+/// agent is used, else the one in the directory of that name, else the
+/// first.
+fn read_all(workspace: &Path, shared: Option<&Path>, look: &Look) -> Skills {
     let mut skills = Skills {
         problems: look.problems.clone(),
         ..Skills::default()
     };
+    if let Some(shared) = shared.filter(|_| look.rules.is_some()) {
+        skills.rules = read_rules(shared);
+    }
+    for dir in look.shared.keys() {
+        // Only what is shared has any.
+        let Some(root) = shared else { break };
+        let path = root.join("skills").join(dir).join("SKILL.md");
+        match read_skill(&path, SkillSource::Shared) {
+            Ok(skill) => {
+                if let Some(why) = skills.refuse(&skill) {
+                    debug!(%dir, %why, "a skill for every agent is not used");
+                } else if !skills.shared.values().any(|s| s.name == skill.name) {
+                    skills.shared.insert(dir.clone(), skill);
+                }
+            }
+            Err(why) => {
+                warn!(%dir, error = %why, "a skill for every agent cannot be used");
+                if matches!(why, Unusable::Unread(_)) {
+                    skills.shared_unread.push(dir.clone());
+                }
+            }
+        }
+    }
     let mut by_name: BTreeMap<String, String> = BTreeMap::new();
     for dir in look.stamps.keys() {
-        let skill = match read_skill(&workspace.join("skills").join(dir).join("SKILL.md")) {
+        let path = workspace.join("skills").join(dir).join("SKILL.md");
+        let skill = match read_skill(&path, SkillSource::Workspace) {
             Ok(skill) => skill,
             Err(why) => {
                 if matches!(why, Unusable::Unread(_)) {
@@ -330,6 +449,17 @@ fn read_all(workspace: &Path, look: &Look) -> Skills {
                 continue;
             }
         };
+        if let Some(why) = skills.refuse(&skill) {
+            skills.problems.push(problem(dir, why));
+            continue;
+        }
+        if skills.shared.values().any(|s| s.name == skill.name) {
+            skills.problems.push(problem(
+                dir,
+                "the administrator gives every agent a skill of this name, which is used instead",
+            ));
+            continue;
+        }
         let other = by_name.get(&skill.name).cloned();
         let (kept, left) = match other {
             Some(other) if *dir != skill.name => (other, dir.clone()),
@@ -349,12 +479,12 @@ fn read_all(workspace: &Path, look: &Look) -> Skills {
     skills
 }
 
-/// Every skill of `workspace`, read now.
+/// Every skill of `workspace`, and those for every agent, read now.
 pub async fn load_workspace(workspace: &Path) -> Result<Skills, SkillError> {
     let workspace = workspace.to_path_buf();
     let read = tokio::task::spawn_blocking(move || {
-        let found = look(&workspace)?;
-        Ok::<_, std::io::Error>(read_all(&workspace, &found))
+        let found = look(&workspace, shared())?;
+        Ok::<_, std::io::Error>(read_all(&workspace, shared(), &found))
     });
     Ok(read.await.map_err(std::io::Error::other)??)
 }
@@ -373,29 +503,43 @@ struct Read {
 }
 
 impl Library {
-    /// Have the index (its FTS mirror follows) say what `skills/` holds
-    /// now, when anything there changed since the last look; the skills
-    /// that cannot be used. A skill's uses and pin are kept, which is what
-    /// makes the curator's "unused for 90 days" mean something.
+    /// Have the index (its FTS mirror follows) say what `skills/` and the
+    /// skills for every agent hold now, when anything there changed since
+    /// the last look; the skills that cannot be used. A skill's uses and pin
+    /// are kept, which is what makes the curator's "unused for 90 days" mean
+    /// something.
     pub async fn refresh(
         &self,
         workspace: &Path,
         pool: &SqlitePool,
     ) -> Result<Vec<SkillProblem>, SkillError> {
+        self.refresh_with(workspace, shared(), pool).await
+    }
+
+    async fn refresh_with(
+        &self,
+        workspace: &Path,
+        shared: Option<&Path>,
+        pool: &SqlitePool,
+    ) -> Result<Vec<SkillProblem>, SkillError> {
         let mut last = self.read.lock().await;
         let root = workspace.to_path_buf();
+        let shared = shared.map(Path::to_path_buf);
         let before = last.look.clone();
         let looked = tokio::task::spawn_blocking(move || {
             // Looked at before they are read: one changed in between
             // differs at the next look.
-            let mut now = look(&root)?;
+            let mut now = look(&root, shared.as_deref())?;
             if before.as_deref() == Some(&now) {
                 return Ok(None);
             }
-            let skills = read_all(&root, &now);
+            let skills = read_all(&root, shared.as_deref(), &now);
             // One that could not be read differs too, and is read again.
             for dir in &skills.unread {
                 now.stamps.remove(dir);
+            }
+            for dir in &skills.shared_unread {
+                now.shared.remove(dir);
             }
             Ok::<_, std::io::Error>(Some((now, skills)))
         });
@@ -403,8 +547,9 @@ impl Library {
             return Ok(last.problems.clone());
         };
         let installed: Vec<Installed<'_>> = skills
-            .installed
+            .shared
             .iter()
+            .chain(&skills.installed)
             .map(|(dir, skill)| skill.installed(dir))
             .collect();
         skills_index::sync(pool, &installed, &skills.problems).await?;
@@ -439,7 +584,7 @@ impl Library {
         let moved = tokio::task::spawn_blocking(move || {
             let dir = wanted.dir.as_deref().unwrap_or(&wanted.name);
             let from = workspace.join("skills").join(dir);
-            let now = match read_skill(&from.join("SKILL.md")) {
+            let now = match read_skill(&from.join("SKILL.md"), SkillSource::Workspace) {
                 Ok(now) => now,
                 Err(why) => return Err(std::io::Error::other(why.to_string())),
             };
@@ -463,6 +608,10 @@ impl LoadedSkill {
     /// The skill as the index takes it, in directory `dir` of `skills/`.
     pub fn installed<'a>(&'a self, dir: &'a str) -> Installed<'a> {
         Installed {
+            source: match self.source {
+                SkillSource::Workspace => Source::Workspace,
+                SkillSource::Shared => Source::Bundled,
+            },
             dir,
             name: &self.name,
             description: &self.description,
@@ -478,6 +627,8 @@ pub struct RetrievedSkill {
     pub body: String,
     /// Its directory under the workspace's `skills/`.
     pub dir: Option<String>,
+    /// Where its files are when it is one for every agent.
+    pub shared: Option<PathBuf>,
 }
 
 /// How many of the top-K returned rows get their `use_count` /
@@ -521,11 +672,17 @@ pub async fn relevant_for(
     }
     Ok(found
         .into_iter()
-        .map(|s| RetrievedSkill {
-            name: s.name,
-            description: s.description,
-            body: s.body,
-            dir: s.dir,
+        .map(|s| {
+            let shared = (s.source == Source::Bundled)
+                .then(|| Some(shared()?.join("skills").join(s.dir.as_deref()?)))
+                .flatten();
+            RetrievedSkill {
+                name: s.name,
+                description: s.description,
+                body: s.body,
+                dir: s.dir.filter(|_| s.source == Source::Workspace),
+                shared,
+            }
         })
         .collect())
 }
@@ -542,6 +699,20 @@ pub fn render_for_prompt(skills: &[RetrievedSkill]) -> Option<String> {
     );
     for skill in skills {
         writeln!(out, "### {}\n\n_{}_\n", skill.name, skill.description).ok();
+        if let Some(dir) = &skill.shared {
+            let dir = dir.display();
+            writeln!(
+                out,
+                "{}\n",
+                crate::lang().pick(
+                    format!(
+                        "Its files are in `{dir}/`, for every agent to read and not to change."
+                    ),
+                    format!("它的文件在 `{dir}/` 里，供所有 agent 读取，不能改动。"),
+                )
+            )
+            .ok();
+        }
         // The files it names are there, wherever the agent's commands run.
         if let Some(dir) = &skill.dir {
             writeln!(
@@ -734,13 +905,13 @@ mod tests {
             "tea",
             &skill("tea", "brewing oolong", "Boil it."),
         );
-        let found = look(ws.path()).unwrap();
+        let found = look(ws.path(), None).unwrap();
         // As when the process is out of descriptors: it is there, and not
         // read.
         let file = ws.path().join("skills/tea/SKILL.md");
         let aside = ws.path().join("aside");
         std::fs::rename(&file, &aside).unwrap();
-        let skills = read_all(ws.path(), &found);
+        let skills = read_all(ws.path(), None, &found);
         assert_eq!(skills.unread, ["tea"]);
         std::fs::rename(&aside, &file).unwrap();
         library.refresh(ws.path(), &pool).await.unwrap();
@@ -863,6 +1034,7 @@ mod tests {
             description: "brewing".into(),
             body: "Run scripts/boil.sh.".into(),
             dir: Some("brew".into()),
+            shared: None,
         }])
         .unwrap();
         assert!(shown.contains("`skills/brew/`"), "{shown}");
@@ -1018,6 +1190,7 @@ body
                 triggers: vec![],
                 source: SkillSource::Workspace,
                 body: "Look at the diff. Check for tests.".into(),
+                hash: String::new(),
             },
             LoadedSkill {
                 name: "weather-fetcher".into(),
@@ -1027,6 +1200,7 @@ body
                 triggers: vec![],
                 source: SkillSource::Workspace,
                 body: "Use web_fetch on the weather API.".into(),
+                hash: String::new(),
             },
         ];
         index_into(&skills, &pool).await.expect("index");
@@ -1073,6 +1247,7 @@ body
                 triggers: vec![],
                 source: SkillSource::Workspace,
                 body: "Look at the diff. Check for tests.".into(),
+                hash: String::new(),
             },
             LoadedSkill {
                 name: "weather-fetcher".into(),
@@ -1082,6 +1257,7 @@ body
                 triggers: vec![],
                 source: SkillSource::Workspace,
                 body: "Use web_fetch on the weather API.".into(),
+                hash: String::new(),
             },
             LoadedSkill {
                 name: "deploy".into(),
@@ -1091,6 +1267,7 @@ body
                 triggers: vec![],
                 source: SkillSource::Workspace,
                 body: "Run the release script.".into(),
+                hash: String::new(),
             },
         ];
         index_into(&skills, &pool).await.expect("index");
@@ -1130,12 +1307,14 @@ body
                 description: "alpha".into(),
                 body: "do A".into(),
                 dir: None,
+                shared: None,
             },
             RetrievedSkill {
                 name: "b".into(),
                 description: "beta".into(),
                 body: "do B".into(),
                 dir: Some("b".into()),
+                shared: None,
             },
         ];
         let rendered = render_for_prompt(&skills).expect("some");
@@ -1178,5 +1357,88 @@ body
             assert!(!parsed.description.is_empty(), "{file}");
             assert!(!parsed.body.is_empty(), "{file}");
         }
+    }
+
+    #[tokio::test]
+    async fn skills_for_every_agent_come_first_and_rules_hold_for_the_rest() {
+        let (ws, all) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let pool = connect_in_memory().await.unwrap();
+        let put = |root: &Path, dir: &str, text: &str| {
+            let dir = root.join("skills").join(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("SKILL.md"), text).unwrap();
+        };
+        let rules = |text: &str| std::fs::write(all.path().join(RULES_FILE), text).unwrap();
+        let library = Library::default();
+        let active = || async {
+            let problems = library
+                .refresh_with(ws.path(), Some(all.path()), &pool)
+                .await
+                .unwrap();
+            let active = skills_index::list_all_active(&pool, 10).await.unwrap();
+            let active: Vec<_> = active
+                .into_iter()
+                .map(|s| (s.name, s.source, s.body))
+                .collect();
+            (active, problems)
+        };
+        let row = |name: &str, source, body: &str| (name.to_string(), source, body.to_string());
+
+        put(ws.path(), "tea", &skill("tea", "d", "mine"));
+        put(ws.path(), "cup", &skill("cup", "d", "cup"));
+        let (now, _) = active().await;
+        assert_eq!(now.len(), 2);
+
+        // One for every agent is used in place of its own, until it is gone.
+        put(all.path(), "tea", &skill("tea", "d", "for all"));
+        let (now, problems) = active().await;
+        assert_eq!(
+            now,
+            [
+                row("tea", Source::Bundled, "for all"),
+                row("cup", Source::Workspace, "cup"),
+            ]
+        );
+        assert_eq!(problems[0].dir, "tea");
+        assert!(problems[0].error.contains("used instead"));
+        assert_eq!(
+            skills_index::list_curatable(&pool, 9).await.unwrap().len(),
+            1
+        );
+        std::fs::remove_dir_all(all.path().join("skills/tea")).unwrap();
+        let (now, problems) = active().await;
+        assert_eq!(now[1], row("tea", Source::Workspace, "mine"));
+        assert!(problems.is_empty());
+
+        // Blocked by name or by what it says, wherever it is.
+        rules("[[blocked]]\nname = \"CUP\"\nreason = \"no cups\"\n");
+        let (now, problems) = active().await;
+        assert_eq!(now, [row("tea", Source::Workspace, "mine")]);
+        assert!(problems[0].error.ends_with("no cups"), "{problems:?}");
+        put(all.path(), "all", &skill("all", "d", "for all"));
+        let hash = havn_core::skill::hash(skill("all", "d", "for all").as_bytes());
+        rules(&format!("[[blocked]]\nsha256 = \"{hash}\"\n"));
+        assert_eq!(active().await.0.len(), 2);
+        // Only those allowed, and those for every agent.
+        let hash = havn_core::skill::hash(skill("cup", "d", "cup").as_bytes());
+        rules(&format!(
+            "only_allowed = true\n[[allowed]]\nsha256 = \"{hash}\"\n"
+        ));
+        let (now, problems) = active().await;
+        assert_eq!(
+            now,
+            [
+                row("all", Source::Bundled, "for all"),
+                row("cup", Source::Workspace, "cup"),
+            ]
+        );
+        assert_eq!(problems.len(), 1);
+        // Rules that cannot be read let none of its own in.
+        rules("only_allowed = yes");
+        let (now, problems) = active().await;
+        assert_eq!(now, [row("all", Source::Bundled, "for all")]);
+        assert_eq!(problems.len(), 2);
+        std::fs::remove_file(all.path().join(RULES_FILE)).unwrap();
+        assert_eq!(active().await.0.len(), 3);
     }
 }

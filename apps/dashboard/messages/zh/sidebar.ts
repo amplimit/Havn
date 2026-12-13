@@ -16,6 +16,7 @@ const sidebar = {
   manage: "管理",
   allAgents: "全部 Agent",
   models: "模型",
+  skills: "技能",
   credentials: "凭据",
   usage: "用量",
   teamsLink: "团队",

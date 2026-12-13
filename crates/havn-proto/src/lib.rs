@@ -33,7 +33,8 @@ pub use codec::{FrameError, read_frame, write_frame};
 /// 0.12.0: `McpStatus` and `Secrets.mcp_tokens` (issue #234).
 /// 0.13.0: the gateway tool `watch_video`, which a runtime must review in
 /// other people's conversations (issue #355).
-/// 0.14.0: `ChangedFiles`, `RestoreFiles` and `Restores` (issue #441).
+/// 0.14.0: `ChangedFiles`, `RestoreFiles` and `Restores` (issue #441), and
+/// `Welcome.shared_skills` (issue #447).
 pub const PROTOCOL_VERSION: &str = "0.14.0";
 
 /// How often a runtime sends [`AgentToGateway::LivenessPing`] once it is
@@ -471,6 +472,11 @@ pub enum GatewayToAgent {
         /// One a role supplies does not get the owner's secrets.
         #[serde(default)]
         own_mcp_servers: Vec<String>,
+        /// The directory with the skills for every agent, and the rules on
+        /// skills (issue #447), which it has read-only; from a gateway
+        /// before them, none.
+        #[serde(default)]
+        shared_skills: Option<String>,
     },
     /// The owner changed the agent's secrets or shell environment: the
     /// whole new set, for shell commands from now on and for MCP servers
@@ -1398,6 +1404,7 @@ mod tests {
             cuts_calls: true,
             secrets: Secrets::default(),
             own_mcp_servers: Vec::new(),
+            shared_skills: None,
         };
         let line = serde_json::to_string(&frame).expect("serialize");
         assert!(line.contains("\"type\":\"welcome\""));
@@ -1440,6 +1447,7 @@ mod tests {
             cuts_calls: true,
             secrets: Secrets::default(),
             own_mcp_servers: Vec::new(),
+            shared_skills: None,
         };
         let line = serde_json::to_string(&frame).expect("serialize");
         let parsed: GatewayToAgent = serde_json::from_str(&line).expect("parse");

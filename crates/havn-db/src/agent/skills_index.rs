@@ -15,11 +15,20 @@ use crate::agent::conversations::Keywords;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Source {
+    /// Given to every agent by the gateway's operator (issue #447); read
+    /// only.
     Bundled,
     Workspace,
 }
 
 impl Source {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Bundled => "bundled",
+            Self::Workspace => "workspace",
+        }
+    }
+
     fn parse(s: &str) -> Self {
         match s {
             "bundled" => Self::Bundled,
@@ -64,6 +73,7 @@ pub struct SkillProblem {
 /// A skill as its SKILL.md has it.
 #[derive(Debug, Clone, Copy)]
 pub struct Installed<'a> {
+    pub source: Source,
     pub dir: &'a str,
     pub name: &'a str,
     pub description: &'a str,
@@ -82,7 +92,7 @@ const GONE: &str = "its directory is gone";
 pub async fn put(db: impl sqlx::SqliteExecutor<'_>, skill: Installed<'_>) -> Result<bool> {
     let res = sqlx::query(
         "INSERT INTO skills_index (id, name, description, body, source, dir) \
-         VALUES (?1, ?2, ?3, ?4, 'workspace', ?5) \
+         VALUES (?1, ?2, ?3, ?4, ?7, ?5) \
          ON CONFLICT(name) DO UPDATE SET \
            description  = excluded.description, \
            body         = excluded.body, \
@@ -95,7 +105,7 @@ pub async fn put(db: impl sqlx::SqliteExecutor<'_>, skill: Installed<'_>) -> Res
                               installed_at, excluded.installed_at), \
            archived_at  = NULL \
          WHERE description IS NOT excluded.description OR body IS NOT excluded.body \
-            OR dir IS NOT excluded.dir OR unusable IS NOT NULL OR archived_at IS NOT NULL",
+            OR dir IS NOT excluded.dir OR source IS NOT excluded.source OR unusable IS NOT NULL OR archived_at IS NOT NULL",
     )
     .bind(uuid::Uuid::now_v7().to_string())
     .bind(skill.name)
@@ -103,6 +113,7 @@ pub async fn put(db: impl sqlx::SqliteExecutor<'_>, skill: Installed<'_>) -> Res
     .bind(skill.body)
     .bind(skill.dir)
     .bind(GONE)
+    .bind(skill.source.as_str())
     .execute(db)
     .await?;
     Ok(res.rows_affected() > 0)
@@ -115,6 +126,9 @@ pub async fn put_among(
     skill: Installed<'_>,
     installed: &[Installed<'_>],
 ) -> Result<bool> {
+    if skill.source == Source::Bundled {
+        return put(&mut *db, skill).await;
+    }
     let before: Option<String> = sqlx::query_scalar(
         "SELECT name FROM skills_index \
          WHERE dir = ?1 AND source = 'workspace' AND archived_at IS NULL \
@@ -136,9 +150,10 @@ pub async fn put_among(
     put(&mut *db, skill).await
 }
 
-/// Make the index say what the workspace's `skills/` holds: `installed`,
-/// and the directories whose skill cannot be used. A skill in neither is
-/// not used, and keeps its uses and pin for when it is back.
+/// Make the index say what the workspace's `skills/` holds, and those given
+/// to every agent: `installed`, and the directories whose skill cannot be
+/// used. A skill of the workspace in neither is not used, and keeps its uses
+/// and pin for when it is back.
 pub async fn sync(
     pool: &SqlitePool,
     installed: &[Installed<'_>],
@@ -171,6 +186,18 @@ pub async fn sync(
                 .await?;
         }
     }
+    let given: Vec<&str> = installed
+        .iter()
+        .filter(|s| s.source == Source::Bundled)
+        .map(|s| s.name)
+        .collect();
+    sqlx::query(
+        "DELETE FROM skills_index WHERE source = 'bundled' AND archived_at IS NULL \
+         AND name NOT IN (SELECT value FROM json_each(?1))",
+    )
+    .bind(serde_json::json!(given).to_string())
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(())
 }
@@ -206,8 +233,7 @@ pub async fn remove(pool: &SqlitePool, name: &str) -> Result<bool> {
 }
 
 /// Skills the curator is allowed to consider:
-/// - `source = workspace` (bundled skills are immutable inputs from the
-///   binary; the curator must never touch them)
+/// - `source = workspace` (those given to every agent are not this one's)
 /// - `pinned = 0` (operator / agent has marked it sacred)
 /// - `archived_at IS NULL` (not already archived)
 /// - `unusable IS NULL` (its files are there, and can be read)

@@ -453,14 +453,6 @@ async fn run(
     let heartbeat_fallback = Arc::new(bootstrap.heartbeat.clone());
     let workspace_dir = Arc::new(args.workspace.clone());
 
-    // 2b. Index workspace skills (spec §9.3), looked at again before each
-    //     turn. v0.6 ships zero bundled skills — earlier drafts had a
-    //     compiled-in `include_dir!` set that nobody actually used in
-    //     production.
-    let library = Arc::new(skills::Library::default());
-    if let Err(e) = library.refresh(&args.workspace, &pool).await {
-        warn!(error = %e, "indexing skills failed");
-    }
     snapshots::follow(args.workspace.clone(), pool.clone());
 
     // 2c. (Sandbox application moved to step 3b — see comment there.
@@ -518,7 +510,11 @@ async fn run(
             cuts_calls,
             secrets: welcome_secrets,
             own_mcp_servers,
+            shared_skills,
         }) => {
+            if let Some(dir) = shared_skills {
+                skills::share(std::path::PathBuf::from(dir));
+            }
             // One agent per runtime: its language is the process's.
             let _ = LANGUAGE.set(language);
             // Before anything that logs them or starts a process with them.
@@ -578,6 +574,13 @@ async fn run(
             ));
         }
     };
+
+    // 3a. Index the skills (spec §9.3), looked at again before each turn:
+    //     the Welcome says where those for every agent are.
+    let library = Arc::new(skills::Library::default());
+    if let Err(e) = library.refresh(&args.workspace, &pool).await {
+        warn!(error = %e, "indexing skills failed");
+    }
 
     // 3b. Sandbox application — after Welcome, which carries the extra
     //     and tmpfs mounts the rules allow. No user-controlled code runs

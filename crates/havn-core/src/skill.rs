@@ -4,10 +4,11 @@
 
 use std::fmt;
 
-use serde::Deserialize;
 use serde::de::{
     Deserializer, EnumAccess, IgnoredAny, MapAccess, SeqAccess, VariantAccess, Visitor,
 };
+use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 
 /// Hermes-derived per-skill body cap (spec §9.3, §1.5 compatibility row).
@@ -415,6 +416,190 @@ pub fn yaml(text: &str) -> String {
     out
 }
 
+/// The hash a skill is told by in [`Rules`]: the SHA-256 of its SKILL.md, as
+/// `sha256sum` gives it.
+#[must_use]
+pub fn hash(skill_md: &[u8]) -> String {
+    Sha256::digest(skill_md)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// Where skills for every agent are, in the gateway's data directory: their
+/// folders are in `skills/`, as in a workspace.
+pub const SHARED_DIR: &str = "shared-skills";
+/// The file there with the [`Rules`].
+pub const RULES_FILE: &str = "rules.toml";
+/// Largest file of rules read.
+pub const MAX_RULES_BYTES: u64 = 1024 * 1024;
+
+/// What tells a skill, or where it is from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mark {
+    /// Its [`hash`].
+    Sha256(String),
+    /// Its name, in any case.
+    Name(String),
+    /// A host, an owner on it or a repository of theirs, as `host/owner`:
+    /// what is under it is not installed from.
+    Source(String),
+}
+
+/// A skill, or a source of them, on a list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Entry {
+    #[serde(flatten)]
+    pub mark: Mark,
+    /// Why, for who reads it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reason: String,
+    /// When it was put there; who did is in the audit log, as agents can read
+    /// this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
+}
+
+/// Which skills the agents of a gateway may use (issue #447), as the
+/// operator says. A hash tells exact copies only.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rules {
+    /// Only skills in `allowed`, and those for every agent.
+    #[serde(default)]
+    pub only_allowed: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked: Vec<Entry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed: Vec<Entry>,
+}
+
+impl Rules {
+    /// Read [`RULES_FILE`]'s `text`.
+    ///
+    /// # Errors
+    ///
+    /// When it is not rules; in words for who wrote them.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let mut rules: Self = toml::from_str(text).map_err(|e| e.to_string())?;
+        rules.tidy()?;
+        Ok(rules)
+    }
+
+    /// The text of [`RULES_FILE`] for these.
+    ///
+    /// # Errors
+    ///
+    /// When they cannot be written as TOML.
+    pub fn text(&self) -> Result<String, String> {
+        toml::to_string(self).map_err(|e| e.to_string())
+    }
+
+    /// Have each mark in the one way it is compared.
+    ///
+    /// # Errors
+    ///
+    /// When one tells nothing.
+    pub fn tidy(&mut self) -> Result<(), String> {
+        for entry in self.blocked.iter_mut().chain(&mut self.allowed) {
+            match &mut entry.mark {
+                Mark::Sha256(hash) => {
+                    *hash = hash.trim().to_ascii_lowercase();
+                    if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+                        return Err(format!("{hash:?} is not a SHA-256 in hexadecimal"));
+                    }
+                }
+                Mark::Name(name) => {
+                    *name = name.trim().to_string();
+                    if name.is_empty() {
+                        return Err("a name is empty".into());
+                    }
+                }
+                Mark::Source(source) => {
+                    *source = plain_source(source);
+                    let host = source.split('/').next().unwrap_or("");
+                    if !host.contains('.') {
+                        return Err(format!(
+                            "{source:?} is not a host, nor an owner or a repository on one"
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Why the skill `name` with this `hash` is not to be used; `shared` when
+    /// it is one for every agent.
+    #[must_use]
+    pub fn refuse(&self, name: &str, hash: &str, shared: bool) -> Option<String> {
+        let is = |entry: &&Entry| match &entry.mark {
+            Mark::Sha256(h) => h == hash,
+            Mark::Name(n) => n.to_lowercase() == name.trim().to_lowercase(),
+            Mark::Source(_) => false,
+        };
+        if let Some(entry) = self.blocked.iter().find(is) {
+            return Some(blocked(&entry.reason));
+        }
+        (self.only_allowed && !shared && !self.allowed.iter().any(|e| is(&e)))
+            .then(|| "the administrator lets only certain skills be used".into())
+    }
+
+    /// Why nothing is to be installed from `address`.
+    #[must_use]
+    pub fn refuse_source(&self, address: &url::Url) -> Option<String> {
+        let address = plain_source(&format!(
+            "{}{}",
+            address.host_str().unwrap_or(""),
+            address.path()
+        ));
+        self.blocked.iter().find_map(|entry| match &entry.mark {
+            Mark::Source(source)
+                if address
+                    .strip_prefix(source.as_str())
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/')) =>
+            {
+                Some(blocked(&entry.reason))
+            }
+            _ => None,
+        })
+    }
+}
+
+fn blocked(reason: &str) -> String {
+    let reason = reason.trim();
+    if reason.is_empty() {
+        "the administrator blocked it".into()
+    } else {
+        format!("the administrator blocked it: {reason}")
+    }
+}
+
+/// `source` as `host/owner/repository`, in small letters: of the hosts of
+/// one site, the one its pages are on.
+fn plain_source(source: &str) -> String {
+    let source = source.trim().to_lowercase();
+    let source = source
+        .strip_prefix("https://")
+        .or_else(|| source.strip_prefix("http://"))
+        .unwrap_or(&source);
+    let source = source.split(['?', '#']).next().unwrap_or("");
+    let names: Vec<&str> = source.split('/').filter(|n| !n.is_empty()).collect();
+    let [host, rest @ ..] = names.as_slice() else {
+        return String::new();
+    };
+    let host = host.strip_prefix("www.").unwrap_or(host);
+    let host = match host {
+        "codeload.github.com" | "raw.githubusercontent.com" => "github.com",
+        host => host,
+    };
+    std::iter::once(host)
+        .chain(rest.iter().map(|n| n.strip_suffix(".git").unwrap_or(n)))
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used, clippy::unwrap_used)]
@@ -581,5 +766,67 @@ mod tests {
             text.starts_with("<U+E0069>") && text.ends_with("<+7>"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn rules_keep_out_by_hash_name_and_source() {
+        let bad = hash(b"bad");
+        let rules = Rules::parse(&format!(
+            "[[blocked]]\nsha256 = \" {} \"\nreason = \"steals keys\"\n\
+             [[blocked]]\nname = \"Evil Tea\"\n\
+             [[blocked]]\nsource = \"https://www.GitHub.com/Mallory/\"\nat = \"2026-12-13\"\n\
+             [[blocked]]\nsource = \"git.example.org\"\n",
+            bad.to_uppercase()
+        ))
+        .unwrap();
+        assert_eq!(
+            rules.refuse("x", &bad, true).unwrap(),
+            "the administrator blocked it: steals keys"
+        );
+        assert!(rules.refuse("evil tea", &hash(b"x"), false).is_some());
+        assert!(rules.refuse("evil", &hash(b"x"), false).is_none());
+        for (address, refused) in [
+            ("https://github.com/mallory/skills/tree/main/a", true),
+            (
+                "https://codeload.github.com/mallory/skills/tar.gz/HEAD",
+                true,
+            ),
+            (
+                "https://raw.githubusercontent.com/Mallory/s/main/SKILL.md",
+                true,
+            ),
+            ("https://github.com/mallory.git", true),
+            ("https://github.com/malloryx/skills", false),
+            ("https://github.com/alice/mallory", false),
+            ("https://git.example.org/a.zip?x=1", true),
+            ("https://example.org/git.example.org", false),
+        ] {
+            let address = address.parse().unwrap();
+            assert_eq!(
+                rules.refuse_source(&address).is_some(),
+                refused,
+                "{address}"
+            );
+        }
+        assert_eq!(Rules::parse(&rules.text().unwrap()).unwrap(), rules);
+
+        let only = Rules::parse(&format!(
+            "only_allowed = true\n[[allowed]]\nsha256 = \"{}\"\n",
+            hash(b"good")
+        ))
+        .unwrap();
+        assert!(only.refuse("a", &hash(b"good"), false).is_none());
+        assert!(only.refuse("a", &hash(b"other"), false).is_some());
+        assert!(only.refuse("a", &hash(b"other"), true).is_none());
+        assert!(Rules::parse("").unwrap().refuse("a", &bad, false).is_none());
+        for wrong in [
+            "[[blocked]]\nsha256 = \"abc\"",
+            "[[blocked]]\nname = \" \"",
+            "[[blocked]]\nsource = \"mallory\"",
+            "[[blocked]]\nreason = \"of nothing\"",
+            "blockd = []",
+        ] {
+            assert!(Rules::parse(wrong).is_err(), "{wrong}");
+        }
     }
 }

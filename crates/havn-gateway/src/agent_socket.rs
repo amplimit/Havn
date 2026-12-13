@@ -148,6 +148,8 @@ pub struct AgentSocketCtx {
     /// (`havn_spawner::agent_mounts`) and has havn-init apply the Landlock
     /// rules for both itself.
     pub extra_mounts: Vec<havn_spawner::ExtraMount>,
+    /// The directory of the skills for every agent, one of `extra_mounts`.
+    pub shared_skills: Arc<std::path::PathBuf>,
     /// Operator-declared in-namespace tmpfs mounts (spec §16.2). The
     /// runtime needs the paths in the Welcome frame so it can add them
     /// to its Landlock rw-allowlist; the actual `mount tmpfs` happens
@@ -851,6 +853,7 @@ async fn handle_connection(
         cuts_calls: true,
         secrets,
         own_mcp_servers,
+        shared_skills: Some(ctx.shared_skills.display().to_string()),
     };
     let write_welcome = write_frame(&mut write, &welcome);
     let sent = match tokio::time::timeout(AGENT_WRITE_TIMEOUT, write_welcome).await {
@@ -4643,6 +4646,7 @@ mod tests {
             )),
             verify_peer_cgroup,
             extra_mounts: Vec::new(),
+            shared_skills: Arc::new(std::path::PathBuf::from("/nowhere/shared-skills")),
             tmpfs_mounts: Vec::new(),
             seccomp_allow_extra: Vec::new(),
             keyring: None,

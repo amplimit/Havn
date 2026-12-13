@@ -96,6 +96,7 @@ const widgets = {
     text: "SKILL.md",
     files: "另外 {count, plural, other {#}} 个文件",
     executable: "可执行",
+    hash: "SHA-256 哈希：",
     cancel: "取消",
     close: "关闭",
     install: "安装 {count} 个",

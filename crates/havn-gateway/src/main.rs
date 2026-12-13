@@ -33,6 +33,7 @@ mod query_broker;
 mod reload;
 mod schedule;
 mod secrets;
+mod shared_skills;
 mod skill_install;
 mod supervisor;
 mod timezone;
@@ -108,6 +109,9 @@ struct AppState {
     /// restart anyway because already-running agents wouldn't pick up
     /// new mounts mid-namespace.
     pub extra_mounts: Vec<havn_spawner::ExtraMount>,
+    /// The directory of the skills for every agent, and the rules on skills
+    /// (issue #447); one of `extra_mounts`.
+    pub shared_skills: Arc<PathBuf>,
     /// Operator-declared in-namespace tmpfs mounts (spec §16.2). Same
     /// lifetime / restart-required semantics as `extra_mounts`.
     pub tmpfs_mounts: Vec<havn_spawner::TmpfsMount>,
@@ -316,6 +320,17 @@ async fn serve() -> anyhow::Result<()> {
     tokio::fs::create_dir_all(&cfg.workspace_root)
         .await
         .with_context(|| format!("creating workspace root {}", cfg.workspace_root.display()))?;
+
+    let shared_skills = Arc::new(shared_skills::dir_for(&cfg.db_path));
+    let dir = Arc::clone(&shared_skills);
+    tokio::task::spawn_blocking(move || shared_skills::prepare(&dir))
+        .await?
+        .with_context(|| format!("creating {}", shared_skills.display()))?;
+    let mut extra_mounts = cfg.extra_mounts.clone();
+    extra_mounts.push(havn_spawner::ExtraMount {
+        path: shared_skills.as_ref().clone(),
+        mode: havn_spawner::MountMode::Ro,
+    });
 
     // Taken before anything touches the database, the agent socket, agent
     // cgroups or the egress chain: a second gateway stops here instead of
@@ -593,7 +608,8 @@ async fn serve() -> anyhow::Result<()> {
         runtime_binary,
         init_binary,
         agent_socket_path: cfg.agent_socket_path.clone(),
-        extra_mounts: cfg.extra_mounts.clone(),
+        extra_mounts: extra_mounts.clone(),
+        shared_skills: Arc::clone(&shared_skills),
         tmpfs_mounts: cfg.tmpfs_mounts.clone(),
         seccomp_allow_extra: cfg.seccomp.allow_extra.clone(),
         agent_dns: cfg.network.agent_dns.clone(),
@@ -679,7 +695,8 @@ async fn serve() -> anyhow::Result<()> {
         llm,
         models,
         verify_peer_cgroup: isolated_agent_pool.is_some(),
-        extra_mounts: cfg.extra_mounts.clone(),
+        extra_mounts: extra_mounts.clone(),
+        shared_skills: Arc::clone(&shared_skills),
         tmpfs_mounts: cfg.tmpfs_mounts.clone(),
         seccomp_allow_extra: cfg.seccomp.allow_extra.clone(),
         keyring: keyring.clone(),
@@ -962,6 +979,25 @@ async fn serve() -> anyhow::Result<()> {
         .route(
             "/agents/{id}/dreaming/proposals/{proposal}",
             post(api::memory::decide_proposal),
+        )
+        .route("/skills", get(api::skills::shared))
+        .route("/skills/rules", axum::routing::put(api::skills::set_rules))
+        .route(
+            "/skills/packages",
+            post(api::skills::shared_upload).layer(axum::extract::DefaultBodyLimit::disable()),
+        )
+        .route("/skills/packages/fetch", post(api::skills::shared_fetch))
+        .route(
+            "/skills/packages/{package}",
+            axum::routing::delete(api::skills::shared_dismiss),
+        )
+        .route(
+            "/skills/packages/{package}/install",
+            post(api::skills::shared_install),
+        )
+        .route(
+            "/skills/dirs/{dir}",
+            axum::routing::delete(api::skills::shared_remove),
         )
         .route("/agents/{id}/skills", get(api::skills::list))
         .route(

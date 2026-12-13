@@ -42,8 +42,8 @@ const agentSkills = {
     size: "{size} bytes",
   },
   sources: {
-    bundled: "bundled",
-    bundledTitle: "ships with havn — immune to the curator",
+    bundled: "for every agent",
+    bundledTitle: "given to every agent by the administrator; the agent only reads it",
     workspace: "workspace",
     workspaceTitle: "installed in this workspace",
   },

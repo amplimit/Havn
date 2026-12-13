@@ -274,6 +274,12 @@ impl WorkspaceDir {
         }
     }
 
+    /// Give this directory `mode`, whatever the umask made of it.
+    pub fn set_mode(&self, mode: u32) -> io::Result<()> {
+        self.dir
+            .set_permissions(std::os::unix::fs::PermissionsExt::from_mode(mode))
+    }
+
     /// How many entries of any kind this directory has, counting up to
     /// `max`.
     pub fn entry_count(&self, max: usize) -> io::Result<usize> {

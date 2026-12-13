@@ -12,10 +12,21 @@ import { FileUp } from "lucide-react";
 import { useTranslations } from "use-intl";
 import { api, type InstallOutcome, type SkillPackage, type SkillToInstall } from "@/lib/api";
 
+/** A skill's hash, which the rules on skills tell it by. */
+export function SkillHash({ sha256 }: { sha256: string }) {
+  const t = useTranslations("widgets.install");
+  return (
+    <p className="mt-1 font-mono text-xs wrap-anywhere" style={{ color: "var(--color-body)" }}>
+      {t("hash")} {sha256}
+    </p>
+  );
+}
+
 /** What the gateway takes. */
 const MAX_BYTES = 25 * 1024 * 1024;
 
-export function InstallSkills({ agentId, onInstalled }: { agentId: string; onInstalled: () => void }) {
+/** `agentId`: `null` for the skills every agent is given. */
+export function InstallSkills({ agentId, onInstalled }: { agentId: string | null; onInstalled: () => void }) {
   const t = useTranslations("widgets.install");
   const [address, setAddress] = useState("");
   const [busy, setBusy] = useState(false);
@@ -145,7 +156,7 @@ function PackageDialog({
   shown,
   onClose,
 }: {
-  agentId: string;
+  agentId: string | null;
   shown: SkillPackage;
   /** With the names of those installed. */
   onClose: (names: string[]) => void;
@@ -332,6 +343,7 @@ function PackageDialog({
                       >
                         {s.text}
                       </pre>
+                      {s.sha256 && <SkillHash sha256={s.sha256} />}
                     </details>
                   )}
                   {s.files.length > 0 && (
