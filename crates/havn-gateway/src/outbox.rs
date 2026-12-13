@@ -154,7 +154,21 @@ pub fn send(
     conversation: Option<&str>,
 ) -> Result<Sent, String> {
     let (name, bytes) = named_file(workspace, path, MAX_FILE_BYTES)?;
+    send_bytes(outbox, name, &bytes, caption, channel_id, conversation)
+}
 
+/// [`send`], of `bytes` as a file `name`. Blocking.
+pub fn send_bytes(
+    outbox: &Path,
+    name: String,
+    bytes: &[u8],
+    caption: Option<&str>,
+    channel_id: &str,
+    conversation: Option<&str>,
+) -> Result<Sent, String> {
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return Err(format!("it is over {} MB", MAX_FILE_BYTES / (1024 * 1024)));
+    }
     make_dir(outbox).map_err(|e| format!("the outbox cannot be written: {e}"))?;
     // The root gateway leaves alone what the filesystem keeps for root.
     crate::agent_files::WorkspaceDir::open(outbox)
@@ -182,7 +196,7 @@ pub fn send(
     // metadata is written: a file half written, or without metadata, is
     // never served, and the next send sweeps it.
     let part = outbox.join(format!("{}.part", sent.id));
-    let saved = write_new(&part, &bytes)
+    let saved = write_new(&part, bytes)
         .and_then(|()| write_new(&outbox.join(format!("{}.json", sent.id)), &meta))
         .and_then(|()| std::fs::rename(&part, outbox.join(&sent.id)));
     if let Err(e) = saved {

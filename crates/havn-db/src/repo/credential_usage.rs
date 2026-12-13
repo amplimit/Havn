@@ -146,6 +146,22 @@ pub async fn settle(pool: &SqlitePool, id: &str, model: &str, used: Used) -> Res
     Ok(())
 }
 
+/// [`settle`], as a call of `provider`, which is not what was reserved.
+pub async fn settle_as(
+    pool: &SqlitePool,
+    id: &str,
+    provider: &str,
+    model: &str,
+    used: Used,
+) -> Result<()> {
+    sqlx::query("UPDATE credential_usages SET provider = ?2 WHERE id = ?1")
+        .bind(id)
+        .bind(provider)
+        .execute(pool)
+        .await?;
+    settle(pool, id, model, used).await
+}
+
 /// One day's use of one model by one user's agent (or no agent): see
 /// [`usage_by_day`].
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]

@@ -368,7 +368,7 @@ const agentSettings = {
       "<b>watch videos</b>: the gateway sends a video of the agent's workspace and the agent's question to the gateway's video model and gives the agent its answer, counted against the agent's budget.",
     noVideo: " The gateway has no [video] set up, so it is not offered.",
     images:
-      "<b>Make pictures.</b> The gateway has an image model make a picture the agent describes, or change one of its workspace (which is sent there), on your credentials, and sends it to the conversation.",
+      "<b>make pictures</b>: the gateway has an image model make a picture the agent describes, or change one of its workspace (which is sent there), on your credentials, and sends it to the conversation.",
     noImages: " The gateway has no [images] set up, so it is not offered.",
     egress:
       "<b>network access</b> of the agent's shell tools (pip, npm, git, curl). Private, link-local and gateway-host addresses stay blocked.",

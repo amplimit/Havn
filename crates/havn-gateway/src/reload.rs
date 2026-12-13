@@ -316,6 +316,15 @@ impl ReloadHandles {
                     "hot-reloaded the model that watches videos"
                 );
             } else if path.starts_with("images") {
+                // Of the endpoints the proxy runs with, as for the models.
+                if let Some(Err(e)) = new.images.as_ref().map(|i| i.check(&self.endpoints)) {
+                    warn!(
+                        error = %e,
+                        "[images] was not reloaded: it needs [llm.endpoints] the gateway does not \
+                         run yet; run `havn gateway restart` to apply it"
+                    );
+                    continue;
+                }
                 self.images.store(Arc::new(new.images.clone()));
                 info!(
                     on = new.images.is_some(),

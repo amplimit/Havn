@@ -116,7 +116,12 @@ static TOOL_RUNNING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(
 const MAX_PROMPT_CHARS: usize = 8_000;
 /// Largest picture sent to be changed, and largest answer read.
 const MAX_SENT_BYTES: u64 = 15 * 1024 * 1024;
-const MAX_ANSWER_BYTES: usize = 64 * 1024 * 1024;
+const MAX_ANSWER_BYTES: usize = 32 * 1024 * 1024;
+/// How long a call waits for its turn: after that too little is left of its
+/// time to have a picture made and paid for.
+const TURN: Duration = Duration::from_secs(60);
+/// Free space a picture leaves on the filesystem at least.
+const MIN_FREE_BYTES: u64 = 1024 * 1024 * 1024;
 /// Where pictures go in a workspace.
 const FOLDER: &str = "images";
 /// What usage rows of pictures have before the provider, which tells them
@@ -275,7 +280,7 @@ fn kind_of(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
 pub struct Made {
     /// In the workspace.
     pub path: String,
-    pub bytes: usize,
+    pub bytes: Vec<u8>,
     pub media_type: &'static str,
     /// Which of its agent's of the day it is.
     pub of_day: i64,
@@ -319,9 +324,9 @@ pub async fn run_tool(
             "another picture for this user's agents is being made; wait for it to end".into(),
         );
     };
-    let _turn = tokio::time::timeout_at(deadline, TOOL_RUNNING.acquire())
+    let _turn = tokio::time::timeout(TURN, TOOL_RUNNING.acquire())
         .await
-        .map_err(|_| late())?
+        .map_err(|_| "others' pictures are being made; try again later".to_string())?
         .map_err(|e| format!("making pictures is closed: {e}"))?;
     let today = crate::credential_resolver::today_start_utc_rfc3339();
     let made = credential_usage::count_of_agent(gateway.db, agent.id, USAGE_PREFIX, &today)
@@ -348,6 +353,14 @@ pub async fn run_tool(
             Some(Sent { bytes, media_type })
         }
     };
+    // Before it is paid for: there is a place for it.
+    let root = workspace.clone();
+    tokio::task::spawn_blocking(move || {
+        folder(&root).and_then(|f| f.require_free(MAX_ANSWER_BYTES as u64 + MIN_FREE_BYTES))
+    })
+    .await
+    .map_err(|e| format!("looking at {FOLDER}/ failed: {e}"))?
+    .map_err(|e| format!("no picture can be put in {FOLDER}/ of your workspace: {e}"))?;
     let call = model_call(gateway, agent, &policy);
     let bytes = make(
         gateway.http,
@@ -361,38 +374,41 @@ pub async fn run_tool(
     .await?;
     let (media_type, extension) =
         kind_of(&bytes).ok_or("the image model answered with what is not a picture")?;
-    let size = bytes.len();
     let stem = asked.name.clone();
-    let path = tokio::task::spawn_blocking(move || keep(&workspace, &stem, extension, &bytes))
-        .await
-        .map_err(|e| format!("saving the picture failed: {e}"))?
-        .map_err(|e| format!("the picture was made and could not be saved: {e}"))?;
+    let (path, bytes) = tokio::task::spawn_blocking(move || {
+        keep(&workspace, &stem, extension, &bytes).map(|path| (path, bytes))
+    })
+    .await
+    .map_err(|e| format!("saving the picture failed: {e}"))?
+    .map_err(|e| format!("the picture was made and could not be saved: {e}"))?;
     Ok(Made {
         path,
-        bytes: size,
+        bytes,
         media_type,
         of_day: made + 1,
     })
 }
 
+/// `images/` of `workspace`, made when it is missing.
+fn folder(workspace: &Path) -> std::io::Result<WorkspaceDir> {
+    let ws = WorkspaceDir::open(workspace)?;
+    ws.create_subdir_if_missing(FOLDER)?;
+    ws.subdir(FOLDER)?
+        .ok_or_else(|| std::io::ErrorKind::NotFound.into())
+}
+
 /// Put a picture in `images/` of `workspace`, under a name that is free;
 /// where it is there. Blocks.
 fn keep(workspace: &Path, stem: &str, extension: &str, bytes: &[u8]) -> std::io::Result<String> {
-    let ws = WorkspaceDir::open(workspace)?;
-    ws.create_subdir_if_missing(FOLDER)?;
-    let folder = ws
-        .subdir(FOLDER)?
-        .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))?;
+    let folder = folder(workspace)?;
     for n in 1..1000 {
         let name = if n == 1 {
             format!("{stem}.{extension}")
         } else {
             format!("{stem}-{n}.{extension}")
         };
-        match folder.create_with_mode(&name, bytes, 0o644) {
-            Ok(()) => return Ok(format!("{FOLDER}/{name}")),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e),
+        if folder.create_new(&name, bytes)? {
+            return Ok(format!("{FOLDER}/{name}"));
         }
     }
     Err(std::io::ErrorKind::AlreadyExists.into())
@@ -404,14 +420,16 @@ struct Sent {
     media_type: &'static str,
 }
 
-/// Why a picture was not made.
+/// Why a picture was not made, and the tokens its provider says it took all
+/// the same.
+#[derive(Debug)]
 enum Failed {
-    /// This credential's, or passing: the next may do.
+    /// This credential's, or passing, and nothing was made: the next may do.
     Next(String),
     /// Nothing was made, whatever it is asked with.
-    Refused(String),
-    /// It may have been made, and paid for.
-    Unknown(String),
+    Refused(String, Option<Used>),
+    /// It may have been made, and paid for: it counts as one.
+    Unknown(String, Option<Used>),
 }
 
 /// Have a picture made, with the first credential that does, each call
@@ -501,13 +519,16 @@ async fn make(
         .await
         .map_err(|e| format!("could not record the picture's use: {e}"))?;
         let Some(reserved) = reserved else {
-            last = Some("the daily token budget leaves no room for a picture".to_string());
+            last = Some(
+                "the limits on tokens a day, or on calls a minute, leave no room for a picture"
+                    .to_string(),
+            );
             continue;
         };
         let request = request(http, api, &base_url, model, asked, sent, key.as_deref());
         let answer = match tokio::time::timeout_at(deadline, answered(request, api)).await {
             Ok(answer) => answer,
-            Err(_) => Err(Failed::Unknown(late())),
+            Err(_) => Err(Failed::Unknown(late(), None)),
         };
         match answer {
             Ok(picture) => {
@@ -521,9 +542,26 @@ async fn make(
                 }
                 return Ok(picture.bytes);
             }
-            Err(Failed::Unknown(why)) => return Err(why),
-            Err(Failed::Refused(why)) => {
+            Err(Failed::Unknown(why, used)) => {
+                if let Some(used) = used
+                    && let Err(e) =
+                        credential_usage::settle(call.db, &reserved.id, model, used).await
+                {
+                    tracing::warn!(error = %e, "settling a picture's use failed");
+                }
+                return Err(why);
+            }
+            Err(Failed::Refused(why, None)) => {
                 release(call, &reserved.id).await;
+                return Err(why);
+            }
+            // The model thought about it: a call, and no picture.
+            Err(Failed::Refused(why, Some(used))) => {
+                if let Err(e) =
+                    credential_usage::settle_as(call.db, &reserved.id, provider, model, used).await
+                {
+                    tracing::warn!(error = %e, "settling a refused picture's use failed");
+                }
                 return Err(why);
             }
             Err(Failed::Next(why)) => {
@@ -659,10 +697,10 @@ async fn answered(request: reqwest::RequestBuilder, api: Api) -> Result<Picture,
             )));
         }
         Err(e) => {
-            return Err(Failed::Unknown(format!(
-                "the image model did not answer: {}",
-                e.without_url()
-            )));
+            return Err(Failed::Unknown(
+                format!("the image model did not answer: {}", e.without_url()),
+                None,
+            ));
         }
     };
     let status = response.status();
@@ -670,10 +708,10 @@ async fn answered(request: reqwest::RequestBuilder, api: Api) -> Result<Picture,
     while let Some(piece) = response
         .chunk()
         .await
-        .map_err(|e| Failed::Unknown(format!("the answer broke off: {}", e.without_url())))?
+        .map_err(|e| Failed::Unknown(format!("the answer broke off: {}", e.without_url()), None))?
     {
         if body.len() + piece.len() > MAX_ANSWER_BYTES {
-            return Err(Failed::Unknown("the picture is too large".into()));
+            return Err(Failed::Unknown("the picture is too large".into(), None));
         }
         body.extend_from_slice(&piece);
     }
@@ -682,23 +720,37 @@ async fn answered(request: reqwest::RequestBuilder, api: Api) -> Result<Picture,
         let why = told(&answer)
             .unwrap_or_else(|| String::from_utf8_lossy(&body).chars().take(300).collect());
         if is_refusal(&answer) {
-            return Err(Failed::Refused(format!(
-                "the image model refused this picture: {why}"
-            )));
+            let why = format!("the image model refused this picture: {why}");
+            return Err(Failed::Refused(why, None));
         }
-        let why = format!("the image model answered {status}: {why}");
-        // A key that does not do, or spent, or a server that is busy.
-        return Err(
-            if matches!(status.as_u16(), 401 | 402 | 403 | 408 | 429 | 500..) {
-                Failed::Next(why)
-            } else {
-                Failed::Refused(why)
-            },
-        );
+        return Err(failure(status, &why, api));
     }
+    drop(body);
     match api {
         Api::Gemini => gemini_picture(&answer),
         Api::OpenAi { .. } | Api::OpenRouter => listed_picture(&answer),
+    }
+}
+
+/// What an error of `status`, which says `why`, comes to.
+fn failure(status: reqwest::StatusCode, why: &str, api: Api) -> Failed {
+    let told = format!("the image model answered {status}: {why}");
+    match status.as_u16() {
+        // What it says may show a part of the key.
+        401 | 403 => {
+            tracing::warn!(%status, error = %why, "an image model refused a credential");
+            Failed::Next(format!(
+                "the image model answered {status}: the credential does not do for it"
+            ))
+        }
+        // Spent, or busy: nothing was made.
+        402 | 429 | 503 => Failed::Next(told),
+        // OpenRouter does not charge what its provider failed at.
+        502 if api == Api::OpenRouter => Failed::Next(told),
+        // What is in between gave up waiting, or broke; the model may not
+        // have.
+        408 | 500.. => Failed::Unknown(told, None),
+        _ => Failed::Refused(told, None),
     }
 }
 
@@ -741,9 +793,13 @@ fn number(v: &Value) -> Option<i64> {
 
 /// OpenAI's and OpenRouter's answer.
 fn listed_picture(answer: &Value) -> Result<Picture, Failed> {
-    let data = answer["data"][0]["b64_json"]
-        .as_str()
-        .ok_or_else(|| Failed::Unknown("the image model answered without a picture".into()))?;
+    let data = answer["data"][0]["b64_json"].as_str().ok_or_else(|| {
+        let why = told(answer).unwrap_or_else(|| "it gave no reason".into());
+        Failed::Unknown(
+            format!("the image model answered without a picture: {why}"),
+            None,
+        )
+    })?;
     let usage = &answer["usage"];
     let used = number(&usage["input_tokens"])
         .or_else(|| number(&usage["prompt_tokens"]))
@@ -777,23 +833,35 @@ fn gemini_picture(answer: &Value) -> Result<Picture, Failed> {
             };
             inline["data"].as_str()
         });
-    let Some(data) = data else {
-        let reason = answer["promptFeedback"]["blockReason"]
-            .as_str()
-            .or_else(|| candidate["finishReason"].as_str())
-            .unwrap_or("it gave no reason");
-        return Err(Failed::Refused(format!(
-            "the image model made no picture: {reason}"
-        )));
-    };
     let usage = &answer["usageMetadata"];
-    let used = number(&usage["promptTokenCount"])
-        .zip(number(&usage["candidatesTokenCount"]))
-        .map(|(tokens_in, tokens_out)| Used {
-            tokens_in,
-            tokens_out: tokens_out + number(&usage["thoughtsTokenCount"]).unwrap_or(0),
-            ..Used::default()
+    let tokens = |of: &str| number(&usage[of]).unwrap_or(0);
+    let used = number(&usage["promptTokenCount"]).map(|tokens_in| Used {
+        tokens_in,
+        tokens_out: tokens("candidatesTokenCount") + tokens("thoughtsTokenCount"),
+        ..Used::default()
+    });
+    let Some(data) = data else {
+        let blocked = answer["promptFeedback"]["blockReason"].as_str();
+        let finish = candidate["finishReason"].as_str();
+        let reason = blocked
+            .or(finish)
+            .map(str::to_string)
+            .or_else(|| told(answer))
+            .unwrap_or_else(|| "it gave no reason".into());
+        let why = format!("the image model made no picture: {reason}");
+        // For what it is of; else it may have been drawn and lost.
+        let refused = blocked.is_some()
+            || finish.is_some_and(|f| {
+                ["SAFETY", "PROHIBITED", "BLOCKLIST", "SPII", "RECITATION"]
+                    .iter()
+                    .any(|word| f.contains(word))
+            });
+        return Err(if refused {
+            Failed::Refused(why, used)
+        } else {
+            Failed::Unknown(why, used)
         });
+    };
     Ok(Picture {
         bytes: decoded(data)?,
         used,
@@ -806,7 +874,7 @@ fn decoded(data: &str) -> Result<Vec<u8>, Failed> {
     let data = data.split_once(";base64,").map_or(data, |(_, data)| data);
     base64::engine::general_purpose::STANDARD
         .decode(data.trim())
-        .map_err(|e| Failed::Unknown(format!("the picture cannot be read: {e}")))
+        .map_err(|e| Failed::Unknown(format!("the picture cannot be read: {e}"), None))
 }
 
 /// What the agent is told of a picture; `sent` as it was to its
@@ -822,7 +890,7 @@ pub fn told_made(made: &Made, how: &Images, sent: Option<&Result<(), String>>) -
         "Saved as {:?} in your workspace ({}, {} KB){sent}. Picture {} of {} today.",
         made.path,
         made.media_type,
-        made.bytes.div_ceil(1024),
+        made.bytes.len().div_ceil(1024),
         made.of_day,
         how.per_day
     )
@@ -988,20 +1056,44 @@ mod tests {
         let picture = gemini_picture(&gemini).ok().unwrap();
         assert_eq!(picture.bytes, PNG);
         assert_eq!(picture.used.unwrap().tokens_out, 13);
-        for (answer, reason) in [
+        for (answer, reason, took) in [
             (
                 json!({"promptFeedback": {"blockReason": "SAFETY"}}),
                 "SAFETY",
+                None,
             ),
             (
-                json!({"candidates": [{"finishReason": "IMAGE_SAFETY"}]}),
+                json!({
+                    "candidates": [{"finishReason": "IMAGE_SAFETY"}],
+                    "usageMetadata": {"promptTokenCount": 4, "thoughtsTokenCount": 9}
+                }),
                 "IMAGE_SAFETY",
+                Some(9),
             ),
         ] {
-            let Err(Failed::Refused(why)) = gemini_picture(&answer) else {
+            let Err(Failed::Refused(why, used)) = gemini_picture(&answer) else {
                 panic!("{answer}");
             };
             assert!(why.contains(reason));
+            assert_eq!(used.map(|u| u.tokens_out), took);
+        }
+        // Not said to be refused: it may be paid for, and counts.
+        for answer in [
+            Value::Null,
+            json!({"error": {"message": "odd"}}),
+            json!({
+                "candidates": [{"content": {"parts": [{"text": "a fox"}]}, "finishReason": "STOP"}],
+                "usageMetadata": {"promptTokenCount": 4, "candidatesTokenCount": 2}
+            }),
+        ] {
+            assert!(
+                matches!(gemini_picture(&answer), Err(Failed::Unknown(..))),
+                "{answer}"
+            );
+            assert!(
+                matches!(listed_picture(&answer), Err(Failed::Unknown(..))),
+                "{answer}"
+            );
         }
         for refused in [
             json!({"error": {"code": "moderation_blocked", "message": "no"}}),
@@ -1010,6 +1102,35 @@ mod tests {
             assert!(is_refusal(&refused));
         }
         assert!(!is_refusal(&json!({"error": {"code": "rate_limit"}})));
+        let own = Api::OpenAi { own: true };
+        for (status, api, next) in [
+            (401, own, true),
+            (402, own, true),
+            (429, own, true),
+            (503, own, true),
+            (502, Api::OpenRouter, true),
+            (502, own, false),
+            (500, Api::Gemini, false),
+            (504, Api::OpenRouter, false),
+            (524, own, false),
+            (408, own, false),
+        ] {
+            let failed = failure(
+                reqwest::StatusCode::from_u16(status).unwrap(),
+                "sk-ab***",
+                api,
+            );
+            match failed {
+                Failed::Next(why) => {
+                    assert!(next, "{status}");
+                    assert!(status != 401 || !why.contains("sk-"));
+                }
+                Failed::Unknown(_, None) => assert!(!next, "{status}"),
+                other => panic!("{status}: {other:?}"),
+            }
+        }
+        let wrong = failure(reqwest::StatusCode::BAD_REQUEST, "size", own);
+        assert!(matches!(wrong, Failed::Refused(_, None)));
         for (answer, text) in [
             (json!({"error": {"message": "a"}}), "a"),
             (json!({"error": "b"}), "b"),

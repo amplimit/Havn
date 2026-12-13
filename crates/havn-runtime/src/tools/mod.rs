@@ -328,7 +328,8 @@ impl ToolRegistry {
     /// Disabling `file_write` disables `file_edit` too: both change files,
     /// and a policy written before `file_edit` existed means both. Likewise
     /// disabling `file_read` disables `file_find`, `file_search`,
-    /// `view_image`, `transcribe` and `watch_video`, and disabling `shell`
+    /// `view_image`, `transcribe`, `watch_video` and `generate_image` (which
+    /// may send one to be changed), and disabling `shell`
     /// disables `process`, which reaches what it started.
     fn disabled_in(&self, context: &str, tool_name: &str) -> bool {
         // Scheduled runs, heartbeats and other agents' queries answer no
@@ -360,6 +361,7 @@ impl ToolRegistry {
                                     | "view_image"
                                     | "transcribe"
                                     | "watch_video"
+                                    | "generate_image"
                             ))
                         || (d == "shell" && tool_name == "process")
                 })
@@ -1046,6 +1048,7 @@ mod tests {
                 // The gateway's tools that read a file too.
                 assert!(reg.disabled_in(context::CRON, "transcribe"));
                 assert!(reg.disabled_in(context::CRON, "watch_video"));
+                assert!(reg.disabled_in(context::CRON, "generate_image"));
                 assert!(!reg.disabled_in(context::WEBCHAT, "watch_video"));
                 assert_eq!(
                     flatten_input_for_hook(

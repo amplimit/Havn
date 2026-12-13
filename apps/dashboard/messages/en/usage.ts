@@ -26,7 +26,7 @@ const usage = {
   searches:
     "{count, plural, one {# search} other {# searches}} through a search backend, not counted here.",
   images:
-    "{count, plural, one {# picture} other {# pictures}} made by an image model, priced each by its provider and not counted here.",
+    "{count, plural, one {# picture} other {# pictures}} asked of an image model, those that may be paid for though none came included; priced each by the provider and not counted here.",
   noCalls: "No model calls in this window.",
   byDay: "by day",
   byAgent: "by agent",

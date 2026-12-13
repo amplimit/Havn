@@ -25,7 +25,7 @@ const usage = {
   unsettled:
     "{count, number} 次调用仍在进行，或未从提供商获得用量，按为其预留的量（即上限）计算。",
   searches: "{count, number} 次搜索经由搜索后端完成，未计入此处。",
-  images: "由图片模型生成了 {count, number} 张图片，由提供商按张计费，未计入此处。",
+  images: "向图片模型要了 {count, number} 张图片（包括没收到、但可能已收费的），由提供商按张计费，未计入此处。",
   noCalls: "这段时间内没有模型调用。",
   byDay: "按天",
   byAgent: "按 Agent",
