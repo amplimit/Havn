@@ -41,6 +41,9 @@ const widgets = {
     done: "完成",
   },
   markdown: {
+    copy: "复制",
+    copied: "已复制",
+    copyCode: "复制代码",
     noPage: "还没有这个名称的页面",
     footnotes: "脚注",
     backToReference: "返回引用 {reference}",

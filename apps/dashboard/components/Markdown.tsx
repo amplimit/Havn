@@ -18,12 +18,15 @@
  * preview) keeps style + features consistent.
  */
 
-import { memo, useId } from "react";
-import ReactMarkdown from "react-markdown";
+import { createContext, memo, useContext, useId, useMemo, type ComponentProps, type ReactNode } from "react";
+import { Check, Copy } from "lucide-react";
+import { common, createLowlight } from "lowlight";
+import ReactMarkdown, { type ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import { useTranslations } from "use-intl";
+import { useCopy } from "@/components/Widgets";
 import "katex/dist/katex.min.css";
 
 /** Where a `[[slug]]` of a topic page links (issue #337). */
@@ -59,7 +62,93 @@ function pageLinks() {
   return (tree: MdNode) => walk(tree);
 }
 
-type HastNode = { type: string; properties?: Record<string, unknown>; children?: HastNode[] };
+type HastNode = {
+  type: string;
+  value?: string;
+  properties?: Record<string, unknown>;
+  children?: HastNode[];
+};
+
+const lowlight = createLowlight(common);
+/** Characters of code coloured; a longer block is shown plain. */
+const MAX_COLOURED = 10_000;
+/** Ordinary code takes a few milliseconds. Some languages (C and its kin)
+ *  take seconds over a long run of words, which a message can be made of:
+ *  the blocks slower than `SLOW_MS` may take `SLOW_BUDGET_MS` in all, and
+ *  from then on only short ones are coloured on this page. */
+const SLOW_MS = 20;
+const SLOW_BUDGET_MS = 300;
+const SHORT = 1_000;
+let slow = 0;
+/** Whether the message is still being written: its code is shown plain,
+ *  not coloured again with every piece, and coloured once it is whole. */
+const Writing = createContext(false);
+
+const textOf = (node: HastNode): string => node.value ?? node.children?.map(textOf).join("") ?? "";
+
+/** What lowlight made of the code: text, and spans with classes. */
+function coloured(nodes: HastNode[]): ReactNode[] {
+  return nodes.map((node, i) =>
+    node.type === "text" ? (
+      node.value
+    ) : (
+      <span key={i} className={(node.properties?.className as string[] | undefined)?.join(" ")}>
+        {coloured(node.children ?? [])}
+      </span>
+    ),
+  );
+}
+
+/** `text` in colours, or as it is when its language is not known here or
+ *  it would take too long. */
+function inColours(language: string | undefined, text: string): ReactNode {
+  if (!language || !lowlight.registered(language)) return text;
+  if (text.length > (slow < SLOW_BUDGET_MS ? MAX_COLOURED : SHORT)) return text;
+  const from = performance.now();
+  const nodes = lowlight.highlight(language, text).children as HastNode[];
+  const took = performance.now() - from;
+  if (took > SLOW_MS) slow += took;
+  return coloured(nodes);
+}
+
+/** A code block: its language, when it names one, a button that copies
+ *  it, and its code in colours when the language is one known here. */
+function CodeBlock({ node }: ComponentProps<"pre"> & ExtraProps) {
+  const t = useTranslations("widgets.markdown");
+  const [copied, copy] = useCopy();
+  const code = node?.children[0] as HastNode | undefined;
+  const text = code ? textOf(code) : "";
+  const names = code?.properties?.className;
+  const language = (Array.isArray(names) ? names : [])
+    .map(String)
+    .find((c) => c.startsWith("language-"))
+    ?.slice("language-".length);
+  const writing = useContext(Writing);
+  const shown = useMemo(() => (writing ? text : inColours(language, text)), [writing, language, text]);
+  return (
+    <div className="md-code">
+      <div className="md-code-bar">
+        <span className="truncate">{language}</span>
+        <button
+          type="button"
+          onClick={(e) => void copy(text.replace(/\n$/, ""), e.currentTarget)}
+          aria-label={copied ? t("copied") : t("copyCode")}
+          data-copied={copied || undefined}
+        >
+          {copied ? (
+            <Check size={13} className="shrink-0" aria-hidden="true" />
+          ) : (
+            <Copy size={13} className="shrink-0" aria-hidden="true" />
+          )}
+          {copied ? t("copied") : t("copy")}
+        </button>
+      </div>
+      <pre>
+        <code>{shown}</code>
+      </pre>
+    </div>
+  );
+}
 
 /** The footnotes' hidden heading, and what refers to it, under the
  *  message's own id: the heading is `footnote-label` in every message. */
@@ -85,8 +174,11 @@ export const Markdown = memo(function Markdown({
   children,
   onPage,
   missing,
+  writing = false,
 }: {
   children: string;
+  /** More of it is coming. */
+  writing?: boolean;
   /** Opens topic page `slug`: given, `[[slug]]` is a link to it. */
   onPage?: (slug: string) => void;
   /** Pages linked to that there are none of. */
@@ -98,77 +190,80 @@ export const Markdown = memo(function Markdown({
   const t = useTranslations("widgets.markdown");
   return (
     <div className="markdown">
-      <ReactMarkdown
-        remarkPlugins={onPage ? [remarkGfm, remarkMath, pageLinks] : [remarkGfm, remarkMath]}
-        rehypePlugins={[rehypeKatex, [ownLabel, prefix]]}
-        remarkRehypeOptions={{
-          clobberPrefix: prefix,
-          footnoteLabel: t("footnotes"),
-          footnoteBackLabel: (reference, again) =>
-            again > 1
-              ? t("backToReferenceAgain", { reference: String(reference + 1), again: String(again) })
-              : t("backToReference", { reference: String(reference + 1) }),
-        }}
-        components={{
-          // A wide table scrolls on its own, not the message.
-          table: ({ className, children }) => (
-            <div className="md-table">
-              <table className={className}>{children}</table>
-            </div>
-          ),
-          a: ({ href, children, ...props }) => {
-            if (onPage && href?.startsWith(PAGE_LINK)) {
-              const slug = href.slice(PAGE_LINK.length);
-              const absent = missing?.includes(slug);
+      <Writing.Provider value={writing}>
+        <ReactMarkdown
+          remarkPlugins={onPage ? [remarkGfm, remarkMath, pageLinks] : [remarkGfm, remarkMath]}
+          rehypePlugins={[rehypeKatex, [ownLabel, prefix]]}
+          remarkRehypeOptions={{
+            clobberPrefix: prefix,
+            footnoteLabel: t("footnotes"),
+            footnoteBackLabel: (reference, again) =>
+              again > 1
+                ? t("backToReferenceAgain", { reference: String(reference + 1), again: String(again) })
+                : t("backToReference", { reference: String(reference + 1) }),
+          }}
+          components={{
+            pre: CodeBlock,
+            // A wide table scrolls on its own, not the message.
+            table: ({ className, children }) => (
+              <div className="md-table">
+                <table className={className}>{children}</table>
+              </div>
+            ),
+            a: ({ href, children, ...props }) => {
+              if (onPage && href?.startsWith(PAGE_LINK)) {
+                const slug = href.slice(PAGE_LINK.length);
+                const absent = missing?.includes(slug);
+                return (
+                  <a
+                    href={href}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      if (!absent) onPage(slug);
+                    }}
+                    aria-disabled={absent || undefined}
+                    title={absent ? t("noPage") : undefined}
+                    style={absent ? { color: "var(--color-body)", textDecorationStyle: "dashed" } : undefined}
+                  >
+                    {children}
+                  </a>
+                );
+              }
+              // A link within the message (a footnote and the way back to
+              // its reference) scrolls to it here, leaving the address as
+              // it is: pages read their own state from it.
+              if (href?.startsWith(`#${prefix}`)) {
+                return (
+                  <a
+                    href={href}
+                    {...props}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      // The id is written as the link is, escapes and all.
+                      const target = document.getElementById(href.slice(1));
+                      if (!target) return;
+                      const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+                      target.scrollIntoView({ block: "center", behavior: reduce ? "auto" : "smooth" });
+                      target.classList.remove("md-target");
+                      void target.offsetWidth;
+                      target.classList.add("md-target");
+                    }}
+                  >
+                    {children}
+                  </a>
+                );
+              }
               return (
-                <a
-                  href={href}
-                  onClick={(e) => {
-                    e.preventDefault();
-                    if (!absent) onPage(slug);
-                  }}
-                  aria-disabled={absent || undefined}
-                  title={absent ? t("noPage") : undefined}
-                  style={absent ? { color: "var(--color-body)", textDecorationStyle: "dashed" } : undefined}
-                >
+                <a href={href} target="_blank" rel="noopener noreferrer" {...props}>
                   {children}
                 </a>
               );
-            }
-            // A link within the message (a footnote and the way back to
-            // its reference) scrolls to it here, leaving the address as
-            // it is: pages read their own state from it.
-            if (href?.startsWith(`#${prefix}`)) {
-              return (
-                <a
-                  href={href}
-                  {...props}
-                  onClick={(e) => {
-                    e.preventDefault();
-                    // The id is written as the link is, escapes and all.
-                    const target = document.getElementById(href.slice(1));
-                    if (!target) return;
-                    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-                    target.scrollIntoView({ block: "center", behavior: reduce ? "auto" : "smooth" });
-                    target.classList.remove("md-target");
-                    void target.offsetWidth;
-                    target.classList.add("md-target");
-                  }}
-                >
-                  {children}
-                </a>
-              );
-            }
-            return (
-              <a href={href} target="_blank" rel="noopener noreferrer" {...props}>
-                {children}
-              </a>
-            );
-          },
-        }}
-      >
-        {children}
-      </ReactMarkdown>
+            },
+          }}
+        >
+          {children}
+        </ReactMarkdown>
+      </Writing.Provider>
     </div>
   );
 });
