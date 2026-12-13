@@ -35,8 +35,10 @@ const MAX_SKILLS: usize = 200;
 /// all; a person has one waiting per agent.
 pub const STAGED_FOR: Duration = Duration::from_secs(30 * 60);
 const MAX_STAGED_BYTES: usize = 120 * 1024 * 1024;
-/// Entries of `skills/` looked at.
+/// Entries of `skills/` looked at, and how long that may take: the agent
+/// writes them.
 const MAX_INSTALLED: usize = 2000;
+const LOOKING: Duration = Duration::from_secs(10);
 /// Free space an install leaves on the filesystem at least.
 const MIN_FREE_BYTES: u64 = 1024 * 1024 * 1024;
 
@@ -66,7 +68,7 @@ fn plain_path(path: &str) -> Result<Option<String>, String> {
             "__MACOSX" | ".DS_Store" | ".git" => return Ok(None),
             name if name.len() > MAX_NAME_BYTES
                 || name.contains('\\')
-                || name.contains('\u{feff}')
+                || name.chars().any(|c| c.is_control() || c == '\u{feff}')
                 // Shown, it would not be told from another, or pass for one.
                 || skill::shown(name).1 > 0 =>
             {
@@ -91,8 +93,13 @@ fn plain_path(path: &str) -> Result<Option<String>, String> {
 /// directory is, which takes memory for each.
 fn zip_entries(bytes: &[u8]) -> Option<usize> {
     let tail = bytes.len().saturating_sub(22 + 65_535);
-    let end = bytes[tail..].windows(4).rposition(|w| w == b"PK\x05\x06")?;
-    let count = bytes.get(tail + end + 10..tail + end + 12)?;
+    let end = tail + bytes[tail..].windows(4).rposition(|w| w == b"PK\x05\x06")?;
+    // The count of a zip64 file is elsewhere; only one of very many, or very
+    // large, files needs to be one.
+    if end >= 20 && bytes[end - 20..].starts_with(b"PK\x06\x07") {
+        return Some(usize::MAX);
+    }
+    let count = bytes.get(end + 10..end + 12)?;
     Some(usize::from(u16::from_le_bytes([count[0], count[1]])))
 }
 
@@ -405,7 +412,7 @@ pub fn stage(
 ) -> Result<StagedView, String> {
     let package = Package::of(name, bytes)?;
     let skills = skills_of(&package, within)?;
-    let installed = installed(workspace);
+    let installed = installed(workspace)?;
     let views = skills
         .iter()
         .enumerate()
@@ -534,18 +541,29 @@ struct Installed {
     name: Option<String>,
 }
 
-fn installed(workspace: &Path) -> Vec<Installed> {
+/// What is in `skills/`, by folder. An error when it takes too long: what
+/// was not read is not to be held free.
+fn installed(workspace: &Path) -> Result<Vec<Installed>, String> {
+    let begun = Instant::now();
     let found = WorkspaceDir::open(workspace)
         .and_then(|ws| ws.subdir("skills"))
         .ok()
         .flatten();
     let Some(skills) = found else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let entries = skills.entries(MAX_INSTALLED).map_or(Vec::new(), |(e, _)| e);
-    entries
+    let mut folders: Vec<String> = entries.into_iter().map(|(folder, _)| folder).collect();
+    folders.sort();
+    folders
         .into_iter()
-        .map(|(folder, _)| {
+        .map(|folder| {
+            if begun.elapsed() > LOOKING {
+                return Err(format!(
+                    "looking through the skills there are takes too long; see `skills/{folder}/` \
+                     and those after it"
+                ));
+            }
             let name = skills
                 .subdir(&folder)
                 .ok()
@@ -554,7 +572,7 @@ fn installed(workspace: &Path) -> Vec<Installed> {
                 .and_then(|bytes| String::from_utf8(bytes).ok())
                 .and_then(|text| skill::parse(&text).ok())
                 .map(|skill| skill.name);
-            Installed { folder, name }
+            Ok(Installed { folder, name })
         })
         .collect()
 }
@@ -634,7 +652,7 @@ pub fn install(
     workspace: &Path,
     id: &str,
     chosen: &[Chosen],
-) -> Option<(Vec<Outcome>, Origin)> {
+) -> Option<Result<(Vec<Outcome>, Origin), String>> {
     let (skills, origin) = {
         let staged = STAGED.lock().unwrap_or_else(PoisonError::into_inner);
         let found = staged.iter().find(|s| {
@@ -646,7 +664,10 @@ pub fn install(
             .collect();
         (skills, found.origin.clone())
     };
-    let mut there = installed(workspace);
+    let mut there = match installed(workspace) {
+        Ok(there) => there,
+        Err(why) => return Some(Err(why)),
+    };
     let mut names = HashSet::new();
     let mut done = Vec::new();
     for (chosen, found) in skills {
@@ -675,7 +696,7 @@ pub fn install(
         }
         done.push(outcome);
     }
-    Some((done, origin))
+    Some(Ok((done, origin)))
 }
 
 /// Forget package `id`.
@@ -1163,6 +1184,7 @@ mod tests {
         fn install(&self, id: &str, chosen: Chosen) -> Outcome {
             install(self.user, self.agent, self.root.path(), id, &[chosen])
                 .unwrap()
+                .unwrap()
                 .0
                 .remove(0)
         }
@@ -1478,7 +1500,14 @@ mod tests {
             shown.skills[0].description.as_deref(),
             Some("brew<U+202E>ing")
         );
-        for name in ["run\u{202e}txt.sh", "a\u{200b}", "\u{feff}a"] {
+        for name in [
+            "run\u{202e}txt.sh",
+            "a\u{200b}",
+            "\u{feff}a",
+            "a\nb",
+            "a\tb",
+            "a\rb",
+        ] {
             let bytes = zipped(&[("SKILL.md", TEA, 0o644), (name, "", 0o644)]);
             assert!(case.stage("x.zip", &bytes).is_err(), "{name:?}");
         }
@@ -1496,8 +1525,9 @@ mod tests {
                 ..choose(1)
             },
         ];
-        let (done, origin) =
-            install(case.user, case.agent, case.root.path(), &shown.id, &both).unwrap();
+        let (done, origin) = install(case.user, case.agent, case.root.path(), &shown.id, &both)
+            .unwrap()
+            .unwrap();
         assert!(done[0].installed.is_some());
         assert!(done[1].error.as_ref().unwrap().contains("another"));
         assert_eq!((origin.from.as_str(), origin.sha256.len()), ("x.zip", 64));
@@ -1514,6 +1544,13 @@ mod tests {
         }
         let bytes = zip.finish().unwrap().into_inner();
         assert_eq!(zip_entries(&bytes), Some(count));
+        // One that says where its count is instead.
+        let end = bytes.len() - 22;
+        let mut other = bytes[..end].to_vec();
+        other.extend(b"PK\x06\x07");
+        other.extend([0; 16]);
+        other.extend(&bytes[end..]);
+        assert_eq!(zip_entries(&other), Some(usize::MAX));
         assert!(Package::of("x.zip", &bytes).unwrap_err().contains("over"));
     }
 

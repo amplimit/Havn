@@ -194,6 +194,11 @@ async fn staged(
         .acquire()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
+    // Before, as it goes on though its request ends.
+    tokio::spawn(async {
+        tokio::time::sleep(skill_install::STAGED_FOR + Duration::from_secs(60)).await;
+        skill_install::expire();
+    });
     let shown = tokio::task::spawn_blocking(move || {
         let _held = (coming, turn);
         let Package {
@@ -215,10 +220,6 @@ async fn staged(
     .await
     .map_err(|e| ApiError::Internal(e.to_string()))?
     .map_err(ApiError::BadRequest)?;
-    tokio::spawn(async {
-        tokio::time::sleep(skill_install::STAGED_FOR + Duration::from_secs(1)).await;
-        skill_install::expire();
-    });
     Ok(Json(shown))
 }
 
@@ -259,7 +260,7 @@ pub async fn package_upload(
     let package = Package {
         from: q.name.clone(),
         name: q.name,
-        bytes: bytes.to_vec(),
+        bytes: Vec::from(bytes),
         within: None,
     };
     staged(&user, coming, agent, workspace, package).await
@@ -283,6 +284,7 @@ pub async fn package_fetch(
     // For the audit log: a query may hold what opens it.
     let mut from = source.url.clone();
     from.set_query(None);
+    from.set_fragment(None);
     let bytes = skill_install::download(source.url)
         .await
         .map_err(ApiError::BadRequest)?;
@@ -316,7 +318,7 @@ pub async fn package_install(
             skill_install::install(by, agent, &workspace, &package, &wanted.skills)
         })
         .await;
-        if let Ok(Some((done, origin))) = &installed {
+        if let Ok(Some(Ok((done, origin)))) = &installed {
             for outcome in done {
                 let Some((name, dir)) = &outcome.installed else {
                     continue;
@@ -344,7 +346,8 @@ pub async fn package_install(
     .map_err(|e| ApiError::Internal(e.to_string()))?
     .ok_or_else(|| {
         ApiError::Conflict("that was too long ago; send the file or the address again".into())
-    })?;
+    })?
+    .map_err(ApiError::BadRequest)?;
     Ok(Json(done))
 }
 

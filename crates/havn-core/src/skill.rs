@@ -5,11 +5,17 @@
 use std::fmt;
 
 use serde::Deserialize;
-use serde::de::{Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde::de::{
+    Deserializer, EnumAccess, IgnoredAny, MapAccess, SeqAccess, VariantAccess, Visitor,
+};
 use thiserror::Error;
 
 /// Hermes-derived per-skill body cap (spec §9.3, §1.5 compatibility row).
 pub const MAX_BODY_BYTES: usize = 100 * 1024;
+/// Largest front matter read, and how deep lists and maps may go in it: what
+/// reads YAML takes a time that grows with the square of its brackets.
+const MAX_FRONT_BYTES: usize = 16 * 1024;
+const MAX_NESTING: usize = 64;
 /// Largest SKILL.md read: a body, and room for its front matter.
 pub const MAX_FILE_BYTES: u64 = MAX_BODY_BYTES as u64 + 64 * 1024;
 /// Triggers read of one skill.
@@ -33,6 +39,8 @@ pub enum NotASkill {
     MissingFrontmatter,
     #[error("unterminated frontmatter: missing closing `---`")]
     UnterminatedFrontmatter,
+    #[error("frontmatter exceeds {MAX_FRONT_BYTES} bytes or is nested over {MAX_NESTING} deep")]
+    FrontmatterTooLarge,
     #[error("invalid frontmatter YAML: {0}")]
     InvalidYaml(String),
     #[error("missing required field: {0}")]
@@ -94,6 +102,10 @@ impl<'de> Deserialize<'de> for Version {
                 while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
                 Ok(Version(None))
             }
+            // With a tag, `!v 1`: as without.
+            fn visit_enum<A: EnumAccess<'de>>(self, data: A) -> Result<Version, A::Error> {
+                data.variant::<IgnoredAny>()?.1.newtype_variant()
+            }
         }
         from.deserialize_any(Read)
     }
@@ -126,6 +138,9 @@ impl<'de> Deserialize<'de> for Triggers {
                 while seq.next_element::<IgnoredAny>()?.is_some() {}
                 Ok(Triggers(texts))
             }
+            fn visit_enum<A: EnumAccess<'de>>(self, data: A) -> Result<Triggers, A::Error> {
+                data.variant::<IgnoredAny>()?.1.newtype_variant()
+            }
         }
         from.deserialize_any(Read)
     }
@@ -152,6 +167,32 @@ fn split(content: &str) -> Result<(&str, &str), NotASkill> {
     Err(NotASkill::UnterminatedFrontmatter)
 }
 
+/// The fields of the front matter `front`.
+fn fields(front: &str) -> Result<FrontMatter, NotASkill> {
+    // In a text too, which is rare enough: telling them apart is YAML's.
+    let mut open = 0usize;
+    let deep = front.bytes().any(|b| {
+        match b {
+            b'[' | b'{' => open += 1,
+            b']' | b'}' => open = open.saturating_sub(1),
+            _ => {}
+        }
+        open > MAX_NESTING
+    });
+    // `- - - a` and `? ? ? a` on one line nest as well.
+    let dashes = front.lines().any(|line| {
+        let marks = line
+            .split_ascii_whitespace()
+            .take_while(|word| matches!(*word, "-" | "?" | ":"))
+            .count();
+        marks > MAX_NESTING
+    });
+    if front.len() > MAX_FRONT_BYTES || deep || dashes {
+        return Err(NotASkill::FrontmatterTooLarge);
+    }
+    serde_norway::from_str(front).map_err(|e| NotASkill::InvalidYaml(e.to_string()))
+}
+
 /// Read a `SKILL.md`. Either line ending is taken; keys other than those
 /// of [`Skill`] (a licence, vendors' metadata) are let be.
 ///
@@ -165,8 +206,7 @@ pub fn parse(content: &str) -> Result<Skill, NotASkill> {
     if body.len() > MAX_BODY_BYTES {
         return Err(NotASkill::BodyTooLarge(body.len()));
     }
-    let front: FrontMatter =
-        serde_norway::from_str(front).map_err(|e| NotASkill::InvalidYaml(e.to_string()))?;
+    let front = fields(front)?;
     let given = |field: Option<String>, name: &'static str| {
         field
             .filter(|text| !text.trim().is_empty())
@@ -189,7 +229,7 @@ pub fn lacks(content: &str) -> Option<(bool, bool)> {
     let Ok((front, _)) = split(content) else {
         return Some((true, true));
     };
-    let front: FrontMatter = serde_norway::from_str(front).ok()?;
+    let front = fields(front).ok()?;
     let missing = |field: Option<String>| field.is_none_or(|text| text.trim().is_empty());
     Some((missing(front.name), missing(front.description)))
 }
@@ -252,17 +292,27 @@ fn without(front: &str, key: &str) -> String {
 /// what is around it shows: a person does not see it, a model reads it.
 /// What joins two letters or pictures is let be where it does.
 fn unseen(before: Option<char>, c: char, after: Option<char>) -> bool {
-    let shows = |c: Option<char>| {
-        c.is_some_and(|c| !c.is_ascii() && !c.is_whitespace() && !unseen(None, c, None))
+    // A picture or another sign, not a letter.
+    let sign = |c: Option<char>| {
+        c.is_some_and(|c| {
+            !c.is_ascii() && !c.is_whitespace() && !c.is_alphanumeric() && !unseen(None, c, None)
+        })
+    };
+    // Those, and the letters of scripts that are written with joiners.
+    let joins = |c: Option<char>| {
+        sign(c)
+            || c.is_some_and(|c| {
+                matches!(c, '\u{590}'..='\u{109f}' | '\u{1780}'..='\u{18af}') && c.is_alphanumeric()
+            })
     };
     match c {
         '\n' | '\r' | '\t' => false,
         // Zero-width joiners, of Persian, Indic scripts and emoji. One may
         // come after the sign that makes a picture of a symbol.
-        '\u{200c}' | '\u{200d}' => !(shows(before) || before == Some('\u{fe0f}')) || !shows(after),
+        '\u{200c}' | '\u{200d}' => !(joins(before) || before == Some('\u{fe0f}')) || !joins(after),
         // As text or as a picture.
         '\u{fe0e}' | '\u{fe0f}' => {
-            !(shows(before) || before.is_some_and(|b| b.is_ascii_digit() || "#*".contains(b)))
+            !(sign(before) || before.is_some_and(|b| b.is_ascii_digit() || "#*".contains(b)))
         }
         c => {
             c.is_control()
@@ -288,7 +338,11 @@ fn unseen(before: Option<char>, c: char, after: Option<char>) -> bool {
                         | '\u{1bca0}'..='\u{1bca3}'
                         | '\u{1d173}'..='\u{1d17a}'
                         | '\u{e0000}'..='\u{e0fff}'
+                        // Of no meaning but to those who agreed on one.
+                        | '\u{e000}'..='\u{f8ff}'
+                        | '\u{f0000}'..='\u{10ffff}'
                 )
+                || u32::from(c) & 0xfffe == 0xfffe
         }
     }
 }
@@ -427,8 +481,8 @@ mod tests {
         let bomb = |key: &str| {
             format!(
                 "---\nname: tea\ndescription: d\na: &a [{}]\n{key}: [{}]\n---\nBody",
-                many(3000, "x"),
-                many(3000, "*a")
+                many(2000, "x"),
+                many(2000, "*a")
             )
         };
         let skill = parse(&bomb("version")).unwrap();
@@ -437,14 +491,51 @@ mod tests {
         assert!(parse(&bomb("triggers")).is_err(), "lists are no texts");
         let long = format!(
             "---\nname: tea\ndescription: d\na: &a {}\ntriggers: [{}]\n---\nBody",
-            "x".repeat(50_000),
-            many(20_000, "*a")
+            "x".repeat(8_000),
+            many(2_500, "*a")
         );
         assert_eq!(parse(&long).unwrap().triggers.len(), MAX_TRIGGERS);
         for (version, read) in [("1.0", "1.0"), ("2", "2"), ("v3", "v3"), ("\"1\"", "1")] {
             let text = format!("---\nname: a\ndescription: b\nversion: {version}\n---\n");
             assert_eq!(parse(&text).unwrap().version.as_deref(), Some(read));
         }
+    }
+
+    #[test]
+    fn deep_or_large_front_matter_is_refused_at_once() {
+        let of = |more: &str| format!("---\nname: a\ndescription: b\n{more}\n---\nBody");
+        let begun = std::time::Instant::now();
+        for more in [
+            format!("o: {}", "[".repeat(120_000)),
+            format!("o: {}{}", "[".repeat(50_000), "]".repeat(50_000)),
+            format!("o: {}", "{".repeat(120_000)),
+            format!("o:\n  {}a", "- ".repeat(60_000)),
+            format!("{}a", "? ".repeat(60_000)),
+            format!("o: {}", "x".repeat(MAX_FRONT_BYTES)),
+            format!("o: {}", "[".repeat(1000)),
+        ] {
+            assert_eq!(parse(&of(&more)), Err(NotASkill::FrontmatterTooLarge));
+            assert_eq!(lacks(&of(&more)), None);
+        }
+        // What is left takes little, whatever it is made of.
+        for word in [
+            "[", "[]", "{}", "- ", "? ", "&a ", "\"", "a: ", "a:\n ", "%", "[[],", "!a ",
+        ] {
+            let more = format!("o: {}", word.repeat(16_000 / word.len()));
+            let _ = parse(&of(&more));
+        }
+        let nested: String = (0..170).map(|n| format!("{}a:\n", " ".repeat(n))).collect();
+        let _ = parse(&of(&nested));
+        let took = begun.elapsed();
+        assert!(took < std::time::Duration::from_secs(5), "{took:?}");
+    }
+
+    #[test]
+    fn a_tag_is_let_be() {
+        let text = "---\nname: a\ndescription: b\nversion: !v 1\ntriggers: !t [x]\n---\n";
+        let skill = parse(text).unwrap();
+        assert_eq!(skill.version.as_deref(), Some("1"));
+        assert_eq!(skill.triggers, ["x"]);
     }
 
     #[test]
@@ -468,6 +559,9 @@ mod tests {
             ("a\u{fe01}", "a<U+FE01>", 1),
             ("a\u{fe0f}", "a<U+FE0F>", 1),
             ("\u{1b}[2J", "<U+001B>[2J", 1),
+            ("\u{6ce1}\u{fe0f}", "\u{6ce1}<U+FE0F>", 1),
+            ("\u{6ce1}\u{200d}\u{8336}", "\u{6ce1}<U+200D>\u{8336}", 1),
+            ("\u{e000}", "<U+E000>", 1),
         ] {
             assert_eq!(shown(hidden), (text.into(), count));
         }
