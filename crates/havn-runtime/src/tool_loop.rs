@@ -365,11 +365,12 @@ pub async fn run_typed(
 ) -> Result<String, RunError> {
     if handle.messages_mirror {
         let mirror = Arc::new(RwLock::new(Vec::new()));
-        return FORK_FROM
-            .scope(mirror, rounds(handle, context, messages, system_prompt))
-            .await;
+        return crate::snapshots::within(
+            FORK_FROM.scope(mirror, rounds(handle, context, messages, system_prompt)),
+        )
+        .await;
     }
-    rounds(handle, context, messages, system_prompt).await
+    crate::snapshots::within(rounds(handle, context, messages, system_prompt)).await
 }
 
 async fn rounds(

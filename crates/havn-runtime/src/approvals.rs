@@ -527,7 +527,8 @@ impl Approvals {
         if self.writer_tx.send(request).await.is_err() {
             return Err("the gateway connection is closed".into());
         }
-        match tokio::time::timeout(APPROVAL_TIMEOUT, rx).await {
+        let answer = tokio::time::timeout(APPROVAL_TIMEOUT, rx);
+        match crate::snapshots::while_waiting(answer).await {
             Ok(Ok(decision)) => Ok(decision),
             Ok(Err(_)) => Err("the request was dropped".into()),
             Err(_) => Err(format!(

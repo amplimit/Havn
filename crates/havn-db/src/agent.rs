@@ -14,6 +14,7 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, S
 use crate::{AGENT_MIGRATOR, DbError, Result};
 
 pub mod conversations;
+pub mod files;
 pub mod memory;
 pub mod pages;
 pub mod skills_index;

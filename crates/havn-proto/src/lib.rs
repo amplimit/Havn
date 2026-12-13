@@ -33,7 +33,8 @@ pub use codec::{FrameError, read_frame, write_frame};
 /// 0.12.0: `McpStatus` and `Secrets.mcp_tokens` (issue #234).
 /// 0.13.0: the gateway tool `watch_video`, which a runtime must review in
 /// other people's conversations (issue #355).
-pub const PROTOCOL_VERSION: &str = "0.13.0";
+/// 0.14.0: `ChangedFiles`, `RestoreFiles` and `Restores` (issue #441).
+pub const PROTOCOL_VERSION: &str = "0.14.0";
 
 /// How often a runtime sends [`AgentToGateway::LivenessPing`] once it is
 /// up. The gateway restarts an agent that stays connected but silent for
@@ -704,6 +705,33 @@ pub enum DataQuery {
         query: String,
         limit: u32,
     },
+    /// What the turns of chat `conversation` of `channel_id`, from `turn` on
+    /// its branch to the newest, changed in the workspace (issue #441):
+    /// `{"files": [...], "more": n, "partial": bool}`, each with its `path`,
+    /// what they `did` to it, what it is `now`, whether it is `restorable`,
+    /// `why` it is not to be put back unless chosen, and what it alone holds
+    /// (`holds`, `holds_foreign`); `more` are not listed, and `partial` says
+    /// that what some of the turns changed is not known.
+    ChangedFiles {
+        channel_id: String,
+        conversation: String,
+        turn: String,
+    },
+    /// Put files back, all of those chosen or none: `{"id": string | null,
+    /// "restored": [...], "skipped": [...], "aside": [...]}`, `id` to undo it
+    /// by; when none was, `skipped` are those that could not be. What is
+    /// `aside` could not be given its own name again.
+    RestoreFiles {
+        channel_id: String,
+        conversation: String,
+        what: RestoreWhat,
+    },
+    /// What was put back for chat `conversation` of `channel_id` and not
+    /// undone: `{"restores": [{"id", "at", "files"}]}`.
+    Restores {
+        channel_id: String,
+        conversation: String,
+    },
     /// Rename chat `conversation` of `channel_id`: `{"found": bool}`.
     RenameChat {
         channel_id: String,
@@ -1025,6 +1053,31 @@ pub enum AgentQueryOutcome {
     /// `timeout_seconds` elapsed before the target replied. Distinct
     /// from `Error` so the LLM can decide to retry vs. give up.
     Timeout,
+}
+
+/// Which files of the workspace to put back (issue #441).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RestoreWhat {
+    /// `files`, to what they were before `turn` of the chat's branch.
+    From {
+        turn: String,
+        files: Vec<ChosenFile>,
+    },
+    /// What restore `id` changed, to what it was before, but for `except`:
+    /// files changed since.
+    Undo {
+        id: String,
+        #[serde(default)]
+        except: Vec<String>,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChosenFile {
+    pub path: String,
+    /// What it was shown to be: it is left alone when it is not that.
+    pub now: String,
 }
 
 /// Common shape for dashboard-initiated admin RPCs. Mirrors `LlmOutcome`

@@ -1946,6 +1946,11 @@ pub async fn delete_chat(pool: &SqlitePool, scope: &str, id: &str) -> Result<boo
         .bind(id)
         .execute(&mut *tx)
         .await?;
+    // The contents they need go at the next sweep.
+    sqlx::query("DELETE FROM file_changes WHERE chat = ?1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
     Ok(true)
 }

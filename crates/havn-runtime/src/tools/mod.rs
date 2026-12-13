@@ -526,7 +526,10 @@ impl ToolRegistry {
         // The agent's secrets are redacted from what the tool returns
         // before anyone sees it: the owner reviewing it, the model, the
         // chat that keeps it (issue #233).
-        let run = async { tool.execute(ctx, input).await.redacted() };
+        let run = async {
+            crate::snapshots::before(name).await;
+            tool.execute(ctx, input).await.redacted()
+        };
         match (review, shown) {
             (Some(review), Some(shown)) => {
                 let approvals = self.approvals.clone().or_else(crate::approvals::global);
