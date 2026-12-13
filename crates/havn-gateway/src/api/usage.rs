@@ -65,6 +65,9 @@ pub struct UsageView {
     pub unsettled_calls: i64,
     /// Searches through a search backend, counted apart.
     pub searches: i64,
+    /// Pictures made, counted apart: they are priced each, which the prices
+    /// of tokens do not say.
+    pub images: i64,
     pub by_day: Vec<Bucket>,
     pub by_agent: Vec<Bucket>,
     pub by_model: Vec<Bucket>,
@@ -151,13 +154,17 @@ pub async fn usage(
     let mut by_model = Table::default();
     let mut by_user = Table::default();
     let (mut calls, mut tokens, mut cost) = (0, 0, 0.0);
-    let (mut unpriced_tokens, mut unsettled_calls, mut searches) = (0, 0, 0);
+    let (mut unpriced_tokens, mut unsettled_calls, mut searches, mut images) = (0, 0, 0, 0);
     for d in found {
         // Calls of a web search backend (Brave, Tavily, Exa), recorded as
         // `search:<backend>`, are counted as searches; the rest are model
         // calls, of an endpoint (issue #232) too, or one removed since.
         if d.provider.starts_with("search:") {
             searches += d.calls;
+            continue;
+        }
+        if d.provider.starts_with(crate::images::USAGE_PREFIX) {
+            images += d.calls;
             continue;
         }
         let model = format!("{}:{}", d.provider, d.model);
@@ -217,6 +224,7 @@ pub async fn usage(
         unpriced_tokens,
         unsettled_calls,
         searches,
+        images,
         by_day: by_day.by_key_down(),
         by_agent: by_agent.by_cost(),
         by_model: by_model.by_cost(),

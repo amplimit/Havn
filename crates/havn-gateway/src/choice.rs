@@ -53,6 +53,7 @@ pub fn spec() -> GatewayToolSpec {
             "required": ["question", "options"],
             "additionalProperties": false
         }),
+        timeout_secs: None,
     }
 }
 

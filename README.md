@@ -329,7 +329,7 @@ What an agent may do is one JSON policy (`havn_core::Policy`). Its top-level key
 - `allowed_models`: `provider:model` ids the agent may use, or `*` for any of `[[llm.models]]` (`["*"]`); see [Configuration](#configuration).
 - `resource_limits`: the agent's cgroup limits, `memory_mb` (512), `cpu_cores` (1.0) and `pids_max` (64).
 - `budget`: `max_tokens_per_day` (0, no cap) and `on_exhaust` (`warn_only`, `warn_and_pause` or `fail`; `warn_and_pause`); see [Security Model](#security-model).
-- `permissions`: switches for tools and capabilities: `can_use_shell`, `can_access_network`, `can_install_skills`, `can_schedule_cron`, `can_search_web`, `can_fetch_web`, `can_transcribe` and `can_watch_video` (on), `can_use_mcp`, `can_spawn_subagents` and `can_query_other_agents` (off). `can_view_own_logs`, `can_export_memory` and `can_bind_channels` are part of the schema, but nothing in Havn checks them.
+- `permissions`: switches for tools and capabilities: `can_use_shell`, `can_access_network`, `can_install_skills`, `can_schedule_cron`, `can_search_web`, `can_fetch_web`, `can_transcribe`, `can_watch_video` and `can_generate_images` (on), `can_use_mcp`, `can_spawn_subagents` and `can_query_other_agents` (off). `can_view_own_logs`, `can_export_memory` and `can_bind_channels` are part of the schema, but nothing in Havn checks them.
 - `network_policy`: `egress_allowed`, `egress_proxy`, `allowed_domains` and `blocked_domains`; see [Security Model](#security-model) and [Reading web pages](#reading-web-pages).
 - `context_toolsets`: tool names turned off in one context, as `{"cron": {"disabled": ["shell"]}}`. The contexts are `webchat` (messages, from the dashboard or a chat app), `heartbeat`, `cron`, `subagent` and `agent_query`.
 - `admin_visibility`: `can_view_audit_log` lets a team admin holding the role read the team's audit log; `can_view_agent_status`, `can_view_agent_config` and `can_view_conversations` are part of the schema, but nothing in Havn checks them.
@@ -1008,6 +1008,18 @@ max_mb = 20                                    # default: the largest video sent
 ```
 
 Use an OpenRouter or Gemini model that takes video: OpenRouter's is sent the video as a `video_url` data URL, Gemini's as inline data, which Gemini's API takes up to 20 MB of a request, base64 included, so a `gemini:` model is sent videos of up to about 15 MB and a larger one is refused (an OpenRouter route to the same model takes the whole `max_mb`); a model of any other provider is refused. A `max_mb` outside 1 to 30 is held to it, with a warning when the config is read. The model must be listed and allowed to the agent. The section applies without a restart.
+
+### Pictures
+
+With `[images]` set, agents get a `generate_image` tool, which the gateway runs for them: the agent describes a picture, and may name one of its workspace to change (PNG, JPEG or WebP, up to 15 MB, read as `transcribe` reads a file), a shape and a name; the gateway has the model of `[images]` make it, puts it in `images/` of the workspace and sends it to the conversation the agent answers (in a scheduled task it is only saved). The agent holds no key, and its own model need not make pictures.
+
+```toml
+[images]
+model   = "openrouter:google/gemini-nano-banana-3"  # provider:model
+per_day = 20                                        # default: pictures an agent makes a day (UTC)
+```
+
+The provider is `openrouter`, `openai` or `gemini`, called on the agent owner's credentials, or an `[llm.endpoints]` server with `api = "openai"` that has `/images/generations` (and `/images/edits` to change one), such as LocalAI, SGLang or vLLM-Omni. The model need not be in `[[llm.models]]`, as it answers no chat; a policy whose `allowed_models` names models must name it too. Pictures are priced each, which a token budget does not see well: so an agent makes at most `per_day` a day, a user's agents one at a time, and the usage page counts them apart. The tokens a provider says a picture took count against the agent's daily token budget and the credential's caps. What a provider refuses, for its content or the request, is not counted; one that takes over 280 seconds is given up and counted, as it may be paid for. Each is recorded in the audit log as `image.generated`, with its path, not the description. The policy permission `can_generate_images` (the agent's settings page, "make pictures") removes the tool, and in multi-user mode a role can forbid it; a policy that does not set it takes `can_transcribe`'s value, and so `can_fetch_web`'s. Rules about `file_read` apply to the picture it changes, and in someone else's conversation it waits for the owner before it runs. The section applies without a restart; an agent started before it was added gets the tool on its next start.
 
 ### Chat commands
 

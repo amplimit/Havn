@@ -218,7 +218,7 @@ impl LlmProvider for GeminiProvider {
     }
 }
 
-fn is_plain_model_name(model: &str) -> bool {
+pub(crate) fn is_plain_model_name(model: &str) -> bool {
     let mut chars = model.chars();
     chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
         && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))

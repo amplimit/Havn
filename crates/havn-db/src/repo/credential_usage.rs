@@ -209,6 +209,25 @@ pub async fn usage_by_day(
     Ok(query.fetch_all(pool).await?)
 }
 
+/// How many calls agent `agent` made since `since_rfc3339` of a provider whose
+/// name starts with `prefix`, those under way included.
+pub async fn count_of_agent(
+    pool: &SqlitePool,
+    agent: AgentId,
+    prefix: &str,
+    since_rfc3339: &str,
+) -> Result<i64> {
+    Ok(sqlx::query_scalar(
+        "SELECT COUNT(*) FROM credential_usages \
+         WHERE agent_id = ?1 AND created_at >= ?2 AND substr(provider, 1, length(?3)) = ?3",
+    )
+    .bind(agent.to_string())
+    .bind(since_rfc3339)
+    .bind(prefix)
+    .fetch_one(pool)
+    .await?)
+}
+
 /// Drop a reservation whose request did not reach the provider or failed.
 pub async fn release(pool: &SqlitePool, id: &str) -> Result<()> {
     sqlx::query("DELETE FROM credential_usages WHERE id = ?1")

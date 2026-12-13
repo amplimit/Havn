@@ -126,6 +126,7 @@ pub fn spec() -> GatewayToolSpec {
             "required": ["timezone"],
             "additionalProperties": false
         }),
+        timeout_secs: None,
     }
 }
 

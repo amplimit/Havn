@@ -423,6 +423,12 @@ pub struct Permissions {
     /// [`Permissions::watches_video`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub can_watch_video: Option<bool>,
+    /// `generate_image`, run by the gateway with `[images]`: a description,
+    /// and a picture of the agent's workspace to change, go to the image
+    /// model, on the owner's budget (issue #443). Unset, it is what
+    /// `transcribe` is: see [`Permissions::generates_images`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub can_generate_images: Option<bool>,
 }
 
 impl Permissions {
@@ -440,6 +446,15 @@ impl Permissions {
     #[must_use]
     pub fn watches_video(&self) -> bool {
         self.can_watch_video.unwrap_or_else(|| self.transcribes())
+    }
+
+    /// Whether `generate_image` is allowed: `can_generate_images`, or, unset,
+    /// what [`Permissions::transcribes`] says, as a picture sent to be
+    /// changed leaves the host too.
+    #[must_use]
+    pub fn generates_images(&self) -> bool {
+        self.can_generate_images
+            .unwrap_or_else(|| self.transcribes())
     }
 }
 
@@ -460,6 +475,7 @@ impl Default for Permissions {
             can_fetch_web: true,
             can_transcribe: None,
             can_watch_video: None,
+            can_generate_images: None,
         }
     }
 }
@@ -955,6 +971,7 @@ impl Policy {
                 can_fetch_web: own.can_fetch_web && cap.can_fetch_web,
                 can_transcribe: Some(own.transcribes() && cap.transcribes()),
                 can_watch_video: Some(own.watches_video() && cap.watches_video()),
+                can_generate_images: Some(own.generates_images() && cap.generates_images()),
             },
             network_policy: NetworkPolicy {
                 egress_allowed: self.network_policy.egress_allowed
@@ -1064,6 +1081,7 @@ impl Policy {
                 can_fetch_web: a.can_fetch_web || b.can_fetch_web,
                 can_transcribe: Some(a.transcribes() || b.transcribes()),
                 can_watch_video: Some(a.watches_video() || b.watches_video()),
+                can_generate_images: Some(a.generates_images() || b.generates_images()),
             },
             network_policy: NetworkPolicy {
                 egress_allowed: self.network_policy.egress_allowed

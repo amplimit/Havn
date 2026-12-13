@@ -185,6 +185,11 @@ pub struct AgentSocketCtx {
     pub video: Arc<arc_swap::ArcSwap<Option<crate::video::Video>>>,
     /// Rate of the `watch_video` gateway tool, per owner.
     pub video_rate: Arc<crate::web_search::UserRate>,
+    /// `[images]`, hot-reloaded: with it, agents are offered
+    /// `generate_image` (issue #443).
+    pub images: Arc<arc_swap::ArcSwap<Option<crate::images::Images>>>,
+    /// Rate of the `generate_image` gateway tool, per owner.
+    pub images_rate: Arc<crate::web_search::UserRate>,
 }
 
 /// Model entries, by id and hash, whose provider refused images.
@@ -2200,7 +2205,8 @@ async fn egress_proxy_for(ctx: &AgentSocketCtx, agent_id: AgentId) -> Option<Str
 /// The gateway-run tools `agent` may use: `web_search` when its policy
 /// allows it and its owner has a search backend, `web_fetch` when its
 /// policy allows it, `transcribe` when its policy allows it and the
-/// gateway transcribes audio, `watch_video` likewise with `[video]`.
+/// gateway transcribes audio, `watch_video` likewise with `[video]`, and
+/// `generate_image` with `[images]`.
 async fn gateway_tools_for(
     ctx: &AgentSocketCtx,
     agent: &havn_db::repo::agents::Agent,
@@ -2245,6 +2251,11 @@ async fn gateway_tools_for(
     {
         tools.push(crate::video::spec(how));
     }
+    if policy.permissions.generates_images()
+        && let Some(how) = &**ctx.images.load()
+    {
+        tools.push(crate::images::spec(how));
+    }
     // Secrets reach shell commands and MCP servers; the owner can set
     // them only with HAVN_AGE_KEY.
     if ctx.secrets.encrypts()
@@ -2288,6 +2299,7 @@ async fn run_gateway_tool(
         crate::secrets::TOOL_NAME => run_secret_request(agent_id, call, ctx).await,
         crate::transcribe::TOOL_NAME => run_transcribe(agent_id, call, ctx).await,
         crate::video::TOOL_NAME => run_watch_video(agent_id, call, ctx).await,
+        crate::images::TOOL_NAME => run_generate_image(agent_id, call, ctx).await,
         other => Err(format!("the gateway has no tool named {other:?}")),
     }
 }
@@ -2462,6 +2474,83 @@ async fn watch_video_by(
     )
     .await;
     watched.map(|watched| crate::video::told(&asked.path, &watched.text))
+}
+
+/// `generate_image` (issue #443): a picture made by the model of `[images]`,
+/// put in the agent's workspace and sent to the conversation it answers, its
+/// use counted as the agent's. Audited as `image.generated`.
+async fn run_generate_image(
+    agent_id: AgentId,
+    call: &GatewayToolCall,
+    ctx: &AgentSocketCtx,
+) -> Result<String, String> {
+    let deadline = tokio::time::Instant::now() + crate::images::TOOL_DEADLINE;
+    let agent = match agents_repo::find_by_id(&ctx.db, agent_id).await {
+        Ok(Some(agent)) => agent,
+        Ok(None) => return Err(format!("agent {agent_id} not found")),
+        Err(e) => return Err(format!("agent lookup failed: {e}")),
+    };
+    // Counted before any other work, as for transcribe.
+    if !ctx.images_rate.admit(agent.owner_id).await {
+        return Err(format!(
+            "this user's agents have asked for {} pictures in the last minute; wait and retry",
+            crate::images::TOOL_PER_USER_PER_MINUTE
+        ));
+    }
+    // Set since the tool was offered, or not any more.
+    let Some(how) = (**ctx.images.load()).clone() else {
+        return Err("this gateway makes no pictures: its operator has not set [images]".into());
+    };
+    let asked = crate::images::asked(&call.input)?;
+    let workspace = ctx
+        .workspace_root
+        .join(agent_id.to_string())
+        .join("workspace");
+    let models = ctx.models.load();
+    let gateway = crate::transcribe::Gateway {
+        db: &ctx.db,
+        http: &ctx.http,
+        keyring: ctx.keyring.as_ref(),
+        llm: &ctx.llm,
+        models: &models,
+        multi_user: ctx.multi_user,
+    };
+    let made = crate::images::run_tool(gateway, &agent, &how, workspace, &asked, deadline).await;
+    let details = match &made {
+        Ok(made) => serde_json::json!({
+            "model": how.model,
+            "path": made.path,
+            "from": asked.path,
+            "bytes": made.bytes,
+        }),
+        Err(message) => serde_json::json!({
+            "model": how.model,
+            "from": asked.path,
+            "error": message,
+        }),
+    };
+    crate::audit::record(
+        &ctx.db,
+        agent.owner_id,
+        agent.team_id,
+        Some(agent_id),
+        "image.generated",
+        details,
+    )
+    .await;
+    let made = made?;
+    // As the agent would, where it answers someone.
+    let sent = match &call.conversation {
+        None => None,
+        Some(_) => {
+            let send = GatewayToolCall {
+                input: serde_json::json!({ "path": made.path }),
+                ..call.clone()
+            };
+            Some(run_send_file(agent_id, &send, ctx).await.map(|_| ()))
+        }
+    };
+    Ok(crate::images::told_made(&made, &how, sent.as_ref()))
 }
 
 /// `secret_request` (issue #233): the agent asks its owner for a secret it
@@ -4670,6 +4759,10 @@ mod tests {
             video: Arc::new(arc_swap::ArcSwap::from_pointee(None)),
             video_rate: Arc::new(crate::web_search::UserRate::new(
                 crate::video::TOOL_PER_USER_PER_MINUTE,
+            )),
+            images: Arc::new(arc_swap::ArcSwap::from_pointee(None)),
+            images_rate: Arc::new(crate::web_search::UserRate::new(
+                crate::images::TOOL_PER_USER_PER_MINUTE,
             )),
         }
     }

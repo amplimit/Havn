@@ -96,6 +96,10 @@ export type AgentWebView = {
   can_watch_video: boolean;
   /** The gateway has `[video]` set. */
   video: boolean;
+  /** generate_image: the gateway has a model make pictures for the agent. */
+  can_generate_images: boolean;
+  /** The gateway has `[images]` set. */
+  images: boolean;
   /** Network egress from the agent's sandbox. */
   egress_allowed: boolean;
   /** That egress goes through the gateway's proxy, which asks about new domains. */
@@ -105,6 +109,7 @@ export type AgentWebView = {
   fetch_permitted: boolean;
   transcribe_permitted: boolean;
   watch_video_permitted: boolean;
+  generate_images_permitted: boolean;
   egress_permitted: boolean;
   /** The backend this agent would search with, or null when none is set up. */
   search_backend: string | null;
@@ -130,6 +135,7 @@ export type AgentWebPatch = {
   can_fetch_web?: boolean;
   can_transcribe?: boolean;
   can_watch_video?: boolean;
+  can_generate_images?: boolean;
   egress_allowed?: boolean;
   egress_proxy?: boolean;
   allowed_domains?: string[];
@@ -598,6 +604,8 @@ export type UsageView = {
   /** Calls still running or unreported, counted at their reserved most. */
   unsettled_calls: number;
   searches: number;
+  /** Pictures made, priced each and not in `cost`. */
+  images: number;
   by_day: UsageBucket[];
   by_agent: UsageBucket[];
   by_model: UsageBucket[];

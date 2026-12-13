@@ -34,7 +34,8 @@ pub use codec::{FrameError, read_frame, write_frame};
 /// 0.13.0: the gateway tool `watch_video`, which a runtime must review in
 /// other people's conversations (issue #355).
 /// 0.14.0: `ChangedFiles`, `RestoreFiles` and `Restores` (issue #441), and
-/// `Welcome.shared_skills` (issue #447).
+/// `Welcome.shared_skills` (issue #447), and `GatewayToolSpec.timeout_secs`
+/// and the gateway tool `generate_image` (issue #443).
 pub const PROTOCOL_VERSION: &str = "0.14.0";
 
 /// How often a runtime sends [`AgentToGateway::LivenessPing`] once it is
@@ -577,6 +578,10 @@ pub struct GatewayToolSpec {
     pub name: String,
     pub description: String,
     pub input_schema: serde_json::Value,
+    /// Seconds its answer may take, where that is longer than other tools'
+    /// (issue #443).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_secs: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

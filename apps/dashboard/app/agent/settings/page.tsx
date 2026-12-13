@@ -3108,6 +3108,8 @@ function WebAccessEditor({ agentId }: { agentId: string }) {
     saving || (view !== null && !view.transcribe_permitted && !view.can_transcribe);
   const videoLocked =
     saving || (view !== null && !view.watch_video_permitted && !view.can_watch_video);
+  const imagesLocked =
+    saving || (view !== null && !view.generate_images_permitted && !view.can_generate_images);
   const egressLocked = saving || (view !== null && !view.egress_permitted && !view.egress_allowed);
 
   return (
@@ -3200,6 +3202,20 @@ function WebAccessEditor({ agentId }: { agentId: string }) {
               {t.rich("web.video", { b: (chunks) => <strong>{chunks}</strong> })}
               {!view.video && t("web.noVideo")}
               {!view.watch_video_permitted && t("web.roleDenies")}
+            </span>
+          </label>
+          <label className="flex items-start gap-3 text-sm">
+            <input
+              type="checkbox"
+              className={`mt-1 h-4 w-4 shrink-0 ${imagesLocked ? "cursor-not-allowed" : "cursor-pointer"}`}
+              checked={view.can_generate_images}
+              disabled={imagesLocked}
+              onChange={(e) => save({ can_generate_images: e.target.checked })}
+            />
+            <span>
+              {t.rich("web.images", { b: (chunks) => <strong>{chunks}</strong> })}
+              {!view.images && t("web.noImages")}
+              {!view.generate_images_permitted && t("web.roleDenies")}
             </span>
           </label>
           <label className="grid gap-1 text-sm">

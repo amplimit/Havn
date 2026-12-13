@@ -59,6 +59,7 @@ pub fn spec() -> GatewayToolSpec {
             "required": ["path"],
             "additionalProperties": false
         }),
+        timeout_secs: None,
     }
 }
 

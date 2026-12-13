@@ -135,6 +135,7 @@ pub fn spec(how: &Video) -> GatewayToolSpec {
             "required": ["path", "question"],
             "additionalProperties": false
         }),
+        timeout_secs: None,
     }
 }
 
