@@ -276,6 +276,40 @@ export type SkillView = {
   pinned: boolean;
   use_count: number;
   last_used_at: string | null;
+  /** Its directory under the workspace's `skills/`. */
+  dir: string | null;
+};
+
+/** A package to install skills from, as it is shown first (issue #442). */
+export type SkillPackage = {
+  id: string;
+  skills: {
+    index: number;
+    name: string | null;
+    description: string | null;
+    /** Its SKILL.md. */
+    text: string;
+    files: { path: string; size: number; executable: boolean }[];
+    /** It lacks a name or a description, to be given. */
+    incomplete: boolean;
+    /** Why it cannot be installed. */
+    problem?: string;
+    /** The folder of `skills/` it would take the place of. */
+    replaces?: string;
+  }[];
+  /** Links and the like in it, which are not installed. */
+  left_out: number;
+};
+
+export type SkillToInstall = { index: number; name?: string; description?: string; replace: boolean };
+
+export type InstallOutcome = {
+  index: number;
+  /** Its name and its folder of `skills/`. */
+  installed?: [string, string];
+  error?: string;
+  /** The folder with a skill of its name, not said to be replaced. */
+  taken?: string;
 };
 
 export type SkillListResponse = {
@@ -1461,6 +1495,38 @@ export const api = {
       request<SkillListResponse>(`/agents/${agentId}/skills`),
     curatorReports: (agentId: string) =>
       request<CuratorReportsResponse>(`/agents/${agentId}/curator/reports`),
+    /** Show what a .md, .zip or .tar.gz file would install. */
+    upload: async (agentId: string, file: File): Promise<SkillPackage> => {
+      const res = await fetch(
+        `${BASE}/agents/${agentId}/skills/packages?name=${encodeURIComponent(file.name)}`,
+        {
+          method: "POST",
+          body: file,
+          headers: { "Content-Type": "application/octet-stream", "X-Havn-Upload": "1" },
+          cache: "no-store",
+        },
+      );
+      if (!res.ok) {
+        throw new ApiError(res.status, await res.text(), res.headers.get("content-type") ?? "");
+      }
+      return (await res.json()) as SkillPackage;
+    },
+    /** The same of what is at an address. */
+    fetch: (agentId: string, url: string) =>
+      request<SkillPackage>(`/agents/${agentId}/skills/packages/fetch`, {
+        method: "POST",
+        body: JSON.stringify({ url }),
+      }),
+    install: (agentId: string, id: string, skills: SkillToInstall[]) =>
+      request<InstallOutcome[]>(`/agents/${agentId}/skills/packages/${id}/install`, {
+        method: "POST",
+        body: JSON.stringify({ skills }),
+      }),
+    dismiss: (agentId: string, id: string) =>
+      request<void>(`/agents/${agentId}/skills/packages/${id}`, { method: "DELETE" }),
+    /** Move a skill's directory out of `skills/`, to `.archive/`. */
+    remove: (agentId: string, dir: string) =>
+      request<void>(`/agents/${agentId}/skills/dirs/${encodeURIComponent(dir)}`, { method: "DELETE" }),
     /** Pin a skill — curator will skip it. */
     pin: (agentId: string, name: string) =>
       request<void>(

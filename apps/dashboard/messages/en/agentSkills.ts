@@ -10,6 +10,12 @@ const agentSkills = {
     title: "agent never started",
     body: "Skills are read when the agent first runs. Start the agent and come back.",
   },
+  remove: {
+    label: "remove",
+    title: "Remove this skill?",
+    body: "skills/{dir}/ is moved to .archive/ in the workspace. The agent does not use it from the next message on.",
+    action: "remove",
+  },
   problems: {
     heading: "not in use <muted>({count})</muted>",
     body: "These directories hold a skill that cannot be used. Once its SKILL.md is fixed, it works from the next message on.",

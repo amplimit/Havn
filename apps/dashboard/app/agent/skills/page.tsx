@@ -5,6 +5,8 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Pin } from "lucide-react";
 import { useTranslations } from "use-intl";
+import { confirmed } from "@/components/Confirm";
+import { InstallSkills } from "@/components/InstallSkills";
 import {
   ApiError,
   api,
@@ -14,7 +16,7 @@ import {
 } from "@/lib/api";
 
 /**
- * `/agent/skills?id=` — read-only audit view of:
+ * `/agent/skills?id=` — installing and removing skills, and a view of:
  *   - what skills the agent has installed (bundled + workspace);
  *   - what the curator has consolidated / archived (its `.curator/`
  *     report log).
@@ -92,6 +94,23 @@ function Skills({ id }: { id: string }) {
     }
   }
 
+  async function remove(dir: string) {
+    const sure = await confirmed({
+      title: t("remove.title"),
+      body: t("remove.body", { dir }),
+      action: t("remove.action"),
+      danger: true,
+    });
+    if (!sure) return;
+    setPinError(null);
+    try {
+      await api.skills.remove(id, dir);
+      await load();
+    } catch (e) {
+      setPinError(e instanceof Error ? e.message : String(e));
+    }
+  }
+
   return (
     <div className="mx-auto max-w-5xl px-4 py-8 sm:px-8 sm:py-12">
       <header className="mb-8">
@@ -135,6 +154,9 @@ function Skills({ id }: { id: string }) {
         </div>
       )}
 
+      {/* Its files are all it takes: the agent need not run. */}
+      <InstallSkills agentId={id} onInstalled={() => void load().catch(() => {})} />
+
       {active === null && !error && (
         <div
           className="card px-4 py-6 text-sm"
@@ -172,6 +194,11 @@ function Skills({ id }: { id: string }) {
                     <p className="mt-1 text-sm wrap-anywhere" style={{ color: "var(--color-ruby)" }}>
                       {p.error}
                     </p>
+                    {p.dir && (
+                      <div className="text-xs font-mono">
+                        <RemoveButton onClick={() => void remove(p.dir)} />
+                      </div>
+                    )}
                   </li>
                 ))}
               </ul>
@@ -232,6 +259,7 @@ function Skills({ id }: { id: string }) {
                                 : t("active.pin")}
                           </button>
                         )}
+                        {s.dir && <RemoveButton onClick={() => void remove(s.dir!)} />}
                       </div>
                     </div>
                   </li>
@@ -315,6 +343,15 @@ function Skills({ id }: { id: string }) {
         </>
       )}
     </div>
+  );
+}
+
+function RemoveButton({ onClick }: { onClick: () => void }) {
+  const t = useTranslations("agentSkills");
+  return (
+    <button type="button" onClick={onClick} className="mt-2 block underline sm:ml-auto" style={{ color: "var(--color-ruby)" }}>
+      {t("remove.label")}
+    </button>
   );
 }
 

@@ -1,4 +1,4 @@
-// The dashboard's English words for components: Confirm, SetupChecklist, Widgets, Markdown, SkeletonList: the keys every language has.
+// The dashboard's English words for components: Confirm, SetupChecklist, Widgets, InstallSkills, Markdown, SkeletonList: the keys every language has.
 const widgets = {
   confirm: {
     typeToConfirm: "Type <code>{name}</code> to confirm.",
@@ -39,6 +39,35 @@ const widgets = {
   sheet: {
     close: "Close",
     done: "done",
+  },
+  install: {
+    heading: "install a skill",
+    choose: "choose a file",
+    drop: "or drop one here: .md, .zip or .tar.gz",
+    address: "address of a skill",
+    addressPlaceholder: "https://github.com/owner/repository/tree/main/skill",
+    look: "look",
+    looking: "looking…",
+    hint: "A public repository on GitHub, GitLab, Gitea or Forgejo, a folder in one, or a link to such a file. Nothing is installed before you have seen it.",
+    oneFile: "One file at a time; pack several skills in one .zip.",
+    done: "Installed, and used from the next message on: {names}",
+    titleOne: "Install this skill?",
+    title: "{count} skills in it",
+    warning: "A skill's text is put in front of the agent, which may follow it and run its scripts. Install only what you trust.",
+    leftOut: "{count} links or special files are left out.",
+    unnamed: "(no name)",
+    incomplete: "Its SKILL.md lacks a name or a description. The agent finds a skill by them.",
+    name: "name",
+    description: "what it is for, and when to use it",
+    replaces: "Takes the place of skills/{dir}/, which is moved to .archive/.",
+    installed: "installed",
+    text: "SKILL.md",
+    files: "{count} more files",
+    executable: "executable",
+    cancel: "cancel",
+    close: "close",
+    install: "install {count}",
+    installing: "installing…",
   },
   markdown: {
     copy: "copy",
