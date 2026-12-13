@@ -154,12 +154,20 @@ pub async fn settle_as(
     model: &str,
     used: Used,
 ) -> Result<()> {
-    sqlx::query("UPDATE credential_usages SET provider = ?2 WHERE id = ?1")
-        .bind(id)
-        .bind(provider)
-        .execute(pool)
-        .await?;
-    settle(pool, id, model, used).await
+    sqlx::query(
+        "UPDATE credential_usages SET provider = ?2, model = ?3, tokens_in = ?4, tokens_out = ?5, \
+         cache_read_tokens = ?6, cache_write_tokens = ?7, settled = 1 WHERE id = ?1",
+    )
+    .bind(id)
+    .bind(provider)
+    .bind(model)
+    .bind(used.tokens_in)
+    .bind(used.tokens_out)
+    .bind(used.cache_read)
+    .bind(used.cache_write)
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 /// One day's use of one model by one user's agent (or no agent): see

@@ -686,6 +686,39 @@ pub async fn run_tool(
     })
 }
 
+/// Ask the model of `how` about two seconds of red, to see that it works: its
+/// answer.
+///
+/// # Errors
+///
+/// For the operator.
+pub async fn try_one(
+    http: &reqwest::Client,
+    call: &ModelCall<'_>,
+    how: &Video,
+) -> Result<String, String> {
+    const RED: &[u8] = include_bytes!("../assets/red.mp4");
+    let deadline = tokio::time::Instant::now() + TOOL_DEADLINE;
+    let (entry, _) = model_for(call, how.model())?;
+    let keyring = call
+        .keyring
+        .ok_or("credential encryption is not configured")?;
+    let max_tokens = llm_proxy::provider::clamp_max_tokens(
+        entry.model(),
+        entry.max_output_tokens,
+        MAX_TOKENS,
+        call.llm.max_tokens_ceiling,
+    );
+    let asked = Asked {
+        path: String::new(),
+        question: "Which colour fills the picture? Answer in a word.".into(),
+        start: None,
+        end: None,
+    };
+    let request = request(entry.model(), max_tokens, "video/mp4", RED, &asked);
+    answer(http, call, keyring, &entry, &request, deadline).await
+}
+
 /// The entry of `model`, and its provider's API, when it is sent a video
 /// and the agent's policy allows it; why not.
 fn model_for(

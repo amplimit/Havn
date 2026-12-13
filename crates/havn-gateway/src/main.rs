@@ -954,6 +954,15 @@ async fn serve() -> anyhow::Result<()> {
             get(api::files::access_get).put(api::files::access_put),
         )
         .route(
+            "/settings/media",
+            get(api::media::get),
+        )
+        .route(
+            "/settings/media/{what}",
+            axum::routing::put(api::media::put),
+        )
+        .route("/settings/media/{what}/check", post(api::media::check))
+        .route(
             "/settings/workspace",
             get(api::files::browse_get).put(api::files::browse_put),
         )

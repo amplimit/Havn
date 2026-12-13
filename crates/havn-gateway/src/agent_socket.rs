@@ -2521,7 +2521,7 @@ async fn run_generate_image(
             "model": how.model,
             "path": made.path,
             "from": asked.path,
-            "bytes": made.bytes.len(),
+            "bytes": made.size,
         }),
         Err(message) => serde_json::json!({
             "model": how.model,
@@ -2551,12 +2551,11 @@ async fn run_generate_image(
                 .to_string();
             let what = Outgoing::Own {
                 name,
-                bytes: made.bytes.clone(),
+                bytes: std::mem::take(&mut made.bytes),
             };
             Some(send_out(agent_id, call, ctx, what).await.map(|_| ()))
         }
     };
-    made.bytes.shrink_to_fit();
     Ok(crate::images::told_made(&made, &how, sent.as_ref()))
 }
 

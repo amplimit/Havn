@@ -707,6 +707,172 @@ pub fn write_workspace_browse(path: &std::path::Path, browse: bool) -> anyhow::R
     crate::model_catalog::replace_file(&target, doc.to_string().as_bytes())
 }
 
+/// The sections for pictures, sound and video: each set whole, or not there.
+pub const MEDIA: [&str; 3] = ["images", "transcription", "video"];
+
+/// The text of the config file at `path`, and where it is, through links;
+/// empty when there is none.
+fn config_text(path: &std::path::Path) -> anyhow::Result<(std::path::PathBuf, String)> {
+    use anyhow::Context as _;
+    let target = match std::fs::canonicalize(path) {
+        Ok(p) => p,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => path.to_path_buf(),
+        Err(e) => return Err(e).with_context(|| format!("resolving {}", path.display())),
+    };
+    let raw = match std::fs::read_to_string(&target) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", target.display())),
+    };
+    Ok((target, raw))
+}
+
+/// What tells [`MEDIA`] of `raw` from another time's.
+fn version_of_media(raw: &str) -> anyhow::Result<String> {
+    use sha2::Digest as _;
+    let file: toml::Table = toml::from_str(raw)?;
+    let mut hash = sha2::Sha256::new();
+    for name in MEDIA {
+        let text = file.get(name).map(ToString::to_string).unwrap_or_default();
+        hash.update(format!("{name}:{}:{text}", text.len()));
+    }
+    Ok(hash
+        .finalize()
+        .iter()
+        .take(16)
+        .map(|b| format!("{b:02x}"))
+        .collect())
+}
+
+/// The config the file at `path` holds, and the [`version_of_media`] of it.
+pub fn read_media(path: &std::path::Path) -> anyhow::Result<(GatewayConfig, String)> {
+    let raw = config_text(path)?.1;
+    let version = version_of_media(&raw)?;
+    Ok((GatewayConfig::from_toml(&raw)?, version))
+}
+
+/// Where the tables of `table` are in the file, those of arrays too.
+fn table_positions(table: &toml_edit::Table, found: &mut Vec<isize>) {
+    found.extend(table.position());
+    for (_, item) in table {
+        if let Some(inner) = item.as_table() {
+            table_positions(inner, found);
+        }
+        for inner in item.as_array_of_tables().into_iter().flatten() {
+            table_positions(inner, found);
+        }
+    }
+}
+
+/// The one of them at `position`.
+fn table_at(table: &mut toml_edit::Table, position: isize) -> Option<&mut toml_edit::Table> {
+    if table.position() == Some(position) {
+        return Some(table);
+    }
+    table.iter_mut().find_map(|(_, item)| match item {
+        toml_edit::Item::Table(inner) => table_at(inner, position),
+        toml_edit::Item::ArrayOfTables(all) => {
+            all.iter_mut().find_map(|inner| table_at(inner, position))
+        }
+        _ => None,
+    })
+}
+
+/// Take table `name` out of `doc`, and leave what is written above it, over
+/// what comes next: a file's first lines may be there.
+fn take_out(doc: &mut toml_edit::DocumentMut, name: &str) {
+    let Some(item) = doc.remove(name) else {
+        return;
+    };
+    let Some(table) = item.as_table() else {
+        return;
+    };
+    let above = table
+        .decor()
+        .prefix()
+        .and_then(|p| p.as_str())
+        .unwrap_or_default()
+        .to_string();
+    if !above.contains('#') {
+        return;
+    }
+    let after = table.position().unwrap_or(isize::MAX);
+    let mut there = Vec::new();
+    table_positions(doc.as_table(), &mut there);
+    let next = there.into_iter().filter(|at| *at > after).min();
+    match next.and_then(|at| table_at(doc.as_table_mut(), at)) {
+        Some(table) => {
+            let own = table
+                .decor()
+                .prefix()
+                .and_then(|p| p.as_str())
+                .unwrap_or_default()
+                .to_string();
+            table.decor_mut().set_prefix(format!("{above}{own}"));
+        }
+        None => {
+            let own = doc.trailing().as_str().unwrap_or_default().to_string();
+            doc.set_trailing(format!("{above}{own}"));
+        }
+    }
+}
+
+/// Write section `name`, one of [`MEDIA`], to the config file at `path`, or
+/// take it out, keeping the rest of the file as it is: the config that makes.
+/// `None`, and nothing written, when they are not of `version` any more.
+///
+/// # Errors
+///
+/// [`crate::model_catalog::Unloadable`] when the gateway could not load it.
+pub fn write_media(
+    path: &std::path::Path,
+    name: &str,
+    set: Option<toml::Table>,
+    version: &str,
+) -> anyhow::Result<Option<GatewayConfig>> {
+    use anyhow::Context as _;
+    let (target, raw) = config_text(path)?;
+    if version_of_media(&raw)? != version {
+        return Ok(None);
+    }
+    let mut doc: toml_edit::DocumentMut = raw
+        .parse()
+        .with_context(|| format!("parsing {}", target.display()))?;
+    match set {
+        None => take_out(&mut doc, name),
+        Some(set) => {
+            let set: toml_edit::DocumentMut = toml::to_string(&set)?.parse()?;
+            let item = doc
+                .entry(name)
+                .or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()));
+            if let Some(inline) = item.as_inline_table_mut() {
+                let table = std::mem::replace(inline, toml_edit::InlineTable::new()).into_table();
+                *item = toml_edit::Item::Table(table);
+            }
+            let table = item
+                .as_table_mut()
+                .ok_or_else(|| anyhow::anyhow!("{name} in {} is not a table", target.display()))?;
+            table.retain(|key, _| set.contains_key(key));
+            for (key, item) in set.iter() {
+                let mut item = item.clone();
+                // What is written beside the old one stays beside the new.
+                if let (Some(value), Some(was)) = (
+                    item.as_value_mut(),
+                    table.get(key).and_then(toml_edit::Item::as_value),
+                ) {
+                    *value.decor_mut() = was.decor().clone();
+                }
+                table[key] = item;
+            }
+        }
+    }
+    let text = doc.to_string();
+    let config = GatewayConfig::from_toml(&text)
+        .map_err(|e| crate::model_catalog::Unloadable(format!("{e:#}")))?;
+    crate::model_catalog::replace_file(&target, text.as_bytes())?;
+    Ok(Some(config))
+}
+
 /// Write `[secrets] protect` to the config file at `path`, keeping the
 /// rest of the file as it is.
 pub fn write_secrets(path: &std::path::Path, secrets: SecretsConfig) -> anyhow::Result<()> {
@@ -1041,7 +1207,7 @@ impl Default for SearchConfig {
 
 /// `url` in normalized form without a trailing slash, or `None` unless it
 /// is an http(s) URL without credentials, query or fragment.
-fn normalized_base_url(url: &str) -> Option<String> {
+pub(crate) fn normalized_base_url(url: &str) -> Option<String> {
     reqwest::Url::parse(url)
         .ok()
         .filter(|u| {
@@ -1752,6 +1918,94 @@ mod tests {
         "#;
         let r: Result<GatewayConfig, _> = toml::from_str(s);
         assert!(r.is_err(), "owner_only should not parse (removed)");
+    }
+
+    fn media_version(path: &std::path::Path) -> anyhow::Result<String> {
+        read_media(path).map(|(_, version)| version)
+    }
+
+    #[test]
+    fn a_media_section_is_written_whole_over_what_was_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let before = "# mine\nlisten = \"127.0.0.1:8080\"\n\n[images]\n# the good one\n\
+                      model = \"openai:x\" # kept\nper_day = 5 # a day\n\n[dreaming]\nidle_minutes = 60\n";
+        std::fs::write(&path, before).unwrap();
+        let version = media_version(&path).unwrap();
+        let table = |text: &str| Some(toml::from_str::<toml::Table>(text).unwrap());
+        let write = |name: &str, set, version: &str| write_media(&path, name, set, version);
+
+        let config = write(
+            "images",
+            table("model = \"openai:x\"\nper_day = 9"),
+            &version,
+        );
+        assert_eq!(config.unwrap().unwrap().images.unwrap().per_day, 9);
+        let now = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(now, before.replace("per_day = 5 #", "per_day = 9 #"));
+        // Read before that: nothing is written.
+        assert!(write("images", None, &version).unwrap().is_none());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), now);
+
+        let version = media_version(&path).unwrap();
+        for wrong in ["model = \"anthropic:x\"", "model = \"openai:x\"\nsize = 1"] {
+            let e = write("images", table(wrong), &version).unwrap_err();
+            assert!(e.is::<crate::model_catalog::Unloadable>(), "{e}");
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), now);
+        let set = table("kind = \"endpoint\"\nmodel = \"w\"");
+        let config = write("transcription", set, &version).unwrap().unwrap();
+        assert!(config.transcription.is_some() && config.images.is_some());
+        let version = media_version(&path).unwrap();
+        let config = write("images", None, &version).unwrap().unwrap();
+        assert!(config.images.is_none() && config.transcription.is_some());
+        let now = std::fs::read_to_string(&path).unwrap();
+        assert!(now.starts_with("# mine\n") && now.contains("idle_minutes = 60"));
+        // What is written above the one taken out stays, the file's first
+        // lines too.
+        std::fs::write(
+            &path,
+            "# of the file\n\n[video]\nkind = \"model\"\nmodel = \"openrouter:a/b\"\n\n\
+             # of dreams\n[dreaming]\nidle_minutes = 60\n",
+        )
+        .unwrap();
+        let version = media_version(&path).unwrap();
+        write_media(&path, "video", None, &version)
+            .unwrap()
+            .unwrap();
+        let now = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            now,
+            "# of the file\n\n\n# of dreams\n[dreaming]\nidle_minutes = 60\n"
+        );
+        // Also over what is not a table of its own at the top.
+        for next in [
+            "[[bindings]]\nagent_id = \"019def5c-c91a-74e1-9389-a41ac23d3e2c\"\n\
+             channel = \"telegram\"\naccount_id = \"a\"\n",
+            "[[llm.models]]\nid = \"openai:a\"\n\n[[llm.models]]\nid = \"openai:b\"\n",
+            "[llm.base_url]\nopenrouter = \"http://127.0.0.1:1/v1\"\n",
+        ] {
+            let rest = format!("{next}\n[dreaming]\nidle_minutes = 60\n");
+            let video = "[video]\nkind = \"model\"\nmodel = \"openrouter:a/b\"\n";
+            std::fs::write(&path, format!("# of the file\n\n{video}\n{rest}")).unwrap();
+            let version = media_version(&path).unwrap();
+            write_media(&path, "video", None, &version)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                std::fs::read_to_string(&path).unwrap(),
+                format!("# of the file\n\n\n{rest}")
+            );
+        }
+        // Where there is no file yet.
+        let path = dir.path().join("none.toml");
+        let version = media_version(&path).unwrap();
+        let set = table("kind = \"model\"\nmodel = \"openrouter:a/b\"");
+        assert!(
+            write_media(&path, "video", set, &version)
+                .unwrap()
+                .is_some()
+        );
     }
 
     fn write_tmp_config(body: &str) -> std::path::PathBuf {

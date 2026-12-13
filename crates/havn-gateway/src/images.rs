@@ -281,6 +281,7 @@ pub struct Made {
     /// In the workspace.
     pub path: String,
     pub bytes: Vec<u8>,
+    pub size: usize,
     pub media_type: &'static str,
     /// Which of its agent's of the day it is.
     pub of_day: i64,
@@ -383,6 +384,7 @@ pub async fn run_tool(
     .map_err(|e| format!("the picture was made and could not be saved: {e}"))?;
     Ok(Made {
         path,
+        size: bytes.len(),
         bytes,
         media_type,
         of_day: made + 1,
@@ -395,6 +397,31 @@ fn folder(workspace: &Path) -> std::io::Result<WorkspaceDir> {
     ws.create_subdir_if_missing(FOLDER)?;
     ws.subdir(FOLDER)?
         .ok_or_else(|| std::io::ErrorKind::NotFound.into())
+}
+
+/// Have a small picture made with `how`, to see that it works: it, and its
+/// media type.
+///
+/// # Errors
+///
+/// For the operator.
+pub async fn try_one(
+    http: &reqwest::Client,
+    call: &ModelCall<'_>,
+    how: &Images,
+) -> Result<(Vec<u8>, &'static str), String> {
+    let asked = Asked {
+        prompt: "A plain blue circle on a white background, nothing else.".into(),
+        path: None,
+        shape: Some(SHAPES[0]),
+        name: String::new(),
+    };
+    let late = || format!("no picture came within {}s", TOOL_DEADLINE.as_secs());
+    let deadline = tokio::time::Instant::now() + TOOL_DEADLINE;
+    let bytes = make(http, call, how, &asked, None, deadline, &late).await?;
+    let (media_type, _) =
+        kind_of(&bytes).ok_or("the image model answered with what is not a picture")?;
+    Ok((bytes, media_type))
 }
 
 /// Put a picture in `images/` of `workspace`, under a name that is free;
@@ -864,7 +891,8 @@ fn gemini_picture(answer: &Value) -> Result<Picture, Failed> {
     };
     Ok(Picture {
         bytes: decoded(data)?,
-        used,
+        // A picture takes some: none told is not told.
+        used: used.filter(|used| used.tokens_out > 0),
     })
 }
 
@@ -890,7 +918,7 @@ pub fn told_made(made: &Made, how: &Images, sent: Option<&Result<(), String>>) -
         "Saved as {:?} in your workspace ({}, {} KB){sent}. Picture {} of {} today.",
         made.path,
         made.media_type,
-        made.bytes.len().div_ceil(1024),
+        made.size.div_ceil(1024),
         made.of_day,
         how.per_day
     )

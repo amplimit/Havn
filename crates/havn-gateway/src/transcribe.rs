@@ -461,10 +461,53 @@ async fn heard(
     };
     let text = text.trim();
     if text.is_empty() {
-        return Err("the transcript is empty".into());
+        return Err(EMPTY.into());
     }
     Ok(text.to_string())
 }
+
+/// Send `how` a second of a tone, to see that it works: what it heard, which
+/// may well be nothing.
+///
+/// # Errors
+///
+/// For the operator.
+pub async fn try_one(
+    http: &reqwest::Client,
+    call: ModelCall<'_>,
+    how: &Transcription,
+) -> Result<String, String> {
+    match transcribe(how, http, call, tone(), "wav").await {
+        Err(why) if why == EMPTY => Ok(String::new()),
+        other => other,
+    }
+}
+
+/// A second of 440 Hz, as a WAV file of 16 kHz and 16 bits.
+fn tone() -> Vec<u8> {
+    const RATE: u32 = 16_000;
+    let samples = (0..RATE).flat_map(|n| {
+        let at = f64::from(n) / f64::from(RATE);
+        #[allow(clippy::cast_possible_truncation, reason = "within 16 bits")]
+        let level = ((at * 440.0 * std::f64::consts::TAU).sin() * 8_000.0) as i16;
+        level.to_le_bytes()
+    });
+    let mut out = b"RIFF".to_vec();
+    out.extend((36 + RATE * 2).to_le_bytes());
+    out.extend(b"WAVEfmt ");
+    out.extend(16u32.to_le_bytes());
+    // PCM, one channel.
+    out.extend([1u16, 1].map(u16::to_le_bytes).concat());
+    out.extend([RATE, RATE * 2].map(u32::to_le_bytes).concat());
+    out.extend([2u16, 16].map(u16::to_le_bytes).concat());
+    out.extend(b"data");
+    out.extend((RATE * 2).to_le_bytes());
+    out.extend(samples);
+    out
+}
+
+/// Why there is no transcript where nothing is said.
+const EMPTY: &str = "the transcript is empty";
 
 /// What an endpoint's transcriptions are counted under, as a provider.
 const USAGE_PROVIDER: &str = "transcription";
@@ -727,6 +770,14 @@ mod tests {
         assert_eq!(audio_format("audio/mpeg", "song"), Some("mp3"));
         assert_eq!(audio_format("video/mp4", "clip.mp4"), None);
         assert_eq!(audio_format("application/pdf", "a.pdf"), None);
+    }
+
+    #[test]
+    fn the_tone_is_a_second_of_sound() {
+        let tone = tone();
+        assert_eq!(sniffed(&tone), Some("wav"));
+        assert_eq!(tone.len(), 44 + 32_000);
+        assert_eq!(seconds_about(&tone, "wav"), 1);
     }
 
     #[test]
