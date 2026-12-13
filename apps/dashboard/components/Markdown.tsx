@@ -18,12 +18,15 @@
  * preview) keeps style + features consistent.
  */
 
-import { memo, useId } from "react";
-import ReactMarkdown from "react-markdown";
+import { memo, useId, useMemo, type ComponentProps, type ReactNode } from "react";
+import { Check, Copy } from "lucide-react";
+import { common, createLowlight } from "lowlight";
+import ReactMarkdown, { type ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import { useTranslations } from "use-intl";
+import { useCopy } from "@/components/Widgets";
 import "katex/dist/katex.min.css";
 
 /** Where a `[[slug]]` of a topic page links (issue #337). */
@@ -59,7 +62,76 @@ function pageLinks() {
   return (tree: MdNode) => walk(tree);
 }
 
-type HastNode = { type: string; properties?: Record<string, unknown>; children?: HastNode[] };
+type HastNode = {
+  type: string;
+  value?: string;
+  properties?: Record<string, unknown>;
+  children?: HastNode[];
+};
+
+const lowlight = createLowlight(common);
+/** Characters of code coloured; a longer block is shown plain. */
+const MAX_COLOURED = 50_000;
+
+const textOf = (node: HastNode): string => node.value ?? node.children?.map(textOf).join("") ?? "";
+
+/** What lowlight made of the code: text, and spans with classes. */
+function coloured(nodes: HastNode[]): ReactNode[] {
+  return nodes.map((node, i) =>
+    node.type === "text" ? (
+      node.value
+    ) : (
+      <span key={i} className={(node.properties?.className as string[] | undefined)?.join(" ")}>
+        {coloured(node.children ?? [])}
+      </span>
+    ),
+  );
+}
+
+/** A code block: its language, when it names one, a button that copies
+ *  it, and its code in colours when the language is one known here. */
+function CodeBlock({ node }: ComponentProps<"pre"> & ExtraProps) {
+  const t = useTranslations("widgets.markdown");
+  const [copied, copy] = useCopy();
+  const code = node?.children[0] as HastNode | undefined;
+  const text = code ? textOf(code) : "";
+  const names = code?.properties?.className;
+  const language = (Array.isArray(names) ? names : [])
+    .map(String)
+    .find((c) => c.startsWith("language-"))
+    ?.slice("language-".length);
+  // Only the block that changed is coloured again while a reply is written.
+  const shown = useMemo(
+    () =>
+      language && text.length <= MAX_COLOURED && lowlight.registered(language)
+        ? coloured(lowlight.highlight(language, text).children as HastNode[])
+        : text,
+    [language, text],
+  );
+  return (
+    <div className="md-code">
+      <div className="md-code-bar">
+        <span className="truncate">{language}</span>
+        <button
+          type="button"
+          onClick={() => void copy(text.replace(/\n$/, ""))}
+          aria-label={copied ? t("copied") : t("copyCode")}
+          style={{ color: copied ? "var(--color-success-text)" : undefined }}
+        >
+          {copied ? (
+            <Check size={13} className="shrink-0" aria-hidden="true" />
+          ) : (
+            <Copy size={13} className="shrink-0" aria-hidden="true" />
+          )}
+          {copied ? t("copied") : t("copy")}
+        </button>
+      </div>
+      <pre>
+        <code>{shown}</code>
+      </pre>
+    </div>
+  );
+}
 
 /** The footnotes' hidden heading, and what refers to it, under the
  *  message's own id: the heading is `footnote-label` in every message. */
@@ -110,6 +182,7 @@ export const Markdown = memo(function Markdown({
               : t("backToReference", { reference: String(reference + 1) }),
         }}
         components={{
+          pre: CodeBlock,
           // A wide table scrolls on its own, not the message.
           table: ({ className, children }) => (
             <div className="md-table">

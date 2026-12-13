@@ -10,6 +10,44 @@ import { useEffect, useRef, useState } from "react";
 import { X, type LucideIcon } from "lucide-react";
 import { useTranslations } from "use-intl";
 
+/** Copy a text, and whether it was just copied, for the button to say so. */
+export function useCopy(): [boolean, (text: string) => Promise<void>] {
+  const [copied, setCopied] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (timer.current) clearTimeout(timer.current);
+    },
+    [],
+  );
+  async function copy(text: string) {
+    let done = true;
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      // No clipboard on a page over plain http, or no permission: select
+      // the text and have the browser copy it.
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        done = document.execCommand("copy");
+      } catch {
+        done = false;
+      }
+      document.body.removeChild(ta);
+    }
+    if (!done) return;
+    setCopied(true);
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = setTimeout(() => setCopied(false), 1200);
+  }
+  return [copied, copy];
+}
+
 /** One question, answered at a glance, opening the sheet behind it. */
 export function Tile({
   size,

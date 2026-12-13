@@ -132,6 +132,7 @@ const agentChat = {
     unchangedTitle: "Change the text or the files to send it again",
   },
   fileTitle: "Download the file the agent sent",
+  imageTitle: "Open {name} in full",
   memory: {
     saved: "Saved to memory <code>{key}</code>: <value></value>",
     forgot: "Forgot <code>{key}</code>: <value></value>",

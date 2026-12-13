@@ -22,7 +22,9 @@ import {
   type TurnTrace,
 } from "@/lib/api";
 import { openChat, type ChatHandle } from "@/lib/websocket";
+import { EMPTY_DRAFT, forgetOldDrafts, keepDraft, NEW_CHAT, readDraft } from "@/lib/drafts";
 import { Markdown } from "@/components/Markdown";
+import { useCopy } from "@/components/Widgets";
 import type {
   Attachment,
   ChoiceButton,
@@ -338,6 +340,8 @@ function Chat({ id }: { id: string }) {
   const [error, setError] = useState<string | null>(null);
   const [bubbles, setBubbles] = useState<Bubble[]>([]);
   const [draft, setDraft] = useState("");
+  // Files waiting to go with the next message, uploaded already.
+  const [attached, setAttached] = useState<Attachment[]>([]);
   const [wsState, setWsState] = useState<
     "idle" | "connecting" | "open" | "closed" | "error"
   >("idle");
@@ -420,6 +424,15 @@ function Chat({ id }: { id: string }) {
   useEffect(() => {
     chatsRef.current = chats;
   }, [chats]);
+  // The message being written is kept for its chat (see the effects
+  // below): a chat given its id here and nothing sent in it yet is still
+  // the new one after a reload. `null` until what was kept has been read.
+  const unsent = useRef<string | null>(null);
+  const draftChat = useRef<string | null>(null);
+  // Counts the chats shown: a file still being uploaded when another is
+  // goes with the message it was picked for.
+  const opened = useRef(0);
+  const draftOf = (of: string | null) => (of === null || of === unsent.current ? NEW_CHAT : of);
   // Replies still due in chats not on screen, kept for when they are.
   const waitingElsewhere = useRef(new Map<string, number>());
   // Chats deleted here: what they still send is dropped.
@@ -490,6 +503,59 @@ function Chat({ id }: { id: string }) {
       cancelled = true;
     };
   }, []);
+
+  // What this browser kept of the chat's message comes back once the chat
+  // is known, unless the person has begun another meanwhile.
+  const user = me?.id;
+  function showDraft(of: string | null) {
+    draftChat.current = draftOf(of);
+    opened.current += 1;
+    const kept = user ? readDraft(user, id, draftChat.current) : EMPTY_DRAFT;
+    setDraft(kept.text);
+    setAttached(kept.files);
+  }
+  const unwritten = !draft && attached.length === 0;
+  useEffect(() => {
+    if (!user || !loaded || scope) return;
+    const of = draftOf(chat);
+    if (draftChat.current !== of) {
+      const from = draftChat.current;
+      if (unwritten) {
+        showDraft(chat);
+        return;
+      }
+      // The chat on screen got its id: its message goes with it.
+      if (from !== null) keepDraft(user, id, from, EMPTY_DRAFT);
+      draftChat.current = of;
+    }
+    keepDraft(user, id, of, { text: draft, files: attached });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user, id, loaded, scope, chat, draft, attached]);
+  useEffect(forgetOldDrafts, []);
+
+  // Replies and questions that came while the tab was hidden, in its
+  // title until it is looked at.
+  const [unseen, setUnseen] = useState(0);
+  const askedFor = useRef(new Set<string>());
+  function cameUnseen() {
+    if (document.hidden) setUnseen((n) => n + 1);
+  }
+  useEffect(() => {
+    const look = () => {
+      if (!document.hidden) setUnseen(0);
+    };
+    document.addEventListener("visibilitychange", look);
+    return () => document.removeEventListener("visibilitychange", look);
+  }, []);
+  const agentName = agent?.name;
+  useEffect(() => {
+    if (unseen === 0) return;
+    const before = document.title;
+    document.title = `(${unseen}) ${agentName ?? before}`;
+    return () => {
+      document.title = before;
+    };
+  }, [unseen, agentName]);
 
   // Load the chat's history from agent.db, the active chat's at first.
   // The WS only appends NEW messages — the history seeded here is the
@@ -615,6 +681,11 @@ function Chat({ id }: { id: string }) {
           // A reply answers the oldest message waiting; a soft error
           // (agent gone) ends the wait for all of them.
           if (msg.type === "approval") {
+            // Sent again to a tab that reconnects: counted once.
+            if (!askedFor.current.has(msg.id)) {
+              askedFor.current.add(msg.id);
+              cameUnseen();
+            }
             // The card says what waits; the step before it is not running.
             if (!msg.conversation || msg.conversation === chatIdRef.current) setStep(null);
             // The reply still runs; it waits for this answer. Requests are
@@ -622,6 +693,7 @@ function Chat({ id }: { id: string }) {
             setApprovals((prev) => (prev.some((a) => a.id === msg.id) ? prev : [...prev, msg]));
             return;
           }
+          if (msg.type === "agent_message" || msg.type === "error") cameUnseen();
           // The socket carries the web chats; a chat-app chat on screen
           // shows none of it, and the web chats' list keeps up.
           if (scopeRef.current) {
@@ -973,6 +1045,7 @@ function Chat({ id }: { id: string }) {
     }
     // In the shape of the stored turn, which shows the same.
     pushBubble("you", joinMessage(text, files));
+    unsent.current = null;
     chatRef.current.send(text, chatIdRef.current ?? undefined, undefined, files);
     // Text left from a stopped reply goes before a new one starts.
     if (waiting === 0) clearLive();
@@ -1001,6 +1074,7 @@ function Chat({ id }: { id: string }) {
     let chatId = chatIdRef.current;
     if (!chatId) {
       chatId = newChatId();
+      unsent.current = chatId;
       selectChat(chatId);
     }
     try {
@@ -1022,8 +1096,6 @@ function Chat({ id }: { id: string }) {
       .catch((e) => console.warn("[chat] commands unavailable", e));
   }, []);
 
-  // Files waiting to go with the next message, uploaded already.
-  const [attached, setAttached] = useState<Attachment[]>([]);
   const [uploading, setUploading] = useState(0);
   // Upload `picked` to the agent's inbox, as many as `room` leaves, each
   // as it goes: `done` gets each one uploaded.
@@ -1054,8 +1126,17 @@ function Chat({ id }: { id: string }) {
     const room = MAX_ATTACHMENTS - attached.length - uploading;
     const counted = Math.min(files.length, Math.max(0, room));
     setUploading((n) => n + counted);
+    const at = opened.current;
+    const of = draftChat.current;
     try {
-      await uploadFiles(files, room, (a) => setAttached((prev) => [...prev, a]));
+      await uploadFiles(files, room, (a) => {
+        if (opened.current === at) {
+          setAttached((prev) => [...prev, a]);
+        } else if (user && of) {
+          const kept = readDraft(user, id, of);
+          keepDraft(user, id, of, { ...kept, files: [...kept.files, a] });
+        }
+      });
     } finally {
       setUploading((n) => n - counted);
     }
@@ -1142,7 +1223,17 @@ function Chat({ id }: { id: string }) {
     setAway(false);
     const previous = chatIdRef.current;
     const target = next ?? newChatId();
+    unsent.current = next === null ? target : null;
     selectChat(target, nextScope);
+    if (nextScope) {
+      // Nothing is written here, and what was written stays with its chat.
+      draftChat.current = null;
+      opened.current += 1;
+      setDraft("");
+      setAttached([]);
+    } else {
+      showDraft(target);
+    }
     setBubbles([]);
     // A new chat is empty; another one is once its history says so.
     setLoaded(next === null);
@@ -1201,9 +1292,11 @@ function Chat({ id }: { id: string }) {
     }
     deletedChats.current.add(c.id);
     waitingElsewhere.current.delete(c.id);
+    if (user) keepDraft(user, id, c.id, EMPTY_DRAFT);
     if (c.id === chatIdRef.current) {
       // The next message starts a new chat.
       selectChat(null);
+      showDraft(null);
       setBubbles([]);
       setWaiting(0);
       setStep(null);
@@ -1221,9 +1314,12 @@ function Chat({ id }: { id: string }) {
   function onSubmit(e?: React.FormEvent) {
     e?.preventDefault();
     if (uploading > 0) return;
-    sendText(draft, attached);
+    // Taken first: what is sent may open another chat (`/new`), with a
+    // message of its own.
     setDraft("");
     setAttached([]);
+    if (user && draftChat.current) keepDraft(user, id, draftChat.current, EMPTY_DRAFT);
+    sendText(draft, attached);
   }
 
   if (!agent && !error) {
@@ -1422,7 +1518,16 @@ function Chat({ id }: { id: string }) {
             )}
             {bubbles.map((b, idx) =>
               b.file ? (
-                <FileCard key={b.id} url={b.file.url} name={b.file.name} caption={b.file.caption} />
+                <FileCard
+                  key={b.id}
+                  url={b.file.url}
+                  name={b.file.name}
+                  caption={b.file.caption}
+                  onShown={() => {
+                    const el = scrollRef.current;
+                    if (el && atBottom.current) el.scrollTop = el.scrollHeight;
+                  }}
+                />
               ) : b.memory ? (
                 <MemoryNote key={b.id} agentId={id} changes={b.memory} />
               ) : (
@@ -2479,15 +2584,50 @@ function MessageEditor({
   );
 }
 
-/** A file the agent sent, as a download. */
-function FileCard({ url, name, caption }: { url: string; name: string; caption?: string }) {
+/** A file the agent sent: a picture in place, anything else as a
+ *  download. `onShown`: the picture took its place. */
+function FileCard({
+  url,
+  name,
+  caption,
+  onShown,
+}: {
+  url: string;
+  name: string;
+  caption?: string;
+  onShown: () => void;
+}) {
   const t = useTranslations("agentChat");
+  // The gateway goes by its bytes: a file that only says it is a picture
+  // does not show, and stays a download.
+  const [unshown, setUnshown] = useState(false);
+  const image = !unshown && /\.(png|jpe?g|gif|webp)$/i.test(name);
   return (
     <div className="flex flex-col items-start gap-1 self-start">
       {caption && (
         <p className="text-sm" style={{ whiteSpace: "pre-wrap" }}>
           {caption}
         </p>
+      )}
+      {image && (
+        <a
+          href={`/api${url}?shown=true`}
+          target="_blank"
+          rel="noreferrer"
+          title={t("imageTitle", { name })}
+          className="block max-w-full overflow-hidden"
+          style={{ borderRadius: "var(--radius-large)", border: "1px solid var(--color-border-default)" }}
+        >
+          {/* eslint-disable-next-line @next/next/no-img-element -- a file the agent sent, served by the gateway */}
+          <img
+            src={`/api${url}?shown=true`}
+            alt={caption || name}
+            loading="lazy"
+            style={{ maxWidth: "100%", maxHeight: 360, minHeight: 24, minWidth: 24 }}
+            onLoad={onShown}
+            onError={() => setUnshown(true)}
+          />
+        </a>
       )}
       <a
         href={`/api${url}`}
@@ -2728,30 +2868,7 @@ function ActionRow({
   children?: React.ReactNode;
 }) {
   const t = useTranslations("agentChat");
-  const [copied, setCopied] = useState(false);
-
-  async function onCopy() {
-    try {
-      await navigator.clipboard.writeText(text);
-    } catch {
-      // Fallback for older browsers / no permission. Select +
-      // execCommand is deprecated but works as a last resort.
-      const ta = document.createElement("textarea");
-      ta.value = text;
-      ta.style.position = "fixed";
-      ta.style.opacity = "0";
-      document.body.appendChild(ta);
-      ta.select();
-      try {
-        document.execCommand("copy");
-      } catch {
-        // give up silently
-      }
-      document.body.removeChild(ta);
-    }
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1200);
-  }
+  const [copied, copy] = useCopy();
 
   return (
     <div
@@ -2760,7 +2877,7 @@ function ActionRow({
     >
       <button
         type="button"
-        onClick={onCopy}
+        onClick={() => void copy(text)}
         title={t("actions.copyTitle")}
         aria-label={copied ? t("actions.copied") : t("actions.copyLabel")}
         className="rounded px-2 py-1 transition-colors hover:bg-[rgba(100,116,141,0.08)]"
