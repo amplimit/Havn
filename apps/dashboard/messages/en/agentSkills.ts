@@ -12,6 +12,7 @@ const agentSkills = {
   },
   remove: {
     label: "remove",
+    labelOf: "remove {name}",
     title: "Remove this skill?",
     body: "skills/{dir}/ is moved to .archive/ in the workspace. The agent does not use it from the next message on.",
     action: "remove",

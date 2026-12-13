@@ -12,6 +12,9 @@ import { FileUp } from "lucide-react";
 import { useTranslations } from "use-intl";
 import { api, type InstallOutcome, type SkillPackage, type SkillToInstall } from "@/lib/api";
 
+/** What the gateway takes. */
+const MAX_BYTES = 25 * 1024 * 1024;
+
 export function InstallSkills({ agentId, onInstalled }: { agentId: string; onInstalled: () => void }) {
   const t = useTranslations("widgets.install");
   const [address, setAddress] = useState("");
@@ -39,6 +42,10 @@ export function InstallSkills({ agentId, onInstalled }: { agentId: string; onIns
     if (!files || files.length === 0) return;
     if (files.length > 1) {
       setError(t("oneFile"));
+      return;
+    }
+    if (files[0].size > MAX_BYTES) {
+      setError(t("tooLarge", { size: String(MAX_BYTES / (1024 * 1024)) }));
       return;
     }
     void look(() => api.skills.upload(agentId, files[0]));
@@ -116,6 +123,7 @@ export function InstallSkills({ agentId, onInstalled }: { agentId: string; onIns
       </div>
       {shown && (
         <PackageDialog
+          key={shown.id}
           agentId={agentId}
           shown={shown}
           onClose={(names) => {
@@ -149,7 +157,7 @@ function PackageDialog({
   const [given, setGiven] = useState<Record<number, { name: string; description: string }>>(() =>
     Object.fromEntries(
       shown.skills
-        .filter((s) => s.incomplete)
+        .filter((s) => s.lacks_name || s.lacks_description)
         .map((s) => [s.index, { name: s.name ?? "", description: s.description ?? "" }]),
     ),
   );
@@ -172,10 +180,16 @@ function PackageDialog({
     .map((s) => ({
       index: s.index,
       // Ticked with the note of what it replaces in sight.
-      replace: Boolean(s.replaces ?? outcomes[s.index]?.taken),
-      ...(s.incomplete ? given[s.index] : {}),
+      replace: outcomes[s.index]?.taken ?? s.replaces,
+      ...given[s.index],
     }));
   const missing = wanted.some((w) => given[w.index] && !(w.name?.trim() && w.description?.trim()));
+
+  // With another name, it takes the place of another, or of none.
+  function rename(index: number, name: string) {
+    setGiven({ ...given, [index]: { ...given[index], name } });
+    setOutcomes(Object.fromEntries(Object.entries(outcomes).filter(([at]) => Number(at) !== index)));
+  }
 
   async function install() {
     setBusy(true);
@@ -204,6 +218,12 @@ function PackageDialog({
         e.preventDefault();
         if (!busy) onClose(installed);
       }}
+      // Closed by the browser, as a second Esc does whatever it was told:
+      // what becomes of the skills is still to be seen.
+      onClose={() => {
+        const d = dialog.current;
+        if (d && !d.open) d.showModal();
+      }}
     >
       <form
         className="flex min-h-0 flex-1 flex-col"
@@ -223,9 +243,10 @@ function PackageDialog({
           <ul className="mt-4 grid gap-3">
             {shown.skills.map((s) => {
               const outcome = outcomes[s.index];
-              const replaces = s.replaces ?? outcome?.taken;
+              const replaces = outcome?.taken ?? s.replaces;
               const own = given[s.index];
               const label = own?.name || s.name || t("unnamed");
+              const lacking = s.lacks_name || s.lacks_description;
               return (
                 <li key={s.index} className="card min-w-0 px-4 py-3">
                   <label className="flex items-start gap-3">
@@ -245,26 +266,44 @@ function PackageDialog({
                       <span className="font-medium wrap-anywhere" style={{ color: "var(--color-heading)" }}>
                         {label}
                       </span>
-                      {s.description && !own && <span className="block wrap-anywhere">{s.description}</span>}
+                      {shown.skills.length > 1 && s.path && (
+                        <span className="ml-2 font-mono text-xs wrap-anywhere" style={{ color: "var(--color-body)" }}>
+                          {s.path}/
+                        </span>
+                      )}
+                      {s.description && <span className="block wrap-anywhere">{s.description}</span>}
                     </span>
                   </label>
-                  {own && (
+                  {s.unseen > 0 && (
+                    <p className="mt-2 text-xs" style={{ color: "var(--color-ruby)" }}>
+                      {t("unseen", { count: s.unseen })}
+                    </p>
+                  )}
+                  {own && lacking && (
                     <div className="mt-3 grid gap-2 text-sm">
                       <p style={{ color: "var(--color-attention-text)" }}>{t("incomplete")}</p>
-                      <input
-                        className="input"
-                        value={own.name}
-                        aria-label={t("name")}
-                        placeholder={t("name")}
-                        onChange={(e) => setGiven({ ...given, [s.index]: { ...own, name: e.target.value } })}
-                      />
-                      <input
-                        className="input"
-                        value={own.description}
-                        aria-label={t("description")}
-                        placeholder={t("description")}
-                        onChange={(e) => setGiven({ ...given, [s.index]: { ...own, description: e.target.value } })}
-                      />
+                      {s.lacks_name && (
+                        <input
+                          className="input"
+                          value={own.name}
+                          disabled={busy || Boolean(outcome?.installed)}
+                          aria-label={t("name")}
+                          placeholder={t("name")}
+                          onChange={(e) => rename(s.index, e.target.value)}
+                        />
+                      )}
+                      {s.lacks_description && (
+                        <input
+                          className="input"
+                          value={own.description}
+                          disabled={busy || Boolean(outcome?.installed)}
+                          aria-label={t("description")}
+                          placeholder={t("description")}
+                          onChange={(e) =>
+                            setGiven({ ...given, [s.index]: { ...own, description: e.target.value } })
+                          }
+                        />
+                      )}
                     </div>
                   )}
                   {replaces && !outcome?.installed && (
@@ -273,7 +312,7 @@ function PackageDialog({
                     </p>
                   )}
                   {(s.problem || outcome?.error) && (
-                    <p className="mt-2 text-xs wrap-anywhere" style={{ color: "var(--color-ruby)" }}>
+                    <p className="mt-2 text-xs wrap-anywhere" role="status" style={{ color: "var(--color-ruby)" }}>
                       {s.problem ?? outcome?.error}
                     </p>
                   )}
@@ -298,7 +337,7 @@ function PackageDialog({
                   {s.files.length > 0 && (
                     <details className="mt-2">
                       <summary className="cursor-pointer text-xs" style={{ color: "var(--color-purple)" }}>
-                        {t("files", { count: String(s.files.length) })}
+                        {t("files", { count: s.files.length })}
                       </summary>
                       <ul className="mt-2 grid gap-0.5 overflow-auto font-mono text-xs" style={{ maxHeight: 200 }}>
                         {s.files.map((f) => (

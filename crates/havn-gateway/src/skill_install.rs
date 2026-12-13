@@ -7,7 +7,7 @@
 //! is run here: a repository is read as the archive its host makes of it,
 //! without git.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::{Cursor, Read as _};
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use havn_core::skill::{self, NotASkill};
 use havn_core::{AgentId, UserId};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 use url::Url;
 
 use crate::agent_files::WorkspaceDir;
@@ -32,7 +33,7 @@ const MAX_NAME_BYTES: usize = 200;
 const MAX_SKILLS: usize = 200;
 /// What is shown waits this long to be installed, and takes this much in
 /// all; a person has one waiting per agent.
-const STAGED_FOR: Duration = Duration::from_secs(30 * 60);
+pub const STAGED_FOR: Duration = Duration::from_secs(30 * 60);
 const MAX_STAGED_BYTES: usize = 120 * 1024 * 1024;
 /// Entries of `skills/` looked at.
 const MAX_INSTALLED: usize = 2000;
@@ -60,22 +61,39 @@ fn plain_path(path: &str) -> Result<Option<String>, String> {
     for name in path.split('/') {
         match name {
             "" | "." => {}
-            ".." => return Err(format!("{path:?} leaves the package")),
+            ".." => return Err(format!("{:?} leaves the package", shortened(path))),
             // Of the tools that packed it.
             "__MACOSX" | ".DS_Store" | ".git" => return Ok(None),
             name if name.len() > MAX_NAME_BYTES
                 || name.contains('\\')
-                || name.chars().any(char::is_control) =>
+                || name.contains('\u{feff}')
+                // Shown, it would not be told from another, or pass for one.
+                || skill::shown(name).1 > 0 =>
             {
-                return Err(format!("{name:?} is not a name a file can have here"));
+                return Err(format!(
+                    "{:?} is not a name a file can have here",
+                    shortened(name)
+                ));
             }
             name => names.push(name),
         }
     }
     if names.len() > MAX_DEPTH {
-        return Err(format!("{path:?} is over {MAX_DEPTH} folders deep"));
+        return Err(format!(
+            "{:?} is over {MAX_DEPTH} folders deep",
+            shortened(path)
+        ));
     }
     Ok((!names.is_empty()).then(|| names.join("/")))
+}
+
+/// How many entries a zip file says it holds, at its end: read before its
+/// directory is, which takes memory for each.
+fn zip_entries(bytes: &[u8]) -> Option<usize> {
+    let tail = bytes.len().saturating_sub(22 + 65_535);
+    let end = bytes[tail..].windows(4).rposition(|w| w == b"PK\x05\x06")?;
+    let count = bytes.get(tail + end + 10..tail + end + 12)?;
+    Some(usize::from(u16::from_le_bytes([count[0], count[1]])))
 }
 
 impl Package {
@@ -116,10 +134,16 @@ impl Package {
     fn of(name: &str, bytes: &[u8]) -> Result<Self, String> {
         let mut package = Self::default();
         if bytes.starts_with(b"PK\x03\x04") || bytes.starts_with(b"PK\x05\x06") {
+            let many = |count: usize| {
+                (count > MAX_FILES * 2).then(|| format!("it holds over {MAX_FILES} files"))
+            };
+            if let Some(why) = zip_entries(bytes).and_then(many) {
+                return Err(why);
+            }
             let mut zip = zip::ZipArchive::new(Cursor::new(bytes))
                 .map_err(|e| format!("the zip file cannot be read: {e}"))?;
-            if zip.len() > MAX_FILES * 2 {
-                return Err(format!("it holds over {MAX_FILES} files"));
+            if let Some(why) = many(zip.len()) {
+                return Err(why);
             }
             for at in 0..zip.len() {
                 let entry = zip
@@ -179,6 +203,8 @@ impl Package {
 struct Found {
     /// The folder's name; empty at the top of the package.
     folder: String,
+    /// Where it is in the package, or in the repository.
+    path: String,
     files: BTreeMap<String, File>,
 }
 
@@ -246,8 +272,13 @@ fn skills_of(package: &Package, within: Option<&str>) -> Result<Vec<Found>, Stri
         if let Some(text) = own.remove(name) {
             own.insert("SKILL.md".into(), text);
         }
+        let path = match within {
+            Some(_) => folder.split_once('/').map_or("", |(_, path)| path),
+            None => folder,
+        };
         found.push(Found {
             folder: folder.rsplit('/').next().unwrap_or("").into(),
+            path: path.into(),
             files: own,
         });
     }
@@ -299,14 +330,19 @@ pub struct FileView {
 pub struct SkillView {
     /// Its place in the package, to install it by.
     pub index: usize,
+    /// Its folder in the package; empty at the top.
+    pub path: String,
     pub name: Option<String>,
     pub description: Option<String>,
-    /// Its SKILL.md.
+    /// Its SKILL.md, with the characters that do not show written out.
     pub text: String,
+    /// How many of these there are in it.
+    pub unseen: usize,
     /// Its other files.
     pub files: Vec<FileView>,
-    /// It has no name or no description: the person gives them.
-    pub incomplete: bool,
+    /// What it has none of, the person gives.
+    pub lacks_name: bool,
+    pub lacks_description: bool,
     /// Why it cannot be installed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
@@ -329,13 +365,29 @@ struct Staged {
     user: UserId,
     agent: AgentId,
     skills: Vec<Found>,
+    origin: Origin,
     bytes: usize,
     at: Instant,
 }
 
+/// Where skills came from, for the audit log.
+#[derive(Debug, Clone)]
+pub struct Origin {
+    /// The file's name, or the address it was read from.
+    pub from: String,
+    /// The SHA-256 of the package.
+    pub sha256: String,
+}
+
 static STAGED: Mutex<Vec<Staged>> = Mutex::new(Vec::new());
 
-/// Unpack `bytes`, a file named `name`, and keep its skills for `user` to
+/// Forget what has waited for too long.
+pub fn expire() {
+    let mut staged = STAGED.lock().unwrap_or_else(PoisonError::into_inner);
+    staged.retain(|s| s.at.elapsed() < STAGED_FOR);
+}
+
+/// Unpack `bytes`, a file named `name` got `from` there, and keep its skills for `user` to
 /// install in `agent`, whose workspace is at `workspace`. Blocks.
 ///
 /// # Errors
@@ -347,6 +399,7 @@ pub fn stage(
     agent: AgentId,
     workspace: &Path,
     name: &str,
+    from: &str,
     bytes: &[u8],
     within: Option<&str>,
 ) -> Result<StagedView, String> {
@@ -365,6 +418,13 @@ pub fn stage(
         agent,
         bytes: usize::try_from(package.bytes).unwrap_or(usize::MAX),
         skills,
+        origin: Origin {
+            from: shortened(from),
+            sha256: Sha256::digest(bytes)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect(),
+        },
         at: Instant::now(),
     };
     let mut staged = STAGED.lock().unwrap_or_else(PoisonError::into_inner);
@@ -399,42 +459,64 @@ fn view(index: usize, found: &Found, installed: &[Installed]) -> SkillView {
         .collect();
     let mut view = SkillView {
         index,
+        path: found.path.clone(),
         name: None,
         description: None,
         text: String::new(),
+        unseen: 0,
         files,
-        incomplete: false,
+        lacks_name: false,
+        lacks_description: false,
         problem: None,
         replaces: None,
     };
     match text_of(found) {
         Err(why) => view.problem = Some(why),
         Ok(text) => {
+            (view.text, view.unseen) = skill::shown(&text);
             match skill::parse(&text) {
                 Ok(skill) => {
                     view.replaces = taken(&skill.name, &found.folder, installed);
-                    view.name = Some(skill.name);
-                    view.description = Some(skill.description);
+                    name_it(&mut view, &skill);
                 }
                 Err(NotASkill::MissingFrontmatter | NotASkill::MissingField(_)) => {
-                    view.incomplete = true;
-                    // What it has of the two, or its folder's name to start
-                    // from.
-                    let half = skill::complete(&text, "\u{1}", "\u{1}");
-                    let half = skill::parse(&half).ok();
-                    let given = |text: String| (text != "\u{1}").then_some(text);
-                    view.name = half
-                        .as_ref()
-                        .and_then(|s| given(s.name.clone()))
-                        .or_else(|| (!found.folder.is_empty()).then(|| found.folder.clone()));
-                    view.description = half.and_then(|s| given(s.description));
+                    match skill::parse(&skill::complete(&text, "x", "x")) {
+                        Ok(skill) => {
+                            name_it(&mut view, &skill);
+                            (view.lacks_name, view.lacks_description) =
+                                skill::lacks(&text).unwrap_or((true, true));
+                        }
+                        Err(_) => {
+                            view.problem = Some(
+                                "its SKILL.md lacks a name or a description, in a way that \
+                                 cannot be mended here: write them in it"
+                                    .into(),
+                            );
+                        }
+                    }
+                    if view.lacks_description {
+                        view.description = None;
+                    }
+                    // Its folder's name, to start from.
+                    if view.lacks_name {
+                        view.name = (!found.folder.is_empty()).then(|| found.folder.clone());
+                    }
                 }
                 Err(e) => view.problem = Some(shortened(&e.to_string())),
             }
-            view.text = text;
         }
     }
     view
+}
+
+/// Show the name and the description of `skill`. Written with escapes, they
+/// may hold what its text does not.
+fn name_it(view: &mut SkillView, skill: &skill::Skill) {
+    let (name, in_name) = skill::shown(&skill.name);
+    let (description, in_description) = skill::shown(&skill.description);
+    view.name = Some(name);
+    view.description = Some(description);
+    view.unseen = view.unseen.max(in_name + in_description);
 }
 
 fn shortened(text: &str) -> String {
@@ -478,12 +560,13 @@ fn installed(workspace: &Path) -> Vec<Installed> {
 }
 
 /// The folder a skill `name` would replace: the one with a skill of that
-/// name, else the one it would be put in when what is there cannot be used.
+/// name (of several, the one the agent uses: that is named as it is), else the one it would be put in when what is there cannot be used.
 fn taken(name: &str, or: &str, installed: &[Installed]) -> Option<String> {
     let folder = folder_for(name, or);
     installed
         .iter()
-        .find(|i| i.name.as_deref() == Some(name))
+        .filter(|i| i.name.as_deref() == Some(name))
+        .min_by_key(|i| i.folder != name)
         .or_else(|| {
             installed
                 .iter()
@@ -501,9 +584,9 @@ pub struct Chosen {
     pub name: Option<String>,
     #[serde(default)]
     pub description: Option<String>,
-    /// Take the place of the skill of its name.
+    /// The folder of `skills/` it may take the place of, as it was told.
     #[serde(default)]
-    pub replace: bool,
+    pub replace: Option<String>,
 }
 
 /// What became of a skill chosen.
@@ -513,9 +596,13 @@ pub struct Outcome {
     /// Its name and the folder of `skills/` it is in.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub installed: Option<(String, String)>,
+    /// The folder it took the place of.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replaced: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
-    /// The folder with a skill of its name, not said to be replaced.
+    /// The folder with a skill of its name, which was not the one to be
+    /// replaced.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub taken: Option<String>,
 }
@@ -539,37 +626,45 @@ impl From<&str> for NotInstalled {
 }
 
 /// Install the skills `chosen` of package `id`, shown to `user` for `agent`,
-/// in `workspace`. Blocks. `None` when it is not waiting any more.
+/// in `workspace`: what became of each, and where they came from. Blocks.
+/// `None` when the package is not waiting any more.
 pub fn install(
     user: UserId,
     agent: AgentId,
     workspace: &Path,
     id: &str,
     chosen: &[Chosen],
-) -> Option<Vec<Outcome>> {
-    let skills = {
+) -> Option<(Vec<Outcome>, Origin)> {
+    let (skills, origin) = {
         let staged = STAGED.lock().unwrap_or_else(PoisonError::into_inner);
         let found = staged.iter().find(|s| {
             s.id == id && (s.user, s.agent) == (user, agent) && s.at.elapsed() < STAGED_FOR
         })?;
-        chosen
+        let skills: Vec<_> = chosen
             .iter()
             .map(|c| (c, found.skills.get(c.index).cloned()))
-            .collect::<Vec<_>>()
+            .collect();
+        (skills, found.origin.clone())
     };
+    let mut there = installed(workspace);
+    let mut names = HashSet::new();
     let mut done = Vec::new();
     for (chosen, found) in skills {
         let result = found
             .ok_or_else(|| "it is not one of those shown".into())
-            .and_then(|found| put(workspace, chosen, found));
+            .and_then(|found| put(workspace, &mut there, &mut names, chosen, found));
         let mut outcome = Outcome {
             index: chosen.index,
             installed: None,
+            replaced: None,
             error: None,
             taken: None,
         };
         match result {
-            Ok(installed) => outcome.installed = Some(installed),
+            Ok((name, folder, replaced)) => {
+                outcome.installed = Some((name, folder));
+                outcome.replaced = replaced;
+            }
             Err(NotInstalled::Taken(folder)) => {
                 outcome.error = Some(format!(
                     "`skills/{folder}/` already has a skill of this name"
@@ -580,7 +675,7 @@ pub fn install(
         }
         done.push(outcome);
     }
-    Some(done)
+    Some((done, origin))
 }
 
 /// Forget package `id`.
@@ -589,11 +684,15 @@ pub fn dismiss(user: UserId, id: &str) {
     staged.retain(|s| s.id != id || s.user != user);
 }
 
+/// Put `found` in `skills/`, beside those `there`; those installed with it
+/// have `names`. Its name, its folder, and the one it took the place of.
 fn put(
     workspace: &Path,
+    there: &mut Vec<Installed>,
+    names: &mut HashSet<String>,
     chosen: &Chosen,
     mut found: Found,
-) -> Result<(String, String), NotInstalled> {
+) -> Result<(String, String, Option<String>), NotInstalled> {
     let mut text = text_of(&found)?;
     if matches!(
         skill::parse(&text),
@@ -611,6 +710,9 @@ fn put(
         );
     }
     let skill = skill::parse(&text).map_err(|e| shortened(&e.to_string()))?;
+    if names.contains(&skill.name) {
+        return Err("another of those chosen has this name".into());
+    }
     let failed = |what: &str| {
         let what = what.to_string();
         move |e: std::io::Error| format!("{what}: {e}")
@@ -626,10 +728,9 @@ fn put(
         .map_err(failed("skills/ cannot be opened"))?
         .ok_or("skills/ is gone")?;
 
-    let there = installed(workspace);
-    let replaced = taken(&skill.name, &found.folder, &there);
+    let replaced = taken(&skill.name, &found.folder, there);
     if let Some(folder) = &replaced
-        && !chosen.replace
+        && chosen.replace.as_ref() != Some(folder)
     {
         return Err(NotInstalled::Taken(folder.clone()));
     }
@@ -662,7 +763,13 @@ fn put(
         let _ = ws.remove_tree(&part);
         return Err(format!("it could not be written: {e}").into());
     }
-    Ok((skill.name, folder))
+    there.retain(|i| Some(&i.folder) != replaced.as_ref());
+    there.push(Installed {
+        folder: folder.clone(),
+        name: Some(skill.name.clone()),
+    });
+    names.insert(skill.name.clone());
+    Ok((skill.name, folder, replaced))
 }
 
 fn write_all(ws: &WorkspaceDir, part: &str, files: &BTreeMap<String, File>) -> std::io::Result<()> {
@@ -770,6 +877,26 @@ pub fn source(given: &str) -> Result<Source, String> {
         }
     };
 
+    // The page of a file that is a package itself: the file.
+    let file_at = |base: &[&str], within: &[&str]| {
+        let name = within
+            .last()
+            .filter(|name| !is_skill_md(name) && is_package(name))?;
+        let mut to = url.clone();
+        to.set_query(None);
+        to.set_fragment(None);
+        to.path_segments_mut()
+            .ok()?
+            .clear()
+            .extend(base)
+            .extend(within);
+        Some(Source {
+            url: to,
+            name: (*name).into(),
+            within: None,
+        })
+    };
+
     if host == "github.com" || host == "www.github.com" {
         let [owner, repo, rest @ ..] = path.as_slice() else {
             return Err("give the address of a repository, or of a folder in one".into());
@@ -777,7 +904,13 @@ pub fn source(given: &str) -> Result<Source, String> {
         let repo = repo.strip_suffix(".git").unwrap_or(repo);
         let (at, within) = match rest {
             [] => ("HEAD", &[][..]),
-            ["tree" | "blob", at, within @ ..] => (*at, within),
+            ["blob", at, within @ ..] => {
+                if let Some(file) = file_at(&[owner, repo, "raw", at], within) {
+                    return Ok(file);
+                }
+                (*at, within)
+            }
+            ["tree", at, within @ ..] => (*at, within),
             ["archive" | "releases" | "raw", ..] => ("", &[][..]),
             _ => return Err("give the address of a repository, or of a folder in one".into()),
         };
@@ -791,7 +924,13 @@ pub fn source(given: &str) -> Result<Source, String> {
         }
     } else if let Some(dash) = path.iter().position(|s| *s == "-") {
         // GitLab's pages of a repository.
-        if let ["tree" | "blob", at, within @ ..] = &path[dash + 1..] {
+        if let [kind @ ("tree" | "blob"), at, within @ ..] = &path[dash + 1..] {
+            let base = [&path[..dash], &["-", "raw", at][..]].concat();
+            if *kind == "blob"
+                && let Some(file) = file_at(&base, within)
+            {
+                return Ok(file);
+            }
             let repo = path[..dash].last().unwrap_or(&"repository");
             let file = format!("{repo}.tar.gz");
             return Ok(archive(&path[..dash], &["-", "archive", at, &file], within));
@@ -800,22 +939,21 @@ pub fn source(given: &str) -> Result<Source, String> {
         owner,
         repo,
         "src",
-        "branch" | "tag" | "commit",
+        kind @ ("branch" | "tag" | "commit"),
         at,
         within @ ..,
     ] = path.as_slice()
     {
         // Gitea's and Forgejo's.
+        if let Some(file) = file_at(&[owner, repo, "raw", kind, at], within) {
+            return Ok(file);
+        }
         let file = format!("{at}.tar.gz");
         return Ok(archive(&[owner, repo], &["archive", &file], within));
     }
 
     let last = path.last().copied().unwrap_or("");
-    let lower = last.to_ascii_lowercase();
-    if [".md", ".zip", ".tar.gz", ".tgz"]
-        .iter()
-        .any(|end| lower.ends_with(end))
-    {
+    if is_package(last) {
         return Ok(Source {
             url: url.clone(),
             name: last.into(),
@@ -835,6 +973,14 @@ pub fn source(given: &str) -> Result<Source, String> {
     } else {
         archive(&base, &["archive", "HEAD.tar.gz"], &[])
     })
+}
+
+/// Whether a file of this name is one to install from.
+fn is_package(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    [".md", ".zip", ".tar.gz", ".tgz"]
+        .iter()
+        .any(|end| name.ends_with(end))
 }
 
 fn decoded(segment: &str) -> String {
@@ -862,6 +1008,7 @@ fn decoded(segment: &str) -> String {
 
 /// Hops a download follows.
 const MAX_HOPS: usize = 5;
+/// How long it may take in all.
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(90);
 
 /// Download `url`, over https from public addresses only, through each
@@ -871,13 +1018,25 @@ const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(90);
 ///
 /// In words for the person.
 pub async fn download(url: Url) -> Result<Vec<u8>, String> {
+    tokio::time::timeout(DOWNLOAD_TIMEOUT, read_all(url))
+        .await
+        .unwrap_or_else(|_| {
+            Err(format!(
+                "it took longer than {} seconds",
+                DOWNLOAD_TIMEOUT.as_secs()
+            ))
+        })
+        // The words of what reads pages for agents.
+        .map_err(|why| why.replace(", which web_fetch does not read", ""))
+}
+
+async fn read_all(url: Url) -> Result<Vec<u8>, String> {
     let client = reqwest::Client::builder()
         .dns_resolver(Arc::new(crate::web_fetch::PublicResolver))
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .https_only(true)
         .connect_timeout(Duration::from_secs(10))
-        .timeout(DOWNLOAD_TIMEOUT)
         .user_agent(concat!("Havn/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|e| e.to_string())?;
@@ -997,12 +1156,14 @@ mod tests {
         }
 
         fn stage(&self, name: &str, bytes: &[u8]) -> Result<StagedView, String> {
-            stage(self.user, self.agent, self.root.path(), name, bytes, None)
+            let root = self.root.path();
+            stage(self.user, self.agent, root, name, name, bytes, None)
         }
 
         fn install(&self, id: &str, chosen: Chosen) -> Outcome {
             install(self.user, self.agent, self.root.path(), id, &[chosen])
                 .unwrap()
+                .0
                 .remove(0)
         }
 
@@ -1016,7 +1177,7 @@ mod tests {
             index,
             name: None,
             description: None,
-            replace: false,
+            replace: None,
         }
     }
 
@@ -1038,7 +1199,11 @@ mod tests {
             assert_eq!(tea.name.as_deref(), Some("Tea time"));
             assert_eq!(tea.files.len(), 1);
             assert!(tea.files[0].executable && tea.files[0].path == "scripts/boil.sh");
-            assert!(cup.incomplete);
+            assert!(cup.lacks_name && cup.lacks_description && !tea.lacks_name);
+            assert_eq!(
+                (tea.path.as_str(), cup.path.as_str()),
+                ("repo/tea", "repo/cup")
+            );
             assert_eq!(cup.name.as_deref(), Some("cup"));
             assert!(!case.root.path().join("skills").exists(), "shown only");
 
@@ -1093,12 +1258,16 @@ mod tests {
         assert_eq!(refused.taken.as_deref(), Some("brew"));
         assert_eq!(case.text("skills/brew/SKILL.md").unwrap(), TEA);
 
-        let replace = Chosen {
-            replace: true,
+        // Only the one it was said to replace.
+        let replace = |folder: &str| Chosen {
+            replace: Some(folder.into()),
             ..choose(0)
         };
-        let done = case.install(&shown.id, replace);
+        let refused = case.install(&shown.id, replace("tea-time"));
+        assert_eq!(refused.taken.as_deref(), Some("brew"));
+        let done = case.install(&shown.id, replace("brew"));
         assert_eq!(done.installed.unwrap().1, "tea-time-2");
+        assert_eq!(done.replaced.as_deref(), Some("brew"));
         assert!(case.text("skills/brew/SKILL.md").is_none());
         assert!(
             case.text("skills/tea-time/SKILL.md")
@@ -1197,6 +1366,8 @@ mod tests {
         ];
         let package = Package::of("r", &tarred(&files, None)).unwrap();
         let count = |within| skills_of(&package, within).map(|found| found.len());
+        let found = skills_of(&package, Some("skills")).unwrap();
+        assert_eq!(found[0].path, "skills/tea");
         assert_eq!(count(Some("skills/tea")), Ok(1));
         assert_eq!(count(Some("skills")), Ok(2));
         assert_eq!(count(Some("")), Ok(3));
@@ -1259,6 +1430,23 @@ mod tests {
             assert_eq!(found.url.as_str(), file);
             assert!(found.within.is_none());
         }
+        for (page, file) in [
+            (
+                "https://github.com/o/r/blob/main/notes/tea.md?plain=1",
+                "https://github.com/o/r/raw/main/notes/tea.md",
+            ),
+            (
+                "https://gitlab.com/g/s/r/-/blob/main/pack.zip",
+                "https://gitlab.com/g/s/r/-/raw/main/pack.zip",
+            ),
+            (
+                "https://codeberg.org/o/r/src/branch/main/tea.md",
+                "https://codeberg.org/o/r/raw/branch/main/tea.md",
+            ),
+        ] {
+            let found = source(page).unwrap();
+            assert_eq!((found.url.as_str(), found.within), (file, None));
+        }
         for bad in [
             "tea",
             "http://github.com/o/r",
@@ -1270,6 +1458,63 @@ mod tests {
         ] {
             assert!(source(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn what_does_not_show_is_told_and_no_name_has_it() {
+        let case = Case::new();
+        let hidden = TEA.replace("boil.sh.", "boil.sh.\u{e0069}\u{e0067}\u{202e}");
+        let shown = case.stage("tea.md", hidden.as_bytes()).unwrap();
+        let tea = &shown.skills[0];
+        assert_eq!(tea.unseen, 3);
+        assert!(tea.text.ends_with("boil.sh.<U+E0069><U+E0067><U+202E>"));
+        // Installed as it came, not as it was shown.
+        case.install(&shown.id, choose(0));
+        assert_eq!(case.text("skills/tea-time/SKILL.md").unwrap(), hidden);
+        let escaped = TEA.replace("brewing", "\"brew\\u202eing\"");
+        let shown = case.stage("tea.md", escaped.as_bytes()).unwrap();
+        assert_eq!(shown.skills[0].unseen, 1);
+        assert_eq!(
+            shown.skills[0].description.as_deref(),
+            Some("brew<U+202E>ing")
+        );
+        for name in ["run\u{202e}txt.sh", "a\u{200b}", "\u{feff}a"] {
+            let bytes = zipped(&[("SKILL.md", TEA, 0o644), (name, "", 0o644)]);
+            assert!(case.stage("x.zip", &bytes).is_err(), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn two_of_one_name_are_not_installed_over_each_other() {
+        let case = Case::new();
+        let bytes = zipped(&[("a/SKILL.md", TEA, 0o644), ("b/SKILL.md", TEA, 0o644)]);
+        let shown = case.stage("x.zip", &bytes).unwrap();
+        let both = [
+            choose(0),
+            Chosen {
+                replace: Some("tea-time".into()),
+                ..choose(1)
+            },
+        ];
+        let (done, origin) =
+            install(case.user, case.agent, case.root.path(), &shown.id, &both).unwrap();
+        assert!(done[0].installed.is_some());
+        assert!(done[1].error.as_ref().unwrap().contains("another"));
+        assert_eq!((origin.from.as_str(), origin.sha256.len()), ("x.zip", 64));
+        assert!(!case.root.path().join(".archive").exists());
+    }
+
+    #[test]
+    fn a_zip_of_very_many_is_refused_before_it_is_read() {
+        let count = MAX_FILES * 2 + 1;
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for n in 0..count {
+            let options = zip::write::SimpleFileOptions::default();
+            zip.add_directory(format!("{n}/"), options).unwrap();
+        }
+        let bytes = zip.finish().unwrap().into_inner();
+        assert_eq!(zip_entries(&bytes), Some(count));
+        assert!(Package::of("x.zip", &bytes).unwrap_err().contains("over"));
     }
 
     #[tokio::test]

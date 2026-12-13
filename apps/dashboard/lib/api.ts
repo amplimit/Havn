@@ -285,13 +285,18 @@ export type SkillPackage = {
   id: string;
   skills: {
     index: number;
+    /** Its folder in the package; empty at the top. */
+    path: string;
     name: string | null;
     description: string | null;
-    /** Its SKILL.md. */
+    /** Its SKILL.md, with the characters that do not show written out. */
     text: string;
+    /** How many of these there are in it. */
+    unseen: number;
     files: { path: string; size: number; executable: boolean }[];
-    /** It lacks a name or a description, to be given. */
-    incomplete: boolean;
+    /** What it has none of, to be given. */
+    lacks_name: boolean;
+    lacks_description: boolean;
     /** Why it cannot be installed. */
     problem?: string;
     /** The folder of `skills/` it would take the place of. */
@@ -301,14 +306,16 @@ export type SkillPackage = {
   left_out: number;
 };
 
-export type SkillToInstall = { index: number; name?: string; description?: string; replace: boolean };
+/** `replace`: the folder of `skills/` it may take the place of. */
+export type SkillToInstall = { index: number; name?: string; description?: string; replace?: string };
 
 export type InstallOutcome = {
   index: number;
   /** Its name and its folder of `skills/`. */
   installed?: [string, string];
   error?: string;
-  /** The folder with a skill of its name, not said to be replaced. */
+  /** The folder with a skill of its name, which was not the one to be
+   * replaced. */
   taken?: string;
 };
 
@@ -318,6 +325,8 @@ export type SkillListResponse = {
   archived: SkillView[];
   /** Directories of `skills/` whose skill is not used, and why. */
   problems: { dir: string; error: string }[];
+  /** Whether the caller may install and remove skills. */
+  installs: boolean;
   uninitialised: boolean;
 };
 

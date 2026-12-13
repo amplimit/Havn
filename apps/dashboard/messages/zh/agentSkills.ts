@@ -12,6 +12,7 @@ const agentSkills = {
   },
   remove: {
     label: "移除",
+    labelOf: "移除 {name}",
     title: "移除这个技能吗？",
     body: "skills/{dir}/ 会移到工作区的 .archive/。从下一条消息起，Agent 不再使用它。",
     action: "移除",

@@ -42,6 +42,10 @@ function Skills({ id }: { id: string }) {
   const [pendingPin, setPendingPin] = useState<string | null>(null);
   const [pinError, setPinError] = useState<string | null>(null);
 
+  // Until it is told, as it is where the agent cannot be asked.
+  const [installs, setInstalls] = useState(true);
+  const [removing, setRemoving] = useState<string | null>(null);
+
   const load = useCallback(async () => {
     // Curator reports are files and stay readable while the agent is
     // stopped; the skill list needs the running agent (409 otherwise).
@@ -54,6 +58,7 @@ function Skills({ id }: { id: string }) {
     setActive(s.value.active);
     setArchived(s.value.archived);
     setProblems(s.value.problems);
+    setInstalls(s.value.installs);
     setUninitialised(s.value.uninitialised);
     setError(null);
   }, [id]);
@@ -103,11 +108,14 @@ function Skills({ id }: { id: string }) {
     });
     if (!sure) return;
     setPinError(null);
+    setRemoving(dir);
     try {
       await api.skills.remove(id, dir);
       await load();
     } catch (e) {
       setPinError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setRemoving(null);
     }
   }
 
@@ -155,7 +163,7 @@ function Skills({ id }: { id: string }) {
       )}
 
       {/* Its files are all it takes: the agent need not run. */}
-      <InstallSkills agentId={id} onInstalled={() => void load().catch(() => {})} />
+      {installs && <InstallSkills agentId={id} onInstalled={() => void load().catch(() => {})} />}
 
       {active === null && !error && (
         <div
@@ -194,9 +202,9 @@ function Skills({ id }: { id: string }) {
                     <p className="mt-1 text-sm wrap-anywhere" style={{ color: "var(--color-ruby)" }}>
                       {p.error}
                     </p>
-                    {p.dir && (
+                    {installs && p.dir && (
                       <div className="text-xs font-mono">
-                        <RemoveButton onClick={() => void remove(p.dir)} />
+                        <RemoveButton name={p.dir} busy={removing !== null} onClick={() => void remove(p.dir)} />
                       </div>
                     )}
                   </li>
@@ -259,7 +267,9 @@ function Skills({ id }: { id: string }) {
                                 : t("active.pin")}
                           </button>
                         )}
-                        {s.dir && <RemoveButton onClick={() => void remove(s.dir!)} />}
+                        {installs && s.dir && (
+                          <RemoveButton name={s.name} busy={removing !== null} onClick={() => void remove(s.dir!)} />
+                        )}
                       </div>
                     </div>
                   </li>
@@ -346,10 +356,17 @@ function Skills({ id }: { id: string }) {
   );
 }
 
-function RemoveButton({ onClick }: { onClick: () => void }) {
+function RemoveButton({ name, busy, onClick }: { name: string; busy: boolean; onClick: () => void }) {
   const t = useTranslations("agentSkills");
   return (
-    <button type="button" onClick={onClick} className="mt-2 block underline sm:ml-auto" style={{ color: "var(--color-ruby)" }}>
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={busy}
+      aria-label={t("remove.labelOf", { name })}
+      className="mt-2 block underline disabled:opacity-40 sm:ml-auto"
+      style={{ color: "var(--color-ruby)" }}
+    >
       {t("remove.label")}
     </button>
   );
