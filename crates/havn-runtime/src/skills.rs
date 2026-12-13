@@ -926,11 +926,13 @@ body
                 name: "a".into(),
                 description: "alpha".into(),
                 body: "do A".into(),
+                dir: None,
             },
             RetrievedSkill {
                 name: "b".into(),
                 description: "beta".into(),
                 body: "do B".into(),
+                dir: Some("b".into()),
             },
         ];
         let rendered = render_for_prompt(&skills).expect("some");
