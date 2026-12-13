@@ -340,6 +340,8 @@ export type SharedSkills = {
   version: string;
   /** Why the rules cannot be read. */
   problem?: string;
+  /** What of it agents that run as other users cannot read. */
+  closed?: string;
 };
 
 /** A package to install skills from, as it is shown first (issue #442). */

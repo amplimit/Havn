@@ -576,7 +576,7 @@ impl Library {
                 now.shared.remove(dir);
             }
             if matches!(skills.rules, RulesRead::Unread { again: true, .. }) {
-                now.rules = RulesSeen::None;
+                now.rules = RulesSeen::Unseen(String::new());
             }
             Some((now, skills))
         });

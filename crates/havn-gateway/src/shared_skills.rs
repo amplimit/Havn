@@ -102,6 +102,10 @@ pub fn set_rules(dir: &Path, version: &str, mut rules: Rules) -> Result<bool, St
     if text.len() as u64 > MAX_RULES_BYTES {
         return Err("the list is too long".into());
     }
+    // Not one that would not read back, and let nothing in.
+    if Rules::parse(&text).as_ref() != Ok(&rules) {
+        return Err("one of the entries cannot be written as it is".into());
+    }
     let _writing = WRITING
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -249,18 +253,29 @@ fn unreadable(dir: &Path) -> Option<String> {
     let lacks = |path: &Path, bits: u32| {
         std::fs::metadata(path).is_ok_and(|m| m.permissions().mode() & bits != bits)
     };
-    (lacks(dir, 0o005) || lacks(&dir.join("SKILL.md"), 0o004))
-        .then(|| format!("agents cannot read it: chmod -R a+rX {}", dir.display()))
+    (lacks(dir, 0o005) || lacks(&dir.join("SKILL.md"), 0o004)).then(|| {
+        format!(
+            "agents that run as other users cannot read it: chmod -R a+rX {}",
+            dir.display()
+        )
+    })
 }
 
-/// Why agents cannot read the rules in `dir`.
+/// What in `dir` agents that run as other users than the gateway's cannot
+/// read, as those of a gateway run as root do.
 #[must_use]
-pub fn unreadable_rules(dir: &Path) -> Option<String> {
+pub fn closed(dir: &Path) -> Option<String> {
     use std::os::unix::fs::PermissionsExt as _;
-    let file = dir.join(RULES_FILE);
-    std::fs::metadata(&file)
-        .is_ok_and(|m| m.permissions().mode() & 0o004 == 0)
-        .then(|| format!("agents cannot read it: chmod a+r {}", file.display()))
+    [
+        (dir.to_path_buf(), 0o005),
+        (dir.join("skills"), 0o005),
+        (dir.join(RULES_FILE), 0o004),
+    ]
+    .into_iter()
+    .find(|(path, bits)| {
+        std::fs::metadata(path).is_ok_and(|m| m.permissions().mode() & bits != *bits)
+    })
+    .map(|(path, _)| path.display().to_string())
 }
 
 /// The skill in folder `dir` of `skills`, and its hash.
@@ -372,8 +387,11 @@ mod tests {
         // Its name is taken in an agent, and may be replaced here.
         assert!(Gate::of(&dir, false).refuse("tea", b"x").is_some());
         assert!(Gate::of(&dir, true).refuse("tea", b"x").is_none());
-        let closed = std::os::unix::fs::PermissionsExt::from_mode(0o700);
-        std::fs::set_permissions(dir.join("skills/t"), closed).unwrap();
+        assert!(closed(&dir).is_none());
+        let shut = || std::os::unix::fs::PermissionsExt::from_mode(0o700);
+        std::fs::set_permissions(dir.join("skills"), shut()).unwrap();
+        assert!(closed(&dir).unwrap().ends_with("skills"));
+        std::fs::set_permissions(dir.join("skills/t"), shut()).unwrap();
         assert!(list(&dir)[1].problem.as_ref().unwrap().contains("chmod"));
 
         let only = Rules {

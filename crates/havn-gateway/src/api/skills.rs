@@ -581,6 +581,9 @@ pub struct SharedView {
     /// Why the rules cannot be read; agents use no skill of their own then.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
+    /// What of it agents that run as other users cannot read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub closed: Option<String>,
 }
 
 /// `GET /skills`: what every agent is given, and what is kept out of them
@@ -593,7 +596,7 @@ pub async fn shared(
     let dir = std::sync::Arc::clone(&state.shared_skills);
     let view = tokio::task::spawn_blocking(move || {
         let (rules, problem) = match shared_skills::rules(&dir) {
-            Ok(rules) => (rules, shared_skills::unreadable_rules(&dir)),
+            Ok(rules) => (rules, None),
             Err(why) => (Default::default(), Some(why)),
         };
         SharedView {
@@ -603,6 +606,7 @@ pub async fn shared(
             rules: rules.0,
             version: rules.1,
             problem,
+            closed: shared_skills::closed(&dir),
         }
     })
     .await

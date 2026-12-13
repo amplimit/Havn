@@ -481,7 +481,9 @@ pub async fn backup(install: &Install, output: &Path) -> anyhow::Result<Manifest
     if let Some(root) = &workspaces {
         walk.add_tree(&mut tar, &open_dir(root)?, Path::new(AGENTS))?;
     }
-    match open_dir(&install.shared()) {
+    // The gateway follows a link to where they are kept.
+    let shared = install.shared();
+    match open_dir(&fs::canonicalize(&shared).unwrap_or(shared)) {
         Ok(shared) => walk.add_tree(&mut tar, &shared, Path::new(SHARED))?,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e).context("reading the skills for every agent"),
@@ -827,6 +829,16 @@ pub fn restore(install: &Install, archive: &Path, force: bool) -> anyhow::Result
     });
     // Rules on skills that the archive has none to take the place of stay.
     let shared = contents.has_shared.then(|| target.shared());
+    if let Some(link) = shared
+        .as_ref()
+        .filter(|p| fs::symlink_metadata(p).is_ok_and(|m| m.is_symlink()))
+    {
+        bail!(
+            "{} is a link, which the backup's skills for every agent would not go through: \
+             remove it first (what it leads to stays), and put it back after",
+            link.display()
+        );
+    }
     if shared.is_none() && target.shares() {
         eprintln!(
             "note: the backup is from before the skills for every agent; those in {} stay",
@@ -1119,6 +1131,24 @@ mod tests {
                 & 0o7777,
             0o755
         );
+
+        // Kept elsewhere, they are in the backup, and a restore does not
+        // write there.
+        let kept = from.path().join("kept");
+        fs::rename(at.shared(), &kept).unwrap();
+        std::os::unix::fs::symlink(&kept, at.shared()).unwrap();
+        let linked = from.path().join("linked.tar.gz");
+        backup(&at, &linked).await.expect("backup through a link");
+        let fourth = tempfile::tempdir().expect("dir");
+        let led = install(fourth.path());
+        fs::create_dir_all(led.db.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&kept, led.shared()).unwrap();
+        let err = restore(&led, &linked, true).expect_err("a link");
+        assert!(err.to_string().contains("is a link"), "{err}");
+        assert!(!led.db.exists());
+        fs::remove_file(led.shared()).unwrap();
+        restore(&led, &linked, false).expect("restore");
+        assert!(led.shared().join("rules.toml").is_file());
 
         // Rules put there by hand are not written over, nor the rest
         // restored around them.

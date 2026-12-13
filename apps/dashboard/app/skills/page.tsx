@@ -111,6 +111,11 @@ export default function SharedSkillsPage() {
             {t("readOnly", { dir: view.dir })}
           </p>
         )}
+        {view?.closed && (
+          <p className="mt-3 text-sm wrap-anywhere" style={{ color: "var(--color-ruby)" }}>
+            {t("closed", { path: view.closed })}
+          </p>
+        )}
       </header>
       <div role="status">
         {error && (

@@ -592,9 +592,10 @@ impl Rules {
     /// it is one for every agent.
     #[must_use]
     pub fn refuse(&self, name: &str, hash: &str, shared: bool) -> Option<String> {
+        let name = plain_name(name);
         let is = |entry: &&Entry| match &entry.mark {
             Mark::Sha256(h) => h == hash,
-            Mark::Name(n) => plain_name(n) == plain_name(name),
+            Mark::Name(n) => plain_name(n) == name,
             Mark::Source(_) => false,
         };
         if let Some(entry) = self.blocked.iter().find(is) {
@@ -659,14 +660,21 @@ fn written_source(source: &str) -> Result<String, String> {
     if !names[0].contains('.') || address.query().is_some() || address.fragment().is_some() {
         return Err(wrong());
     }
+    let host = address.host_str().unwrap_or("").trim_end_matches('.');
+    if names == ["github.com"] && !matches!(host, "github.com" | "www.github.com") {
+        return Err(format!(
+            "{source:?} would block all of GitHub: give github.com/<owner>, or github.com"
+        ));
+    }
     // A repository is read as one archive, whatever folder is wanted of it.
     let below = if names[0] == "github.com" {
         names.len() > 3
     } else {
-        names
-            .iter()
-            .skip(3)
-            .any(|n| matches!(*n, "-" | "tree" | "blob" | "src" | "raw" | "archive"))
+        // The last may be a repository of that name, in a group of groups.
+        let last = names.len() - 1;
+        names.iter().enumerate().skip(3).any(|(at, n)| {
+            *n == "-" || (at < last && matches!(*n, "tree" | "blob" | "src" | "raw" | "archive"))
+        })
     };
     if below {
         return Err(format!(
@@ -698,6 +706,12 @@ fn plain_source(address: &url::Url) -> String {
         | "gist.githubusercontent.com" => "github.com",
         "api.github.com" => {
             if names.first().is_some_and(|n| n == "repos") {
+                names.remove(0);
+            }
+            "github.com"
+        }
+        "media.githubusercontent.com" => {
+            if names.first().is_some_and(|n| n == "media") {
                 names.remove(0);
             }
             "github.com"
@@ -961,6 +975,10 @@ mod tests {
                 true,
             ),
             ("https://u:p@github.com/mallory/s", true),
+            (
+                "https://media.githubusercontent.com/media/mallory/s/main/a.zip",
+                true,
+            ),
             ("https://example.org/git.example.org", false),
         ] {
             let address = address.parse().unwrap();
@@ -988,6 +1006,8 @@ mod tests {
             ),
             ("github.com./mallor%79/s.git", "github.com/mallory/s"),
             ("gitlab.com/group/sub/repo", "gitlab.com/group/sub/repo"),
+            ("gitlab.com/group/sub/src", "gitlab.com/group/sub/src"),
+            ("gist.github.com/mallory", "github.com/mallory"),
             ("b\u{fc}cher.example", "xn--bcher-kva.example"),
         ] {
             let rules = Rules::parse(&format!("[[blocked]]\nsource = \"{written}\"")).unwrap();
@@ -1006,6 +1026,9 @@ mod tests {
             // These would keep nothing out.
             "[[blocked]]\nsource = \"github.com/mallory/s/tree/main/evil\"",
             "[[blocked]]\nsource = \"gitlab.com/g/s/r/-/tree/main\"",
+            "[[blocked]]\nsource = \"codeberg.org/o/r/src/branch/main\"",
+            // And this much more than it says.
+            "[[blocked]]\nsource = \"gist.github.com\"",
             "[[blocked]]\nsource = \"github.com/mallory?tab=repositories\"",
             "blockd = []",
         ] {

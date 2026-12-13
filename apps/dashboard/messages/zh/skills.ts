@@ -5,6 +5,7 @@ const skills = {
   title: "技能",
   intro: "管理员给所有 Agent 的技能，以及哪些技能允许使用的规则。改动从每个 Agent 的下一条消息起生效。",
   readOnly: "这个网关由多人共用，所以只能在主机上修改，位置是 {dir}。",
+  closed: "以其他用户身份运行的 Agent 读不了 {path}，这时它们自己的技能都不会启用。请在主机上对它执行 chmod -R a+rX。",
   given: {
     heading: "给所有 Agent 的技能 <muted>（{count}）</muted>",
     body: "Agent 只能读取，不能改动。Agent 自己有同名技能时，以这里的为准。",

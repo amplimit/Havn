@@ -5047,8 +5047,8 @@ async fn answer_data_request(req: DataRequest, ctx: &Ctx) -> DataResponse {
                     .refresh(&ctx.workspace_dir, &ctx.pool)
                     .await
                     .unwrap_or_else(|e| {
-                        // Those indexed are still used, and told with why
-                        // no others are.
+                        // None is used while this lasts; those indexed are
+                        // told with why.
                         warn!(error = %e, "looking at the workspace's skills failed");
                         vec![skills_index::SkillProblem {
                             dir: String::new(),
