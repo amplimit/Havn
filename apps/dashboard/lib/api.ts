@@ -124,7 +124,8 @@ export type AgentWebView = {
 /** `[images]`, `[transcription]` and `[video]` of config.toml. */
 export type ImagesSetting = { model: string; per_day: number };
 export type TranscriptionSetting =
-  | { kind: "endpoint"; base_url: string; model: string; api_key_env: string }
+  /** Without its address and variable where one cannot change them. */
+  | { kind: "endpoint"; base_url?: string; model: string; api_key_env?: string }
   | { kind: "model"; model: string };
 export type VideoSetting = { kind: "model"; model: string; max_mb: number };
 
@@ -134,6 +135,9 @@ export type MediaSettings = {
   images: ImagesSetting | null;
   transcription: TranscriptionSetting | null;
   video: VideoSetting | null;
+  /** Those the gateway does not run as config.toml has them: it needs a
+   * restart first. */
+  waiting: MediaSection[];
   /** The models listed. */
   models: string[];
   image_providers: string[];
@@ -1209,8 +1213,9 @@ export const api = {
         method: "PUT",
         body: JSON.stringify({ version, set }),
       }),
-    /** Try it once as it is set, on the caller's credentials. */
-    check: (what: MediaSection) => request<MediaCheck>(`/settings/media/${what}/check`, { method: "POST" }),
+    /** Try it once as it was saved at `version`. */
+    check: (what: MediaSection, version: string) =>
+      request<MediaCheck>(`/settings/media/${what}/check`, { method: "POST", body: JSON.stringify({ version }) }),
   },
 
   workspace: {

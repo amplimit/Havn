@@ -744,9 +744,53 @@ fn version_of_media(raw: &str) -> anyhow::Result<String> {
         .collect())
 }
 
-/// [`version_of_media`] of the config file at `path`.
-pub fn media_version(path: &std::path::Path) -> anyhow::Result<String> {
-    version_of_media(&config_text(path)?.1)
+/// The config the file at `path` holds, and the [`version_of_media`] of it.
+pub fn read_media(path: &std::path::Path) -> anyhow::Result<(GatewayConfig, String)> {
+    let raw = config_text(path)?.1;
+    let version = version_of_media(&raw)?;
+    Ok((GatewayConfig::from_toml(&raw)?, version))
+}
+
+/// Take table `name` out of `doc`, and leave what is written above it: a
+/// file's first lines may be there.
+fn take_out(doc: &mut toml_edit::DocumentMut, name: &str) {
+    let Some(item) = doc.remove(name) else {
+        return;
+    };
+    let Some(table) = item.as_table() else {
+        return;
+    };
+    let above = table
+        .decor()
+        .prefix()
+        .and_then(|p| p.as_str())
+        .unwrap_or_default()
+        .to_string();
+    if !above.contains('#') {
+        return;
+    }
+    let after = table.position().unwrap_or(isize::MAX);
+    let next = doc
+        .iter()
+        .filter_map(|(key, item)| Some((item.as_table()?.position()?, key.to_string())))
+        .filter(|(at, _)| *at > after)
+        .min();
+    let table = next.and_then(|(_, key)| doc.get_mut(&key)?.as_table_mut());
+    match table {
+        Some(table) => {
+            let own = table
+                .decor()
+                .prefix()
+                .and_then(|p| p.as_str())
+                .unwrap_or_default()
+                .to_string();
+            table.decor_mut().set_prefix(format!("{above}{own}"));
+        }
+        None => {
+            let own = doc.trailing().as_str().unwrap_or_default().to_string();
+            doc.set_trailing(format!("{above}{own}"));
+        }
+    }
 }
 
 /// Write section `name`, one of [`MEDIA`], to the config file at `path`, or
@@ -771,9 +815,7 @@ pub fn write_media(
         .parse()
         .with_context(|| format!("parsing {}", target.display()))?;
     match set {
-        None => {
-            doc.remove(name);
-        }
+        None => take_out(&mut doc, name),
         Some(set) => {
             let set: toml_edit::DocumentMut = toml::to_string(&set)?.parse()?;
             let item = doc
@@ -1141,7 +1183,7 @@ impl Default for SearchConfig {
 
 /// `url` in normalized form without a trailing slash, or `None` unless it
 /// is an http(s) URL without credentials, query or fragment.
-fn normalized_base_url(url: &str) -> Option<String> {
+pub(crate) fn normalized_base_url(url: &str) -> Option<String> {
     reqwest::Url::parse(url)
         .ok()
         .filter(|u| {
@@ -1854,6 +1896,10 @@ mod tests {
         assert!(r.is_err(), "owner_only should not parse (removed)");
     }
 
+    fn media_version(path: &std::path::Path) -> anyhow::Result<String> {
+        read_media(path).map(|(_, version)| version)
+    }
+
     #[test]
     fn a_media_section_is_written_whole_over_what_was_read() {
         let dir = tempfile::tempdir().unwrap();
@@ -1891,6 +1937,23 @@ mod tests {
         assert!(config.images.is_none() && config.transcription.is_some());
         let now = std::fs::read_to_string(&path).unwrap();
         assert!(now.starts_with("# mine\n") && now.contains("idle_minutes = 60"));
+        // What is written above the one taken out stays, the file's first
+        // lines too.
+        std::fs::write(
+            &path,
+            "# of the file\n\n[video]\nkind = \"model\"\nmodel = \"openrouter:a/b\"\n\n\
+             # of dreams\n[dreaming]\nidle_minutes = 60\n",
+        )
+        .unwrap();
+        let version = media_version(&path).unwrap();
+        write_media(&path, "video", None, &version)
+            .unwrap()
+            .unwrap();
+        let now = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            now,
+            "# of the file\n\n\n# of dreams\n[dreaming]\nidle_minutes = 60\n"
+        );
         // Where there is no file yet.
         let path = dir.path().join("none.toml");
         let version = media_version(&path).unwrap();

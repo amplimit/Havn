@@ -7,7 +7,9 @@ const media = {
   on: "on",
   save: "save",
   saving: "saving…",
-  saved: "saved",
+  saved: "Saved.",
+  turnedOff: "Turned off.",
+  waiting: "config.toml has this otherwise than the gateway runs it: restart the gateway to apply it.",
   turnOff: "turn off",
   conflict: "These settings changed since this page read them; here they are now.",
   check: "try it",
@@ -38,6 +40,7 @@ const media = {
     keyEnv: "variable with the key",
     keyEnvHint: "The name of a variable of the gateway's environment, not the key itself. None is sent when it is not set.",
     modelHint: "An OpenRouter or Gemini model that takes audio, from the model list.",
+    checkCosts: "Sends a second of a tone there, as it is saved, with the gateway's key.",
     heardNothing: "It heard nothing in the test tone, as it should.",
   },
   video: {

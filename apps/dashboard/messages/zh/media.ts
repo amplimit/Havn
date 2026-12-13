@@ -9,7 +9,9 @@ const media = {
   on: "已启用",
   save: "保存",
   saving: "保存中…",
-  saved: "已保存",
+  saved: "已保存。",
+  turnedOff: "已停用。",
+  waiting: "config.toml 里的设置和网关正在使用的不一样，重启网关后生效。",
   turnOff: "停用",
   conflict: "设置在你打开页面之后改过，现在显示的是最新的。",
   check: "测试一下",
@@ -40,6 +42,7 @@ const media = {
     keyEnv: "存放密钥的变量名",
     keyEnvHint: "网关环境变量的名称，不是密钥本身。没有设置时不发送密钥。",
     modelHint: "模型列表里能听音频的 OpenRouter 或 Gemini 模型。",
+    checkCosts: "按已保存的设置，用网关的密钥发送一秒测试音。",
     heardNothing: "测试音里没有人说话，它也没有听出内容，这是正常的。",
   },
   video: {

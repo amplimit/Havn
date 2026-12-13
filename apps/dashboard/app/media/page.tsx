@@ -35,8 +35,16 @@ export default function MediaPage() {
       cancelled = true;
     };
   }, []);
-  // A card starts anew from what was saved: by what it holds.
+  // What came of the last save, by section: kept here, as a card starts anew
+  // from what was saved.
+  const [notes, setNotes] = useState<Partial<Record<MediaSection, Note>>>({});
   const key = (what: MediaSection) => `${what}:${JSON.stringify(view?.[what])}`;
+  const of = (what: MediaSection, view: MediaSettings) => ({
+    view,
+    onView: setView,
+    note: notes[what] ?? null,
+    onNote: (note: Note | null) => setNotes((all) => ({ ...all, [what]: note ?? undefined })),
+  });
   return (
     <div className="mx-auto max-w-4xl px-4 py-8 sm:px-8 sm:py-12">
       <header className="mb-8">
@@ -58,18 +66,25 @@ export default function MediaPage() {
       {!view && !error && <SkeletonList />}
       {view && (
         <div className="grid gap-6">
-          <Images key={key("images")} view={view} onView={setView} />
-          <Transcription key={key("transcription")} view={view} onView={setView} />
-          <Video key={key("video")} view={view} onView={setView} />
+          <Images key={key("images")} {...of("images", view)} />
+          <Transcription key={key("transcription")} {...of("transcription", view)} />
+          <Video key={key("video")} {...of("video", view)} />
         </div>
       )}
     </div>
   );
 }
 
-type CardProps = { view: MediaSettings; onView: (view: MediaSettings) => void };
+type Note = { ok: boolean; text: string };
+type CardProps = {
+  view: MediaSettings;
+  onView: (view: MediaSettings) => void;
+  note: Note | null;
+  onNote: (note: Note | null) => void;
+};
 
-function Images({ view, onView }: CardProps) {
+function Images(card: CardProps) {
+  const { view } = card;
   const t = useTranslations("media.images");
   const name = useTranslations("media")("model");
   const [model, setModel] = useState(view.images?.model ?? "");
@@ -79,8 +94,7 @@ function Images({ view, onView }: CardProps) {
       what="images"
       title={t("title")}
       body={t.rich("body", { code })}
-      view={view}
-      onView={onView}
+      {...card}
       set={{ model: model.trim(), per_day: Number(perDay) }}
       ready={model.trim() !== "" && Number.isInteger(Number(perDay)) && Number(perDay) > 0}
     >
@@ -106,16 +120,18 @@ function Images({ view, onView }: CardProps) {
   );
 }
 
-function Transcription({ view, onView }: CardProps) {
+function Transcription(card: CardProps) {
+  const { view } = card;
   const t = useTranslations("media.transcription");
   const name = useTranslations("media")("model");
   const was = view.transcription;
   const [kind, setKind] = useState<TranscriptionSetting["kind"]>(was?.kind ?? "endpoint");
   const of = was?.kind === "endpoint" ? was : null;
   const [service, setService] = useState({
-    base_url: of?.base_url ?? "https://api.openai.com/v1",
+    // Not told where one cannot change them.
+    base_url: of ? (of.base_url ?? "") : "https://api.openai.com/v1",
     model: of?.model ?? "gpt-4o-mini-transcribe",
-    api_key_env: of?.api_key_env ?? "OPENAI_API_KEY",
+    api_key_env: of ? (of.api_key_env ?? "") : "OPENAI_API_KEY",
   });
   const [model, setModel] = useState(was?.kind === "model" ? was.model : "");
   const text = (field: keyof typeof service, label: string, hint?: string) => (
@@ -136,11 +152,11 @@ function Transcription({ view, onView }: CardProps) {
       what="transcription"
       title={t("title")}
       body={t.rich("body", { code })}
-      view={view}
-      onView={onView}
+      {...card}
       set={kind === "endpoint" ? { kind, ...service } : { kind, model }}
       ready={kind === "endpoint" ? service.base_url.trim() !== "" && service.model.trim() !== "" : model !== ""}
       told={(check) => (check.said === "" ? t("heardNothing") : null)}
+      costs={was?.kind === "endpoint" ? t("checkCosts") : undefined}
     >
       <Field label={t("kind")}>
         {(id) => (
@@ -152,9 +168,9 @@ function Transcription({ view, onView }: CardProps) {
       </Field>
       {kind === "endpoint" ? (
         <>
-          {text("base_url", t("baseUrl"), t("baseUrlHint"))}
+          {view.editable && text("base_url", t("baseUrl"), t("baseUrlHint"))}
           {text("model", name)}
-          {text("api_key_env", t("keyEnv"), t("keyEnvHint"))}
+          {view.editable && text("api_key_env", t("keyEnv"), t("keyEnvHint"))}
         </>
       ) : (
         <Listed models={view.models} value={model} hint={t("modelHint")} onChange={setModel} />
@@ -163,7 +179,8 @@ function Transcription({ view, onView }: CardProps) {
   );
 }
 
-function Video({ view, onView }: CardProps) {
+function Video(card: CardProps) {
+  const { view } = card;
   const t = useTranslations("media.video");
   const [model, setModel] = useState(view.video?.model ?? "");
   const [maxMb, setMaxMb] = useState(String(view.video?.max_mb ?? 20));
@@ -173,8 +190,7 @@ function Video({ view, onView }: CardProps) {
       what="video"
       title={t("title")}
       body={t.rich("body", { code })}
-      view={view}
-      onView={onView}
+      {...card}
       set={{ kind: "model", model, max_mb: size }}
       ready={model !== "" && Number.isInteger(size) && size >= 1 && size <= 30}
     >
@@ -210,7 +226,9 @@ function Listed({
   onChange: (model: string) => void;
 }) {
   const t = useTranslations("media");
-  const all = value && !models.includes(value) ? [value, ...models] : models;
+  // Also once another is picked: it can be gone back to.
+  const [first] = useState(value);
+  const all = first && !models.includes(first) ? [first, ...models] : models;
   return (
     <Field label={t("model")} hint={hint}>
       {(id, described) => (
@@ -265,9 +283,12 @@ function Card({
   body,
   view,
   onView,
+  note,
+  onNote,
   set,
   ready,
   told,
+  costs,
   children,
 }: CardProps & {
   what: MediaSection;
@@ -277,6 +298,8 @@ function Card({
   ready: boolean;
   /** What to say of a check that worked, in place of its answer. */
   told?: (check: MediaCheck) => string | null;
+  /** On whose account it is tried, when not on the caller's. */
+  costs?: string;
   children: React.ReactNode;
 }) {
   const t = useTranslations("media");
@@ -289,14 +312,16 @@ function Card({
     setBusy("saving");
     setError(null);
     setCheck(null);
+    onNote(null);
     try {
       onView(await api.media.put(what, view.version, value));
+      onNote({ ok: true, text: value === null ? t("turnedOff") : t("saved") });
     } catch (e) {
       if (e instanceof ApiError && e.status === 409) {
-        setError(t("conflict"));
-        api.media.get().then(onView).catch(() => {});
+        await api.media.get().then(onView).catch(() => {});
+        onNote({ ok: false, text: t("conflict") });
       } else {
-        setError(e instanceof Error ? e.message : String(e));
+        onNote({ ok: false, text: e instanceof Error ? e.message : String(e) });
       }
     } finally {
       setBusy(null);
@@ -306,8 +331,9 @@ function Card({
     setBusy("checking");
     setError(null);
     setCheck(null);
+    onNote(null);
     try {
-      setCheck(await api.media.check(what));
+      setCheck(await api.media.check(what, view.version));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -358,7 +384,7 @@ function Card({
                     {t("turnOff")}
                   </button>
                   <span className="text-xs" style={muted}>
-                    {t("checkCosts")}
+                    {costs ?? t("checkCosts")}
                   </span>
                 </>
               )}
@@ -366,7 +392,20 @@ function Card({
           )}
         </fieldset>
       </form>
+      {view.waiting.includes(what) && (
+        <p className="mt-3 text-sm" style={{ color: "var(--color-ruby)" }}>
+          {t("waiting")}
+        </p>
+      )}
       <div role="status" className="mt-3 text-sm empty:mt-0">
+        {note && (
+          <p
+            className="wrap-anywhere"
+            style={{ color: note.ok ? "var(--color-success-text)" : "var(--color-ruby)" }}
+          >
+            {note.text}
+          </p>
+        )}
         {error && (
           <p className="wrap-anywhere" style={{ color: "var(--color-ruby)" }}>
             {error}

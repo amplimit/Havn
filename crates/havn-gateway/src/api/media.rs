@@ -16,8 +16,10 @@ use crate::api::ApiError;
 use crate::audit;
 use crate::auth::AuthedUser;
 use crate::config::{GatewayConfig, MEDIA};
+use crate::images::Images;
 use crate::llm_proxy::Billing;
-use crate::transcribe::{ModelCall, UserCall};
+use crate::transcribe::{ModelCall, Transcription, UserCall};
+use crate::video::Video;
 
 /// Each section as config.toml has it, `null` for one that is not there.
 #[derive(Debug, Serialize)]
@@ -29,6 +31,9 @@ pub struct MediaView {
     pub editable: bool,
     #[serde(flatten)]
     pub sections: BTreeMap<&'static str, Value>,
+    /// The sections the gateway does not run as they are there: it needs a
+    /// restart first.
+    pub waiting: Vec<&'static str>,
     /// The models listed, for what asks one of them.
     pub models: Vec<String>,
     /// The providers whose models make pictures.
@@ -42,34 +47,60 @@ fn refused() -> ApiError {
     )
 }
 
+/// The three sections of `images`, `transcription` and `video`.
+fn sections(
+    images: &Option<Images>,
+    transcription: &Option<Transcription>,
+    video: &Option<Video>,
+) -> Result<BTreeMap<&'static str, Value>, ApiError> {
+    let failed = |e: serde_json::Error| ApiError::Internal(format!("reading the settings: {e}"));
+    Ok(BTreeMap::from([
+        ("images", serde_json::to_value(images).map_err(failed)?),
+        (
+            "transcription",
+            serde_json::to_value(transcription).map_err(failed)?,
+        ),
+        ("video", serde_json::to_value(video).map_err(failed)?),
+    ]))
+}
+
 /// `GET /settings/media`.
 pub async fn get(
     State(state): State<AppState>,
     _user: AuthedUser,
 ) -> Result<Json<MediaView>, ApiError> {
-    let value = |v: Result<Value, serde_json::Error>| {
-        v.map_err(|e| ApiError::Internal(format!("reading the settings: {e}")))
-    };
     let path = state.config_path.clone();
-    let version = tokio::task::spawn_blocking(move || crate::config::media_version(&path))
+    // What is shown and its version are of one reading of the file.
+    let (config, version) = tokio::task::spawn_blocking(move || crate::config::read_media(&path))
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
-        .map_err(|e| ApiError::Internal(format!("{e:#}")))?;
+        .map_err(|e| {
+            ApiError::Conflict(format!(
+                "config.toml has changes the gateway could not load; fix the file: {e:#}"
+            ))
+        })?;
+    let mut shown = sections(&config.images, &config.transcription, &config.video)?;
+    let running = sections(
+        &state.images.load(),
+        &state.transcription.load(),
+        &state.video.load(),
+    )?;
+    let waiting = MEDIA
+        .into_iter()
+        .filter(|name| shown.get(name) != running.get(name))
+        .collect();
+    let editable = state.trusted_proxies.is_none();
+    if !editable && let Some(Value::Object(transcription)) = shown.get_mut("transcription") {
+        // Where the operator's service is, for the operator alone.
+        transcription.remove("base_url");
+        transcription.remove("api_key_env");
+    }
     let endpoints = &state.llm.endpoints;
     Ok(Json(MediaView {
         version,
-        editable: state.trusted_proxies.is_none(),
-        sections: BTreeMap::from([
-            (
-                "images",
-                value(serde_json::to_value(&**state.images.load()))?,
-            ),
-            (
-                "transcription",
-                value(serde_json::to_value(&**state.transcription.load()))?,
-            ),
-            ("video", value(serde_json::to_value(&**state.video.load()))?),
-        ]),
+        editable,
+        sections: shown,
+        waiting,
         models: state
             .models
             .load()
@@ -96,7 +127,57 @@ pub async fn get(
 pub struct MediaPut {
     pub version: String,
     /// The section, whole; `null` takes it out, which turns it off.
-    pub set: Option<serde_json::Map<String, Value>>,
+    pub set: Value,
+}
+
+/// Why the dashboard does not write `set` as section `name`, which the
+/// gateway could load: what runs could not use it, or it would send what is
+/// not to be sent.
+fn vet(name: &str, set: &Value, endpoints: &crate::config::Endpoints) -> Result<(), String> {
+    let wrong = |e: serde_json::Error| format!("[{name}] {e}");
+    match name {
+        "images" => {
+            // Of the endpoints the gateway runs with, as for the models.
+            let images: Images = serde_json::from_value(set.clone()).map_err(wrong)?;
+            images.check(endpoints)
+        }
+        "transcription" => {
+            let Transcription::Endpoint {
+                base_url,
+                api_key_env,
+                ..
+            } = serde_json::from_value(set.clone()).map_err(wrong)?
+            else {
+                return Ok(());
+            };
+            if crate::config::normalized_base_url(&base_url).is_none() {
+                return Err(format!(
+                    "{base_url:?} is not an http(s) address without credentials, query or fragment"
+                ));
+            }
+            // Its value is sent to that address: not the gateway's own, and
+            // not a key put here by mistake, which is then in config.toml.
+            let name = api_key_env.as_str();
+            let is_name = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+            if !name.is_empty() && !is_name {
+                return Err(
+                    "the variable with the key is a name such as OPENAI_API_KEY, not the key \
+                     itself"
+                        .into(),
+                );
+            }
+            if name.to_ascii_uppercase().starts_with("HAVN_") {
+                return Err(
+                    "a HAVN_ variable is the gateway's own, and is not sent to a service".into(),
+                );
+            }
+            Ok(())
+        }
+        _ => serde_json::from_value::<Video>(set.clone())
+            .map(|_| ())
+            .map_err(wrong),
+    }
 }
 
 /// The name of the section `what`, one of three.
@@ -119,17 +200,24 @@ pub async fn put(
         return Err(refused());
     }
     let name = section(&what)?;
-    let set = req
-        .set
-        .map(|set| {
-            set.into_iter()
+    let set = match req.set {
+        Value::Null => None,
+        Value::Object(set) => {
+            let set: serde_json::Map<String, Value> = set
+                .into_iter()
                 // What is not given is left to its default.
                 .filter(|(_, v)| !v.is_null())
-                .map(|(key, v)| toml::Value::try_from(v).map(|v| (key, v)))
-                .collect::<Result<toml::Table, _>>()
-        })
-        .transpose()
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+                .map(|(key, v)| match v {
+                    Value::String(text) => (key, Value::from(text.trim())),
+                    v => (key, v),
+                })
+                .collect();
+            let whole = Value::Object(set);
+            vet(name, &whole, &state.llm.endpoints).map_err(ApiError::BadRequest)?;
+            Some(toml::Table::try_from(whole).map_err(|e| ApiError::BadRequest(e.to_string()))?)
+        }
+        _ => return Err(ApiError::BadRequest("set is an object or null".into())),
+    };
     let details = json!({ "section": name, "set": set });
     {
         let _writing = state.models_write.lock().await;
@@ -176,6 +264,14 @@ pub struct MediaCheck {
     pub picture: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckRequest {
+    /// Of what is to be tried, as it was shown. A body also keeps another
+    /// site's page from having it tried: it cannot send JSON here.
+    pub version: String,
+}
+
 /// `POST /settings/media/:what/check`: try it as it is set, once, on the
 /// caller's credentials: a small picture, a second of sound, two seconds of
 /// video.
@@ -183,17 +279,31 @@ pub async fn check(
     State(state): State<AppState>,
     user: AuthedUser,
     Path(what): Path<String>,
+    Json(req): Json<CheckRequest>,
 ) -> Result<Json<MediaCheck>, ApiError> {
     if state.trusted_proxies.is_some() {
         return Err(refused());
     }
     let name = section(&what)?;
-    let _mine = UserCall::take("media_check", user.id)
-        .ok_or_else(|| ApiError::Conflict("one is being tried; wait for it".into()))?;
-    // On its own: what was sent is counted though the page is gone.
-    let tried = tokio::spawn(async move { try_one(&state, user.id, name).await })
+    let path = state.config_path.clone();
+    let now = tokio::task::spawn_blocking(move || crate::config::read_media(&path))
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if now.is_ok_and(|(_, version)| version != req.version) {
+        return Err(ApiError::Conflict(
+            "these settings changed since they were read; load them again and retry".into(),
+        ));
+    }
+    let mine = UserCall::take("media_check", user.id)
+        .ok_or_else(|| ApiError::Conflict("one is being tried; wait for it".into()))?;
+    // On its own: what was sent is counted though the page is gone, and
+    // until then no other is tried.
+    let tried = tokio::spawn(async move {
+        let _mine = mine;
+        try_one(&state, user.id, name).await
+    })
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
     Ok(Json(match tried {
         Ok(check) => check,
         Err(why) => MediaCheck {
@@ -246,5 +356,56 @@ async fn try_one(state: &AppState, user: UserId, name: &str) -> Result<MediaChec
                 .await
                 .map(said)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used, clippy::unwrap_used)]
+
+    use super::*;
+
+    #[test]
+    fn what_would_send_the_gateways_own_is_not_written() {
+        let endpoints = crate::config::Endpoints::default();
+        let service = |base_url: &str, api_key_env: &str| {
+            json!({
+                "kind": "endpoint", "base_url": base_url, "model": "m", "api_key_env": api_key_env,
+            })
+        };
+        let vet = |name: &str, set: Value| vet(name, &set, &endpoints);
+        for (url, env) in [
+            ("https://api.openai.com/v1", "OPENAI_API_KEY"),
+            ("http://127.0.0.1:9000/v1/", "_key2"),
+            ("http://whisper.lan", ""),
+        ] {
+            assert_eq!(
+                vet("transcription", service(url, env)),
+                Ok(()),
+                "{url} {env}"
+            );
+        }
+        for (url, env) in [
+            ("https://example.org/v1", "HAVN_AGE_KEY"),
+            ("https://example.org/v1", "havn_age_key"),
+            ("https://example.org/v1", "sk-abc"),
+            ("https://example.org/v1", "A B"),
+            ("https://u:p@example.org/v1", "K"),
+            ("https://example.org/v1?x=1", "K"),
+            ("foo", "K"),
+            ("file:///etc/passwd", "K"),
+        ] {
+            assert!(
+                vet("transcription", service(url, env)).is_err(),
+                "{url} {env}"
+            );
+        }
+        let model = json!({"kind": "model", "model": "openrouter:a/b"});
+        assert_eq!(vet("transcription", model.clone()), Ok(()));
+        assert_eq!(vet("video", model), Ok(()));
+        assert!(vet("video", json!({"model": "x"})).is_err());
+        assert_eq!(vet("images", json!({"model": "openai:x"})), Ok(()));
+        // An endpoint the gateway does not run with yet.
+        assert!(vet("images", json!({"model": "later:x"})).is_err());
     }
 }
