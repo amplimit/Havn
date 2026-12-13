@@ -5,8 +5,8 @@
 //! the agent cannot write, and sends the conversation an
 //! [`havn_core::MessageContent::File`] with where to get it. How the file
 //! reaches the person is the channel's business: the dashboard shows a
-//! picture in place and anything else as a download, a channel adapter fetches it with its token and posts it the
-//! way its platform does.
+//! picture in place and anything else as a download, a channel adapter
+//! fetches it with its token and posts it the way its platform does.
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
