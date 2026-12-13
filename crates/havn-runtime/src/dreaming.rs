@@ -2005,8 +2005,9 @@ pub async fn decide(dreamer: &Dreamer, id: &str, approve: bool) -> Decided {
         }
         return Decided::Unwritten;
     }
-    if proposal.file.starts_with("skills/")
-        && let Err(e) = crate::tools::skill_manage::reindex_one(&dreamer.pool, &edited).await
+    let skill = proposal.file.strip_prefix("skills/");
+    if let Some(dir) = skill.and_then(|f| f.strip_suffix("/SKILL.md"))
+        && let Err(e) = crate::tools::skill_manage::reindex_one(&dreamer.pool, dir, &edited).await
     {
         warn!(error = %e, "indexing a skill edited by a proposal failed");
     }

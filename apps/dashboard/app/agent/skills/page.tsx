@@ -9,6 +9,7 @@ import {
   ApiError,
   api,
   type CuratorReportFile,
+  type SkillListResponse,
   type SkillView,
 } from "@/lib/api";
 
@@ -32,6 +33,7 @@ function Skills({ id }: { id: string }) {
   const t = useTranslations("agentSkills");
   const [active, setActive] = useState<SkillView[] | null>(null);
   const [archived, setArchived] = useState<SkillView[]>([]);
+  const [problems, setProblems] = useState<SkillListResponse["problems"]>([]);
   const [uninitialised, setUninitialised] = useState(false);
   const [reports, setReports] = useState<CuratorReportFile[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -49,6 +51,7 @@ function Skills({ id }: { id: string }) {
     if (s.status === "rejected") throw s.reason;
     setActive(s.value.active);
     setArchived(s.value.archived);
+    setProblems(s.value.problems);
     setUninitialised(s.value.uninitialised);
     setError(null);
   }, [id]);
@@ -152,6 +155,29 @@ function Skills({ id }: { id: string }) {
 
       {active !== null && !uninitialised && (
         <>
+          {problems.length > 0 && (
+            <section className="mb-10">
+              <h2 className="display-h3 mb-3">
+                {t.rich("problems.heading", { count: String(problems.length), muted })}
+              </h2>
+              <p className="mb-3 text-sm" style={{ color: "var(--color-body)" }}>
+                {t("problems.body")}
+              </p>
+              <ul className="grid gap-2">
+                {problems.map((p) => (
+                  <li key={p.dir} className="card px-4 py-3">
+                    <code className="font-mono text-xs" style={{ color: "var(--color-body)" }}>
+                      {p.dir ? `skills/${p.dir}/` : "skills/"}
+                    </code>
+                    <p className="mt-1 text-sm wrap-anywhere" style={{ color: "var(--color-ruby)" }}>
+                      {p.error}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+
           <section className="mb-10">
             <h2 className="display-h3 mb-3">
               {t.rich("active.heading", { count: String(active.length), muted })}

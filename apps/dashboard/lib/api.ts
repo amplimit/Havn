@@ -282,6 +282,8 @@ export type SkillListResponse = {
   agent_id: string;
   active: SkillView[];
   archived: SkillView[];
+  /** Directories of `skills/` whose skill is not used, and why. */
+  problems: { dir: string; error: string }[];
   uninitialised: boolean;
 };
 

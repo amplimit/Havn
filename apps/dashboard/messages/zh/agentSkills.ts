@@ -10,6 +10,10 @@ const agentSkills = {
     title: "Agent 从未启动过",
     body: "Agent 首次运行时会为技能建立索引。启动 Agent 后再回来查看。",
   },
+  problems: {
+    heading: "未启用 <muted>（{count}）</muted>",
+    body: "这些目录里的技能无法使用。修好其中的 SKILL.md 后，从下一条消息起生效。",
+  },
   active: {
     heading: "活跃技能 <muted>（{count}）</muted>",
     empty: "没有安装任何技能。",
