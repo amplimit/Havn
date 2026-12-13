@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 use havn_core::skill::{self, MAX_RULES_BYTES, RULES_FILE, Rules, SHARED_DIR};
 use serde::Serialize;
+use tracing::warn;
 use url::Url;
 
 use crate::agent_files::WorkspaceDir;
@@ -30,20 +31,34 @@ pub fn dir_for(db_path: &Path) -> PathBuf {
         .join(SHARED_DIR)
 }
 
-/// Make `dir`, for agents of any user id to read.
+/// Make [`dir_for`] `db_path`, for agents of any user id to read, unless it
+/// is there: the directory itself, where a link leads to it. One the operator
+/// keeps may not be the gateway's to change; then it is only said what is
+/// wrong with it.
 ///
 /// # Errors
 ///
-/// When it cannot be.
-pub fn prepare(dir: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir)?;
-    let shared = WorkspaceDir::open(dir)?;
-    shared.set_mode(0o755)?;
-    shared.create_subdir_if_missing("skills")?;
-    if let Some(skills) = shared.subdir("skills")? {
-        skills.set_mode(0o755)?;
+/// When there is none, and it cannot be made.
+pub fn prepare(db_path: &Path) -> std::io::Result<PathBuf> {
+    let dir = dir_for(db_path);
+    std::fs::create_dir_all(&dir)?;
+    let dir = std::fs::canonicalize(dir)?;
+    let made = WorkspaceDir::open(&dir).and_then(|shared| {
+        shared.open_up()?;
+        shared.create_subdir_if_missing("skills")?;
+        match shared.subdir("skills")? {
+            Some(skills) => skills.open_up(),
+            None => Ok(()),
+        }
+    });
+    if let Err(e) = made {
+        warn!(
+            dir = %dir.display(),
+            error = %e,
+            "the skills for every agent may not be there for agents to read"
+        );
     }
-    Ok(())
+    Ok(dir)
 }
 
 /// The rules in `dir`, and the version of their file; none when there is
@@ -100,7 +115,10 @@ pub fn set_rules(dir: &Path, version: &str, mut rules: Rules) -> Result<bool, St
     shared
         .create_with_mode(&part, text.as_bytes(), 0o644)
         .map_err(failed)?;
-    std::fs::rename(dir.join(&part), dir.join(RULES_FILE)).map_err(failed)?;
+    std::fs::rename(dir.join(&part), dir.join(RULES_FILE)).map_err(|e| {
+        let _ = std::fs::remove_file(dir.join(&part));
+        failed(e)
+    })?;
     Ok(true)
 }
 
@@ -140,6 +158,21 @@ impl Gate {
         }
         self.given.iter().any(|n| n == name).then(|| {
             "the administrator gives every agent a skill of this name, which is used instead".into()
+        })
+    }
+
+    /// Why a skill whose SKILL.md is `lacking` a name or a description is not
+    /// to be installed, given them: what comes of it has another hash, which
+    /// the rules do not know.
+    #[must_use]
+    pub fn refuse_lacking(&self, name: &str, lacking: &[u8]) -> Option<String> {
+        self.refuse(name, lacking).or_else(|| {
+            let only = self.rules.as_ref().is_ok_and(|rules| rules.only_allowed);
+            (only && !self.for_all).then(|| {
+                "the administrator lets only certain skills be used, and this one, given what it \
+                 lacks, is another than the one allowed"
+                    .into()
+            })
         })
     }
 
@@ -194,7 +227,9 @@ pub fn list(dir: &Path) -> Vec<SharedSkill> {
             match skill_in(&skills, &told.dir) {
                 Err(why) => told.problem = Some(why),
                 Ok((skill, sha256)) => {
-                    told.problem = rules.refuse(&skill.name, &sha256, true);
+                    told.problem = rules
+                        .refuse(&skill.name, &sha256, true)
+                        .or_else(|| unreadable(&dir.join("skills").join(&told.dir)));
                     if told.problem.is_none() && !names.insert(skill.name.clone()) {
                         told.problem = Some("another folder has a skill of this name".into());
                     }
@@ -206,6 +241,26 @@ pub fn list(dir: &Path) -> Vec<SharedSkill> {
             told
         })
         .collect()
+}
+
+/// Why agents, which run as other users, cannot read the skill in `dir`.
+fn unreadable(dir: &Path) -> Option<String> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let lacks = |path: &Path, bits: u32| {
+        std::fs::metadata(path).is_ok_and(|m| m.permissions().mode() & bits != bits)
+    };
+    (lacks(dir, 0o005) || lacks(&dir.join("SKILL.md"), 0o004))
+        .then(|| format!("agents cannot read it: chmod -R a+rX {}", dir.display()))
+}
+
+/// Why agents cannot read the rules in `dir`.
+#[must_use]
+pub fn unreadable_rules(dir: &Path) -> Option<String> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let file = dir.join(RULES_FILE);
+    std::fs::metadata(&file)
+        .is_ok_and(|m| m.permissions().mode() & 0o004 == 0)
+        .then(|| format!("agents cannot read it: chmod a+r {}", file.display()))
 }
 
 /// The skill in folder `dir` of `skills`, and its hash.
@@ -254,10 +309,18 @@ mod tests {
 
     #[test]
     fn rules_are_written_over_what_was_read_only() {
+        use std::os::unix::fs::PermissionsExt as _;
         let root = tempfile::tempdir().unwrap();
-        let dir = dir_for(&root.path().join("havn.db"));
+        let db = root.path().join("havn.db");
+        let dir = dir_for(&db);
         assert_eq!(rules(&dir).unwrap(), (Rules::default(), String::new()));
-        prepare(&dir).unwrap();
+        let mode = |of: &Path| std::fs::metadata(of).unwrap().permissions().mode() & 0o7777;
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o2770)).unwrap();
+        let dir = prepare(&db).unwrap();
+        // What is missing is given, and no more taken.
+        assert_eq!(mode(&dir), 0o2775);
+        assert!(dir.join("skills").is_dir());
         let blocked = Rules {
             blocked: vec![entry(Mark::Name(" Tea ".into()))],
             ..Rules::default()
@@ -291,8 +354,12 @@ mod tests {
     #[test]
     fn the_gate_holds_for_names_and_texts() {
         let root = tempfile::tempdir().unwrap();
-        let dir = root.path().join(SHARED_DIR);
-        prepare(&dir).unwrap();
+        // A link leads to where it is kept.
+        let kept = root.path().join("kept");
+        std::fs::create_dir(&kept).unwrap();
+        std::os::unix::fs::symlink(&kept, root.path().join(SHARED_DIR)).unwrap();
+        let dir = prepare(&root.path().join("havn.db")).unwrap();
+        assert_eq!(dir, std::fs::canonicalize(&kept).unwrap());
         let text = "---\nname: tea\ndescription: d\n---\nBoil it.";
         std::fs::create_dir(dir.join("skills/t")).unwrap();
         std::fs::write(dir.join("skills/t/SKILL.md"), text).unwrap();
@@ -305,6 +372,9 @@ mod tests {
         // Its name is taken in an agent, and may be replaced here.
         assert!(Gate::of(&dir, false).refuse("tea", b"x").is_some());
         assert!(Gate::of(&dir, true).refuse("tea", b"x").is_none());
+        let closed = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+        std::fs::set_permissions(dir.join("skills/t"), closed).unwrap();
+        assert!(list(&dir)[1].problem.as_ref().unwrap().contains("chmod"));
 
         let only = Rules {
             only_allowed: true,
@@ -319,6 +389,9 @@ mod tests {
         assert!(one.refuse("x", b"good").is_none());
         assert!(one.refuse("x", b"other").is_some());
         assert!(all.refuse("x", b"other").is_none());
+        assert!(one.refuse_lacking("x", b"good").is_some());
+        assert!(all.refuse_lacking("x", b"other").is_none());
+        assert!(all.refuse_lacking("x", b"bad").is_some());
         assert!(all.refuse("x", b"bad").is_some());
         let address = "https://github.com/mallory/x".parse().unwrap();
         assert!(all.refuse_source(&address).is_some());

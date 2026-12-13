@@ -19,7 +19,7 @@ const agentSkills = {
   },
   problems: {
     heading: "未启用 <muted>（{count}）</muted>",
-    body: "这些目录里的技能无法使用。修好其中的 SKILL.md 后，从下一条消息起生效。",
+    body: "这些目录里的技能没有启用。按所说的修好，或者管理员的规则放行之后，从下一条消息起生效。",
   },
   active: {
     heading: "活跃技能 <muted>（{count}）</muted>",

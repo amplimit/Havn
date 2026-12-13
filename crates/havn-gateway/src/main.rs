@@ -321,11 +321,14 @@ async fn serve() -> anyhow::Result<()> {
         .await
         .with_context(|| format!("creating workspace root {}", cfg.workspace_root.display()))?;
 
-    let shared_skills = Arc::new(shared_skills::dir_for(&cfg.db_path));
-    let dir = Arc::clone(&shared_skills);
-    tokio::task::spawn_blocking(move || shared_skills::prepare(&dir))
-        .await?
-        .with_context(|| format!("creating {}", shared_skills.display()))?;
+    let db_path = cfg.db_path.clone();
+    let prepared = tokio::task::spawn_blocking(move || shared_skills::prepare(&db_path)).await?;
+    let shared_skills = Arc::new(prepared.with_context(|| {
+        format!(
+            "creating {}",
+            shared_skills::dir_for(&cfg.db_path).display()
+        )
+    })?);
     let mut extra_mounts = cfg.extra_mounts.clone();
     extra_mounts.push(havn_spawner::ExtraMount {
         path: shared_skills.as_ref().clone(),

@@ -4372,10 +4372,13 @@ async fn augment_with_skills(
     }
 
     // Section 2: relevant skills, as their files are now.
-    if let Err(e) = ctx.library.refresh(&ctx.workspace_dir, &ctx.pool).await {
-        warn!(error = %e, "looking at the workspace's skills failed; using those indexed");
-    }
-    match skills::relevant_for(&ctx.pool, user_text, skills::RELEVANT_LIMIT).await {
+    let refreshed = ctx.library.refresh(&ctx.workspace_dir, &ctx.pool).await;
+    let relevant = match refreshed {
+        Ok(_) => skills::relevant_for(&ctx.pool, user_text, skills::RELEVANT_LIMIT).await,
+        // Those indexed may be kept out by now.
+        Err(e) => Err(e),
+    };
+    match relevant {
         Ok(hits) => {
             if let Some(extra) = skills::render_for_prompt(&hits) {
                 debug!(matched = hits.len(), "augmenting prompt with skills");

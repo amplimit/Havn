@@ -20,6 +20,8 @@ export default function SharedSkillsPage() {
   const t = useTranslations("skills");
   const [view, setView] = useState<SharedSkills | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Said beside the rules, which are far down the page.
+  const [rulesError, setRulesError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
@@ -42,23 +44,36 @@ export default function SharedSkillsPage() {
 
   /** Whether they were saved. */
   async function save(rules: SkillRules): Promise<boolean> {
-    if (!view) return false;
+    if (!view || busy) return false;
     setBusy(true);
-    setError(null);
+    setRulesError(null);
     try {
       setView(await api.skills.setRules(view.version, rules));
       return true;
     } catch (e) {
       if (e instanceof ApiError && e.status === 409) {
         await load();
-        setError(t("conflict"));
+        setRulesError(t("conflict"));
       } else {
-        setError(e instanceof Error ? e.message : String(e));
+        setRulesError(e instanceof Error ? e.message : String(e));
       }
       return false;
     } finally {
       setBusy(false);
     }
+  }
+
+  async function onlyAllowed(on: boolean) {
+    if (!view) return;
+    // It stops what agents use now.
+    const sure =
+      !on ||
+      (await confirmed({
+        title: t("rules.onlyAllowedTitle"),
+        body: t("rules.onlyAllowedBody"),
+        action: t("rules.onlyAllowedAction"),
+      }));
+    if (sure) await save({ ...view.rules, only_allowed: on });
   }
 
   async function remove(dir: string) {
@@ -159,6 +174,13 @@ export default function SharedSkillsPage() {
             <p className="mt-2 text-sm" style={{ color: "var(--color-body)" }}>
               {t("rules.limits")}
             </p>
+            <div role="status">
+              {rulesError && (
+                <p className="mt-3 text-sm wrap-anywhere" style={{ color: "var(--color-ruby)" }}>
+                  {rulesError}
+                </p>
+              )}
+            </div>
             {view.problem ? (
               <p className="mt-4 text-sm wrap-anywhere" role="alert" style={{ color: "var(--color-ruby)" }}>
                 {t("rules.broken", { dir: view.dir, problem: view.problem })}
@@ -178,7 +200,7 @@ export default function SharedSkillsPage() {
                     className="mt-1 shrink-0"
                     checked={view.rules.only_allowed}
                     disabled={!changes || busy}
-                    onChange={(e) => void save({ ...view.rules, only_allowed: e.target.checked })}
+                    onChange={(e) => void onlyAllowed(e.target.checked)}
                   />
                   <span>
                     <span className="font-medium" style={{ color: "var(--color-heading)" }}>
@@ -220,8 +242,8 @@ function RuleList({
 }) {
   const t = useTranslations("skills.rules");
   const entries = rules[list] ?? [];
-  // Only what is installed from has a source.
-  const kinds = KINDS.filter((k) => k !== "source" || list === "blocked");
+  // Anyone can give a skill a name: one is allowed by its hash alone.
+  const kinds = list === "blocked" ? KINDS : (["sha256"] as const);
   const [kind, setKind] = useState<Kind>("sha256");
   const [value, setValue] = useState("");
   const [reason, setReason] = useState("");
@@ -230,6 +252,7 @@ function RuleList({
 
   async function add(e: React.FormEvent) {
     e.preventDefault();
+    if (busy) return;
     const entry: SkillRule = { [kind]: value.trim() };
     if (reason.trim()) entry.reason = reason.trim();
     if (await onSave({ ...rules, [list]: [...entries, entry] })) {
@@ -255,7 +278,7 @@ function RuleList({
       ) : (
         <ul className="mt-2 grid gap-2">
           {entries.map((e, at) => (
-            <li key={`${kindOf(e)}:${shown(e)}`} className="card flex items-start justify-between gap-4 px-4 py-3">
+            <li key={`${at}:${kindOf(e)}:${shown(e)}`} className="card flex items-start justify-between gap-4 px-4 py-3">
               <div className="min-w-0 text-sm">
                 <span className="text-xs" style={{ color: "var(--color-body)" }}>
                   {t(`kinds.${kindOf(e)}`)}
@@ -312,7 +335,7 @@ function RuleList({
             placeholder={t("reason")}
             onChange={(e) => setReason(e.target.value)}
           />
-          <button type="submit" className="btn-ghost" disabled={busy || !value.trim()}>
+          <button type="submit" className="btn-ghost" disabled={!value.trim()} aria-busy={busy}>
             {t("add")}
           </button>
         </form>

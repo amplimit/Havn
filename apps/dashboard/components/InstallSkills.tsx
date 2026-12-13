@@ -85,7 +85,12 @@ export function InstallSkills({ agentId, onInstalled }: { agentId: string | null
         }}
       >
         <div className="flex flex-wrap items-center gap-3 text-sm">
-          <button type="button" className="btn-ghost" disabled={busy} onClick={() => picker.current?.click()}>
+          <button
+            type="button"
+            className="btn-ghost inline-flex items-center gap-2"
+            disabled={busy}
+            onClick={() => picker.current?.click()}
+          >
             <FileUp size={16} className="shrink-0" aria-hidden="true" /> {t("choose")}
           </button>
           <span style={{ color: "var(--color-body)" }}>{t("drop")}</span>

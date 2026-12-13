@@ -191,11 +191,14 @@ pub async fn sync(
         .filter(|s| s.source == Source::Bundled)
         .map(|s| s.name)
         .collect();
+    // The uses and pin there may be of the workspace's own by that name.
     sqlx::query(
-        "DELETE FROM skills_index WHERE source = 'bundled' AND archived_at IS NULL \
+        "UPDATE skills_index SET source = 'workspace', dir = NULL, unusable = ?2 \
+         WHERE source = 'bundled' AND archived_at IS NULL \
          AND name NOT IN (SELECT value FROM json_each(?1))",
     )
     .bind(serde_json::json!(given).to_string())
+    .bind(GONE)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;

@@ -387,7 +387,7 @@ export type SkillListResponse = {
   active: SkillView[];
   archived: SkillView[];
   /** Directories of `skills/` whose skill is not used, and why. */
-  problems: { dir: string; error: string }[];
+  problems: { dir: string; error: string; sha256: string | null }[];
   /** Whether the caller may install and remove skills. */
   installs: boolean;
   uninitialised: boolean;

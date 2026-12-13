@@ -83,10 +83,7 @@ fn shared() -> Option<&'static Path> {
 pub const RELEVANT_LIMIT: u32 = 3;
 
 /// Skill source. v0.6 has only `Workspace` — bundled skills were cut.
-/// Kept as an enum (not `()`) so a future re-introduction of bundled or
-/// team-shared sources doesn't ripple through every call site. The
-/// `skills_index.source` column's CHECK constraint still allows
-/// `'bundled'` for backward compatibility with rows from older installs.
+/// `skills_index` has those for every agent as `'bundled'`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SkillSource {
     Workspace,
@@ -191,7 +188,11 @@ enum RulesRead {
     #[default]
     None,
     Read(Rules),
-    Unread(String),
+    Unread {
+        why: String,
+        /// They may be read the next time though nothing changed.
+        again: bool,
+    },
 }
 
 /// Where skill `name` of a workspace is.
@@ -245,7 +246,7 @@ impl Skills {
         match &self.rules {
             RulesRead::None => None,
             RulesRead::Read(rules) => rules.refuse(&skill.name, &skill.hash, shared),
-            RulesRead::Unread(why) => (!shared).then(|| {
+            RulesRead::Unread { why, .. } => (!shared).then(|| {
                 format!(
                     "the administrator's list of skills cannot be read, so it is not used: {why}"
                 )
@@ -278,25 +279,46 @@ struct Look {
     problems: Vec<SkillProblem>,
     /// The same of those for every agent, and of the rules.
     shared: BTreeMap<String, Stamp>,
-    rules: Option<Stamp>,
+    rules: RulesSeen,
 }
 
-/// Look at `<workspace>/skills/`, and at what is `shared`.
-fn look(workspace: &Path, shared: Option<&Path>) -> std::io::Result<Look> {
-    let mut found = look_in(workspace)?;
-    if let Some(shared) = shared {
-        let given = look_in(shared)?;
-        for p in &given.problems {
-            debug!(dir = %p.dir, error = %p.error, "a skill for every agent cannot be used");
+#[derive(Debug, Default, PartialEq, Eq)]
+enum RulesSeen {
+    #[default]
+    None,
+    There(Stamp),
+    /// They are to be there, and cannot be got at.
+    Unseen(String),
+}
+
+/// Look at `<workspace>/skills/`, and at what is `shared`: each by itself, so
+/// that one that cannot be looked at (the agent can see to that for its own)
+/// does not keep what changed in another from being seen.
+fn look(workspace: &Path, shared: Option<&Path>) -> Look {
+    let mut found = look_in(workspace).unwrap_or_else(|e| Look {
+        problems: vec![problem("", format!("skills/ cannot be looked at: {e}"))],
+        ..Look::default()
+    });
+    let Some(shared) = shared else {
+        return found;
+    };
+    match look_in(shared) {
+        Ok(given) => {
+            for p in &given.problems {
+                debug!(dir = %p.dir, error = %p.error, "a skill for every agent cannot be used");
+            }
+            found.shared = given.stamps;
         }
-        found.shared = given.stamps;
-        found.rules = match std::fs::metadata(shared.join(RULES_FILE)) {
-            Ok(meta) => Some(Stamp::of(&meta)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e),
-        };
+        Err(e) => warn!(error = %e, "the skills for every agent cannot be looked at"),
     }
-    Ok(found)
+    found.rules = match std::fs::symlink_metadata(shared.join(RULES_FILE)) {
+        Ok(meta) if meta.is_file() => RulesSeen::There(Stamp::of(&meta)),
+        Ok(_) => RulesSeen::Unseen(format!("{RULES_FILE} is not a file itself")),
+        // None, where they would be.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && shared.is_dir() => RulesSeen::None,
+        Err(e) => RulesSeen::Unseen(format!("{}: {e}", shared.display())),
+    };
+    found
 }
 
 /// Look at `<root>/skills/`; nothing when there is none.
@@ -376,32 +398,39 @@ fn read_file(path: &Path, most: u64) -> Result<Vec<u8>, Unusable> {
         use std::os::unix::fs::OpenOptionsExt as _;
         options.custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC);
     }
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
     let file = options.open(path)?;
     if !file.metadata()?.is_file() {
-        return Err(Unusable::NotASkill("SKILL.md is not a file".into()));
+        return Err(Unusable::NotASkill(format!("{name} is not a file")));
     }
     let mut bytes = Vec::new();
     file.take(most + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > most {
-        return Err(Unusable::NotASkill(format!(
-            "SKILL.md is over {most} bytes"
-        )));
+        return Err(Unusable::NotASkill(format!("{name} is over {most} bytes")));
     }
     Ok(bytes)
 }
 
 /// The rules in `shared`.
 fn read_rules(shared: &Path) -> RulesRead {
-    let read = read_file(&shared.join(RULES_FILE), MAX_RULES_BYTES)
+    let unread = |why: String, again: bool| {
+        warn!(error = %why, "the list of skills kept out cannot be read");
+        RulesRead::Unread {
+            why: problem("", why).error,
+            again,
+        }
+    };
+    let bytes = match read_file(&shared.join(RULES_FILE), MAX_RULES_BYTES) {
+        Ok(bytes) => bytes,
+        Err(Unusable::Unread(e)) => return unread(format!("{RULES_FILE}: {e}"), true),
+        Err(Unusable::NotASkill(why)) => return unread(why, false),
+    };
+    let read = String::from_utf8(bytes)
         .map_err(|e| e.to_string())
-        .and_then(|bytes| String::from_utf8(bytes).map_err(|e| e.to_string()))
         .and_then(|text| Rules::parse(&text));
     match read {
         Ok(rules) => RulesRead::Read(rules),
-        Err(why) => {
-            warn!(error = %why, "the list of skills kept out cannot be read");
-            RulesRead::Unread(problem("", why).error)
-        }
+        Err(why) => unread(why, false),
     }
 }
 
@@ -413,9 +442,14 @@ fn read_all(workspace: &Path, shared: Option<&Path>, look: &Look) -> Skills {
         problems: look.problems.clone(),
         ..Skills::default()
     };
-    if let Some(shared) = shared.filter(|_| look.rules.is_some()) {
-        skills.rules = read_rules(shared);
-    }
+    skills.rules = match (&look.rules, shared) {
+        (RulesSeen::There(_), Some(shared)) => read_rules(shared),
+        (RulesSeen::Unseen(why), _) => RulesRead::Unread {
+            why: why.clone(),
+            again: false,
+        },
+        _ => RulesRead::None,
+    };
     for dir in look.shared.keys() {
         // Only what is shared has any.
         let Some(root) = shared else { break };
@@ -483,10 +517,10 @@ fn read_all(workspace: &Path, shared: Option<&Path>, look: &Look) -> Skills {
 pub async fn load_workspace(workspace: &Path) -> Result<Skills, SkillError> {
     let workspace = workspace.to_path_buf();
     let read = tokio::task::spawn_blocking(move || {
-        let found = look(&workspace, shared())?;
-        Ok::<_, std::io::Error>(read_all(&workspace, shared(), &found))
+        let found = look(&workspace, shared());
+        read_all(&workspace, shared(), &found)
     });
-    Ok(read.await.map_err(std::io::Error::other)??)
+    Ok(read.await.map_err(std::io::Error::other)?)
 }
 
 /// The skills of the agent's workspace as they were last read.
@@ -529,9 +563,9 @@ impl Library {
         let looked = tokio::task::spawn_blocking(move || {
             // Looked at before they are read: one changed in between
             // differs at the next look.
-            let mut now = look(&root, shared.as_deref())?;
+            let mut now = look(&root, shared.as_deref());
             if before.as_deref() == Some(&now) {
-                return Ok(None);
+                return None;
             }
             let skills = read_all(&root, shared.as_deref(), &now);
             // One that could not be read differs too, and is read again.
@@ -541,9 +575,12 @@ impl Library {
             for dir in &skills.shared_unread {
                 now.shared.remove(dir);
             }
-            Ok::<_, std::io::Error>(Some((now, skills)))
+            if matches!(skills.rules, RulesRead::Unread { again: true, .. }) {
+                now.rules = RulesSeen::None;
+            }
+            Some((now, skills))
         });
-        let Some((now, skills)) = looked.await.map_err(std::io::Error::other)?? else {
+        let Some((now, skills)) = looked.await.map_err(std::io::Error::other)? else {
             return Ok(last.problems.clone());
         };
         let installed: Vec<Installed<'_>> = skills
@@ -905,7 +942,7 @@ mod tests {
             "tea",
             &skill("tea", "brewing oolong", "Boil it."),
         );
-        let found = look(ws.path(), None).unwrap();
+        let found = look(ws.path(), None);
         // As when the process is out of descriptors: it is there, and not
         // read.
         let file = ws.path().join("skills/tea/SKILL.md");
@@ -1440,5 +1477,32 @@ body
         assert_eq!(problems.len(), 2);
         std::fs::remove_file(all.path().join(RULES_FILE)).unwrap();
         assert_eq!(active().await.0.len(), 3);
+
+        // A rule holds though the agent has its own skills out of sight, and
+        // what was indexed is not used on.
+        let (own, kept) = (ws.path().join("skills"), ws.path().join("kept"));
+        std::fs::rename(&own, &kept).unwrap();
+        std::fs::write(&own, "not a directory").unwrap();
+        rules("[[blocked]]\nname = \"all\"\n");
+        let (now, problems) = active().await;
+        assert!(now.is_empty(), "{now:?}");
+        assert!(problems[0].error.contains("cannot be looked at"));
+        std::fs::remove_file(&own).unwrap();
+        std::fs::rename(&kept, &own).unwrap();
+        assert_eq!(active().await.0.len(), 2);
+        // Nor is a link to the rules, or a directory that is gone, none.
+        #[cfg(unix)]
+        {
+            std::fs::remove_file(all.path().join(RULES_FILE)).unwrap();
+            std::os::unix::fs::symlink("/nowhere", all.path().join(RULES_FILE)).unwrap();
+            let (now, _) = active().await;
+            assert_eq!(now, [row("all", Source::Bundled, "for all")]);
+            let gone = all.path().with_extension("gone");
+            std::fs::rename(all.path(), &gone).unwrap();
+            let (now, problems) = active().await;
+            assert!(now.is_empty(), "{now:?}");
+            assert_eq!(problems.len(), 2);
+            std::fs::rename(&gone, all.path()).unwrap();
+        }
     }
 }

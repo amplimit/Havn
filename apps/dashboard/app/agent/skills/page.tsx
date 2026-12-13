@@ -202,6 +202,7 @@ function Skills({ id }: { id: string }) {
                     <p className="mt-1 text-sm wrap-anywhere" style={{ color: "var(--color-ruby)" }}>
                       {p.error}
                     </p>
+                    {p.sha256 && <SkillHash sha256={p.sha256} />}
                     {installs && p.dir && (
                       <div className="text-xs font-mono">
                         <RemoveButton name={p.dir} busy={removing !== null} onClick={() => void remove(p.dir)} />

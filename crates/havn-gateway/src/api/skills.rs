@@ -67,10 +67,19 @@ pub struct ListResponse {
     pub active: Vec<SkillView>,
     pub archived: Vec<SkillView>,
     /// Directories of `skills/` whose skill is not used, and why.
-    pub problems: Vec<SkillProblem>,
+    pub problems: Vec<ProblemView>,
     /// Whether the caller may install and remove skills.
     pub installs: bool,
     pub uninitialised: bool,
+}
+
+/// A [`SkillProblem`], and the hash of its SKILL.md when that is a skill: one
+/// the rules keep out can be let in by it.
+#[derive(Debug, Serialize)]
+pub struct ProblemView {
+    #[serde(flatten)]
+    pub problem: SkillProblem,
+    pub sha256: Option<String>,
 }
 
 pub async fn list(
@@ -108,13 +117,24 @@ pub async fn list(
         .iter()
         .map(|s| s.dir.clone().filter(|_| s.source == "workspace"))
         .collect();
+    let count = dirs.len();
+    let dirs: Vec<Option<String>> = dirs
+        .into_iter()
+        .chain(problems.iter().map(|p| Some(p.dir.clone())))
+        .collect();
     let workspace = crate::api::agents::workspace_for(&state, agent_id);
-    let hashes = tokio::task::spawn_blocking(move || shared_skills::hashes(&workspace, &dirs))
+    let mut hashes = tokio::task::spawn_blocking(move || shared_skills::hashes(&workspace, &dirs))
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let of_problems = hashes.split_off(count);
     for (skill, sha256) in active.iter_mut().zip(hashes) {
         skill.sha256 = sha256;
     }
+    let problems = problems
+        .into_iter()
+        .zip(of_problems)
+        .map(|(problem, sha256)| ProblemView { problem, sha256 })
+        .collect();
     Ok(Json(ListResponse {
         agent_id: agent_id.to_string(),
         active,
@@ -389,19 +409,16 @@ async fn fetch(
     from: PackageUrl,
 ) -> Result<Json<skill_install::StagedView>, ApiError> {
     let source = skill_install::source(&from.url).map_err(ApiError::BadRequest)?;
-    let (at, asked) = (place.clone(), source.url.clone());
-    let refused = tokio::task::spawn_blocking(move || at.gate().refuse_source(&asked))
+    let at = place.clone();
+    let gate = tokio::task::spawn_blocking(move || at.gate())
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    if let Some(why) = refused {
-        return Err(ApiError::BadRequest(why));
-    }
     let coming = Coming::take(user).await?;
     // For the audit log: a query may hold what opens it.
     let mut from = source.url.clone();
     from.set_query(None);
     from.set_fragment(None);
-    let bytes = skill_install::download(source.url)
+    let bytes = skill_install::download(source.url, &gate)
         .await
         .map_err(ApiError::BadRequest)?;
     let package = Package {
@@ -576,7 +593,7 @@ pub async fn shared(
     let dir = std::sync::Arc::clone(&state.shared_skills);
     let view = tokio::task::spawn_blocking(move || {
         let (rules, problem) = match shared_skills::rules(&dir) {
-            Ok(rules) => (rules, None),
+            Ok(rules) => (rules, shared_skills::unreadable_rules(&dir)),
             Err(why) => (Default::default(), Some(why)),
         };
         SharedView {
