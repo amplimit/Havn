@@ -1006,7 +1006,9 @@ fn refuse_blocked(url: &Url, policy: &Policy) -> Result<(), String> {
     Ok(())
 }
 
-fn refuse_private_literal(url: &Url) -> Result<(), String> {
+/// Refuse an address written as one that is not public; a name is for
+/// [`PublicResolver`] to tell.
+pub(crate) fn refuse_private_literal(url: &Url) -> Result<(), String> {
     let ip = match url.host() {
         Some(url::Host::Ipv4(ip)) => IpAddr::V4(ip),
         Some(url::Host::Ipv6(ip)) => IpAddr::V6(ip),

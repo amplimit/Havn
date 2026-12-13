@@ -10,6 +10,13 @@ const agentSkills = {
     title: "Agent 从未启动过",
     body: "Agent 首次运行时会为技能建立索引。启动 Agent 后再回来查看。",
   },
+  remove: {
+    label: "移除",
+    labelOf: "移除 {name}",
+    title: "移除这个技能吗？",
+    body: "skills/{dir}/ 会移到工作区的 .archive/。从下一条消息起，Agent 不再使用它。",
+    action: "移除",
+  },
   problems: {
     heading: "未启用 <muted>（{count}）</muted>",
     body: "这些目录里的技能无法使用。修好其中的 SKILL.md 后，从下一条消息起生效。",
