@@ -295,7 +295,12 @@ fn unseen(before: Option<char>, c: char, after: Option<char>) -> bool {
     // A picture or another sign, not a letter.
     let sign = |c: Option<char>| {
         c.is_some_and(|c| {
-            !c.is_ascii() && !c.is_whitespace() && !c.is_alphanumeric() && !unseen(None, c, None)
+            !c.is_ascii()
+                && !c.is_whitespace()
+                // Letters by their kind, pictures by their use.
+                && (!c.is_alphanumeric()
+                    || matches!(c, '\u{2139}' | '\u{24c2}' | '\u{1f170}'..='\u{1f189}'))
+                && !unseen(None, c, None)
         })
     };
     // Those, and the letters of scripts that are written with joiners.
@@ -545,6 +550,7 @@ mod tests {
             "\u{feff}a byte order mark",
             "\u{2764}\u{fe0f} 1\u{fe0f}\u{20e3} \u{1f469}\u{200d}\u{1f4bb}",
             "\u{1f3f3}\u{fe0f}\u{200d}\u{1f308}",
+            "\u{2139}\u{fe0f} \u{24c2}\u{fe0f} \u{1f170}\u{fe0f}",
             "\u{645}\u{6cc}\u{200c}\u{62e}\u{648}\u{627}\u{647}\u{645}",
         ] {
             let (text, count) = shown(plain);
