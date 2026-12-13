@@ -454,7 +454,7 @@ function Chat({ id }: { id: string }) {
   // The chat the page opens on: the active one, or a new one when there is
   // none, unless a message already sent is to start it.
   const firstChat = useCallback(
-    (active: string | undefined) => {
+    (active: string | null) => {
       if (active) {
         selectChat(active);
       } else if (!sentUnnamed.current) {
