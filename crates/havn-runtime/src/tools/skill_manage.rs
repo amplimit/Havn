@@ -21,7 +21,6 @@ use serde_json::{Value, json};
 use sqlx::SqlitePool;
 use tokio::fs;
 use tracing::{info, warn};
-use uuid::Uuid;
 
 use crate::skills::{self, MAX_BODY_BYTES, SkillSource, parse_skill, yaml};
 use havn_db::agent::skills_index;
@@ -410,6 +409,7 @@ mod tests {
     use havn_core::Policy;
     use havn_db::agent::connect_in_memory;
     use std::sync::Arc;
+    use uuid::Uuid;
 
     async fn ctx() -> ToolCtx {
         let pool = connect_in_memory().await.expect("agent db");
