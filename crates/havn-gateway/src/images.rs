@@ -281,6 +281,7 @@ pub struct Made {
     /// In the workspace.
     pub path: String,
     pub bytes: Vec<u8>,
+    pub size: usize,
     pub media_type: &'static str,
     /// Which of its agent's of the day it is.
     pub of_day: i64,
@@ -383,6 +384,7 @@ pub async fn run_tool(
     .map_err(|e| format!("the picture was made and could not be saved: {e}"))?;
     Ok(Made {
         path,
+        size: bytes.len(),
         bytes,
         media_type,
         of_day: made + 1,
@@ -889,7 +891,8 @@ fn gemini_picture(answer: &Value) -> Result<Picture, Failed> {
     };
     Ok(Picture {
         bytes: decoded(data)?,
-        used,
+        // A picture takes some: none told is not told.
+        used: used.filter(|used| used.tokens_out > 0),
     })
 }
 
@@ -915,7 +918,7 @@ pub fn told_made(made: &Made, how: &Images, sent: Option<&Result<(), String>>) -
         "Saved as {:?} in your workspace ({}, {} KB){sent}. Picture {} of {} today.",
         made.path,
         made.media_type,
-        made.bytes.len().div_ceil(1024),
+        made.size.div_ceil(1024),
         made.of_day,
         how.per_day
     )

@@ -787,14 +787,16 @@ pub fn write_media(
                 .as_table_mut()
                 .ok_or_else(|| anyhow::anyhow!("{name} in {} is not a table", target.display()))?;
             table.retain(|key, _| set.contains_key(key));
-            for (key, value) in set.iter() {
-                // One that stays as it is keeps its comment.
-                let same = table
-                    .get(key)
-                    .is_some_and(|was| was.to_string().trim() == value.to_string().trim());
-                if !same {
-                    table[key] = value.clone();
+            for (key, item) in set.iter() {
+                let mut item = item.clone();
+                // What is written beside the old one stays beside the new.
+                if let (Some(value), Some(was)) = (
+                    item.as_value_mut(),
+                    table.get(key).and_then(toml_edit::Item::as_value),
+                ) {
+                    *value.decor_mut() = was.decor().clone();
                 }
+                table[key] = item;
             }
         }
     }
@@ -1857,7 +1859,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
         let before = "# mine\nlisten = \"127.0.0.1:8080\"\n\n[images]\n# the good one\n\
-                      model = \"openai:x\" # kept\nper_day = 5\n\n[dreaming]\nidle_minutes = 60\n";
+                      model = \"openai:x\" # kept\nper_day = 5 # a day\n\n[dreaming]\nidle_minutes = 60\n";
         std::fs::write(&path, before).unwrap();
         let version = media_version(&path).unwrap();
         let table = |text: &str| Some(toml::from_str::<toml::Table>(text).unwrap());
@@ -1870,7 +1872,7 @@ mod tests {
         );
         assert_eq!(config.unwrap().unwrap().images.unwrap().per_day, 9);
         let now = std::fs::read_to_string(&path).unwrap();
-        assert_eq!(now, before.replace("per_day = 5", "per_day = 9"));
+        assert_eq!(now, before.replace("per_day = 5 #", "per_day = 9 #"));
         // Read before that: nothing is written.
         assert!(write("images", None, &version).unwrap().is_none());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), now);
