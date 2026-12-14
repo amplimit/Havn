@@ -201,6 +201,7 @@ impl LlmProvider for ClaudeCliProvider {
                     .filter_map(|name| std::env::var_os(name).map(|v| (*name, v))),
             )
             .env("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")
+            .env("CLAUDE_CODE_DISABLE_ATTACHMENTS", "1")
             .env("DISABLE_AUTOUPDATER", "1")
             .env(
                 "CLAUDE_CODE_MAX_OUTPUT_TOKENS",
@@ -221,7 +222,7 @@ impl LlmProvider for ClaudeCliProvider {
             )));
         };
         let nonce = nonce();
-        let input = conversation_with(request, &nonce);
+        let input = as_text(&conversation_with(request, &nonce));
         let writing = tokio::spawn(async move {
             // A command that stops reading has said why on its output.
             let _ = stdin.write_all(input.as_bytes()).await;
@@ -556,6 +557,32 @@ fn nonce() -> String {
         return format!("{nanos:x}");
     }
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// `text` as it is, for a command that takes `@` and a path, at the start of a
+/// word, for a file to add: a word joiner, which shows as nothing, keeps the
+/// two apart. Versions that know `CLAUDE_CODE_DISABLE_ATTACHMENTS` add none
+/// anyway. A word without a slash names nothing but what is in the run's own
+/// directory, and stays.
+fn as_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut at_start = true;
+    for (i, c) in text.char_indices() {
+        out.push(c);
+        if c == '@' && at_start {
+            let word = text[i + 1..].split(is_space).next().unwrap_or_default();
+            if word.starts_with(['"', '\'', '~', '.', '/', '\\']) || word.contains(['/', '\\']) {
+                out.push('\u{2060}');
+            }
+        }
+        at_start = is_space(c);
+    }
+    out
+}
+
+/// What JavaScript takes for white space.
+fn is_space(c: char) -> bool {
+    c.is_whitespace() || c == '\u{feff}'
 }
 
 /// The conversation as the one message the command is sent (even one
@@ -1233,6 +1260,29 @@ mod tests {
     }
 
     #[test]
+    fn a_path_after_an_at_sign_is_only_text() {
+        for (sent, given) in [
+            ("@/etc/hosts", "@\u{2060}/etc/hosts"),
+            ("see\n@~/.ssh/id", "see\n@\u{2060}~/.ssh/id"),
+            ("a @../b c", "a @\u{2060}../b c"),
+            ("x @y/../../z", "x @\u{2060}y/../../z"),
+            ("x\u{a0}@\"/a b\"", "x\u{a0}@\u{2060}\"/a b\""),
+            ("\u{feff}@/x", "\u{feff}@\u{2060}/x"),
+        ] {
+            assert_eq!(as_text(sent), given);
+        }
+        for same in [
+            "ada@example.com",
+            "@property\ndef x(self):",
+            "from \"@/lib/api\"",
+            "hi @ada, @ /etc",
+            "git@github.com:a/b",
+        ] {
+            assert_eq!(as_text(same), same);
+        }
+    }
+
+    #[test]
     fn calls_are_not_shown_as_they_are_written() {
         let events = std::sync::Mutex::new(Vec::new());
         let sink = |e: TextEvent<'_>| {
@@ -1521,6 +1571,7 @@ mod tests {
             );
         }
         assert!(env.contains("CLAUDE_CODE_DISABLE_AUTO_MEMORY=1"));
+        assert!(env.contains("CLAUDE_CODE_DISABLE_ATTACHMENTS=1"));
         assert!(env.contains("CLAUDE_CODE_MAX_OUTPUT_TOKENS=1024"));
     }
 
