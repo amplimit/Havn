@@ -8,6 +8,7 @@ const login = {
     submit: "sign in",
     busy: "signing in…",
     wrong: "That name and password do not go together.",
+    slow: "Too many wrong passwords. Try again in half a minute.",
     forgot: "Forgot it? Ask whoever runs this gateway for a new link.",
   },
   join: {
@@ -19,6 +20,7 @@ const login = {
     differ: "The two are not the same.",
     submit: "save and sign in",
     busy: "saving…",
+    void: "This link is used, replaced or over a day old. Ask for another.",
     noToken: "This address is not a whole link. Open the one you were given.",
   },
   account: {
@@ -26,6 +28,7 @@ const login = {
     body: "You sign in as <code>{name}</code>.",
     passwordTitle: "password",
     present: "present password",
+    presentWrong: "That is not your present password.",
     password: "new password",
     again: "the same again",
     change: "change",

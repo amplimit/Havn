@@ -177,7 +177,7 @@ pub struct GatewayConfig {
     /// TOML form:
     /// ```toml
     /// [mcp]
-    /// remote = "on"                       # or "off"; left out, "off" with trust_header
+    /// remote = "on"                       # or "off"; left out, on for the operator's agents only, and off with trust_header
     /// remote_hosts = ["mcp.notion.com"]   # empty: any host
     /// ```
     #[serde(default)]

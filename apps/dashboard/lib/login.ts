@@ -5,8 +5,16 @@ export function isOutside(pathname: string | null): boolean {
   return pathname !== null && OUTSIDE.includes(pathname);
 }
 
+/** Whether `res` is the gateway's word that nobody is signed in here (any
+ *  more), and not that of a proxy in front: the browser then goes to sign in. */
+export function signedOut(res: Response): boolean {
+  const out = res.status === 401 && res.headers.has("x-havn-login");
+  if (out) toLogin();
+  return out;
+}
+
 /** Send the browser to sign in, and back here after. */
-export function toLogin() {
+function toLogin() {
   if (isOutside(location.pathname)) return;
   location.replace(`/login?next=${encodeURIComponent(location.pathname + location.search)}`);
 }
@@ -16,9 +24,9 @@ export function afterLogin(): string {
   const next = new URLSearchParams(location.search).get("next") ?? "/";
   try {
     const to = new URL(next, location.origin);
-    if (to.origin === location.origin && !isOutside(to.pathname)) {
-      return to.pathname + to.search;
-    }
+    // No page's path starts with `//`, which by itself names another site.
+    const here = to.origin === location.origin && !to.pathname.startsWith("//");
+    if (here && !isOutside(to.pathname)) return to.href;
   } catch {
     // Not an address.
   }

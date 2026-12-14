@@ -12,13 +12,16 @@ import { confirmed } from "@/components/Confirm";
 import { LoginError, LoginField, PILL } from "@/components/LoginCard";
 import { SkeletonList } from "@/components/SkeletonList";
 import { useCopy } from "@/components/Widgets";
-import { ApiError, api, type PersonView } from "@/lib/api";
+import { ApiError, api, type NewLink, type PersonView } from "@/lib/api";
 
 const muted = { color: "var(--color-body)" };
 const said = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const calls = (p: PersonView) => p.name ?? p.display_name;
 
-type Given = { name: string; token: string };
+type Given = { name: string; link: string };
+
+/** The page opened over an SSH tunnel is at an address nobody else has. */
+const joinAt = ({ token, origin }: NewLink) => `${origin ?? location.origin}/join#${token}`;
 
 export default function PeoplePage() {
   const t = useTranslations("login.people");
@@ -53,8 +56,7 @@ export default function PeoplePage() {
     const name = calls(p);
     if (!(await confirmed({ title: t("newLinkTitle", { name }), body: t("newLinkBody"), action: t("newLink") }))) return;
     await act(async () => {
-      const { token } = await api.login.newLink(p.id);
-      setGiven({ name, token });
+      setGiven({ name, link: joinAt(await api.login.newLink(p.id)) });
     });
   }
   async function setDisabled(p: PersonView, disabled: boolean) {
@@ -184,8 +186,8 @@ function Add({ onAdded }: { onAdded: (given: Given) => void }) {
     setBusy(true);
     setError(null);
     try {
-      const { token } = await api.login.add(name, displayName);
-      onAdded({ name: name.trim(), token });
+      const link = joinAt(await api.login.add(name, displayName));
+      onAdded({ name: name.trim(), link });
       setName("");
       setDisplayName("");
     } catch (e) {
@@ -231,7 +233,7 @@ function Add({ onAdded }: { onAdded: (given: Given) => void }) {
 function GivenLink({ given, onDone }: { given: Given; onDone: () => void }) {
   const t = useTranslations("login.people");
   const [copied, copy] = useCopy();
-  const link = `${location.origin}/join#${given.token}`;
+  const { link } = given;
   return (
     <section className="card mb-6 px-5 py-4" aria-labelledby="link-title" role="status">
       <h2 id="link-title" className="display-h3 mb-1 wrap-anywhere">

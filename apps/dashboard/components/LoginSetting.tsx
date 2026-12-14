@@ -6,7 +6,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { useTranslations } from "use-intl";
 import { LoginError, LoginField } from "@/components/LoginCard";
-import { api, type LoginSettings } from "@/lib/api";
+import { ApiError, api, type LoginSettings } from "@/lib/api";
 
 const muted = { color: "var(--color-body)" };
 const said = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -76,7 +76,14 @@ function TurnOn({ view }: { view: LoginSettings }) {
   }
   return (
     <form onSubmit={onSubmit} className="grid max-w-sm gap-4">
-      <LoginField label={t("name")} value={name} onChange={setName} autoComplete="username" />
+      {/* Who has a name keeps it: under another their agents could become someone else's. */}
+      <LoginField
+        label={t("name")}
+        value={name}
+        onChange={setName}
+        autoComplete="username"
+        readOnly={view.name !== null}
+      />
       <LoginField
         label={t("password")}
         value={password}
@@ -101,6 +108,8 @@ function TurnOn({ view }: { view: LoginSettings }) {
 
 function TurnOff() {
   const t = useTranslations("login.setting");
+  const ta = useTranslations("login.account");
+  const ts = useTranslations("login.signIn");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -113,7 +122,8 @@ function TurnOff() {
       location.reload();
     } catch (e) {
       setBusy(false);
-      setError(said(e));
+      const status = e instanceof ApiError ? e.status : 0;
+      setError(status === 403 ? ta("presentWrong") : status === 429 ? ts("slow") : said(e));
     }
   }
   return (

@@ -515,6 +515,11 @@ async fn serve() -> anyhow::Result<()> {
                 );
             }
         }
+    } else if login && isolated_agent_pool.is_none() {
+        warn!(
+            "agents run without network isolation and share the host network: any of them, \
+             whoever's, can use `listen`, which asks for no login, as the gateway's operator"
+        );
     }
     let runtime_binary = cfg
         .resolved_runtime_binary()
@@ -945,6 +950,11 @@ async fn serve() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// What anyone may send, before they signed in.
+fn few_bytes() -> axum::extract::DefaultBodyLimit {
+    axum::extract::DefaultBodyLimit::max(8 * 1024)
+}
+
 /// The management API, served on `listen` and under the dashboard's `/api`.
 fn management() -> Router<AppState> {
     Router::new()
@@ -966,10 +976,13 @@ fn management() -> Router<AppState> {
             "/me/sessions/{id}",
             axum::routing::delete(api::login::end_session),
         )
-        .route("/login", post(api::login::sign_in))
+        .route("/login", post(api::login::sign_in).layer(few_bytes()))
         .route("/login/out", post(api::login::sign_out))
-        .route("/login/link", post(api::login::link))
-        .route("/login/link/password", post(api::login::link_password))
+        .route("/login/link", post(api::login::link).layer(few_bytes()))
+        .route(
+            "/login/link/password",
+            post(api::login::link_password).layer(few_bytes()),
+        )
         .route("/settings/login", get(api::login::settings))
         .route("/settings/login/on", post(api::login::turn_on))
         .route("/settings/login/off", post(api::login::turn_off))

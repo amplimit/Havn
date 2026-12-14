@@ -35,6 +35,7 @@ export function LoginField({
   autoComplete,
   hint,
   autoFocus,
+  readOnly,
 }: {
   label: string;
   value: string;
@@ -43,6 +44,7 @@ export function LoginField({
   autoComplete: "username" | "current-password" | "new-password" | "off";
   hint?: string;
   autoFocus?: boolean;
+  readOnly?: boolean;
 }) {
   const id = useId();
   return (
@@ -61,6 +63,7 @@ export function LoginField({
         autoCorrect="off"
         spellCheck={false}
         autoFocus={autoFocus}
+        readOnly={readOnly}
         aria-describedby={hint ? `${id}-hint` : undefined}
         required
       />

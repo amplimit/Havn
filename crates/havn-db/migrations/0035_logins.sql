@@ -30,6 +30,16 @@ CREATE TABLE login_sessions (
 ) STRICT;
 CREATE INDEX idx_login_sessions_user ON login_sessions(user_id);
 
+-- Browsers someone signed in on, also after they signed out, by the SHA-256
+-- of a cookie of its own: who tries wrong passwords for their name elsewhere
+-- does not keep them waiting there.
+CREATE TABLE login_browsers (
+    token_hash   TEXT    NOT NULL PRIMARY KEY,
+    user_id      TEXT    NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    last_used_at INTEGER NOT NULL
+) STRICT;
+CREATE INDEX idx_login_browsers_user ON login_browsers(user_id);
+
 -- The link a person chooses their password by: one each, good once.
 CREATE TABLE login_links (
     user_id    TEXT    NOT NULL PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,

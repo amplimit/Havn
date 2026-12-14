@@ -116,9 +116,15 @@ pub fn named_locally(headers: &HeaderMap) -> bool {
     let from = [header::ORIGIN, header::REFERER]
         .into_iter()
         .filter_map(|name| headers.get(name)?.to_str().ok())
-        .filter_map(|url| url.split_once("://")?.1.split('/').next())
-        .all(loopback_host);
+        .all(local_origin);
     from && loopback_host(host(headers))
+}
+
+/// Whether `url` is on this host, as its name says.
+pub fn local_origin(url: &str) -> bool {
+    url.split_once("://")
+        .and_then(|(_, rest)| rest.split('/').next())
+        .is_none_or(loopback_host)
 }
 
 fn loopback_host(host: &str) -> bool {

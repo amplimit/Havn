@@ -87,11 +87,11 @@ const team = {
     enable: "enable",
   },
   members: {
-    notFound: "User not found in users table — provision via `{command}` first.",
+    notFound: "Nobody here signs in with this name or has this id.",
     removeTitle: "Remove {name} from this team?",
     remove: "remove",
     addTitle: "add member",
-    addBody: "Someone who has an account here: the gateway's operator adds people on the people page, or with <code>{command}</code> on the host.",
+    addBody: "Someone who has an account here: the gateway's operator adds people on the people page, or on the host with <code>{command}</code> (with single sign-on, <code>{sso}</code>).",
     userPlaceholder: "name they sign in with, or user id",
     adding: "adding…",
     add: "add",

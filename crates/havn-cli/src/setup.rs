@@ -53,8 +53,9 @@ allowed_origins = ["http://localhost:3000", "http://127.0.0.1:3000"]
 debounce_ms = 300
 
 [trust_header]
-# Spec §1.7: havn does no auth. Single-user loopback installs leave
-# this `false` — the bootstrap user owns everything. To run multi-user,
+# Single-user loopback installs leave this `false`: the first user owns
+# everything. For several people either turn on the dashboard's own login
+# (`havn login on <name>`, this stays `false`), or, with a single sign-on,
 # put a reverse proxy in front (Authelia, Keycloak, Cloudflare Access,
 # Tailscale, nginx auth_request, …) that emits the user's identity in
 # `header`, set this to `true`, change `listen` above to a non-loopback

@@ -9,12 +9,14 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { useTranslations } from "use-intl";
 import { LoginCard, LoginError, LoginField } from "@/components/LoginCard";
-import { api, type LinkView } from "@/lib/api";
+import { ApiError, api, type LinkView } from "@/lib/api";
 
 function onHash(listener: () => void): () => void {
   window.addEventListener("hashchange", listener);
   return () => window.removeEventListener("hashchange", listener);
 }
+
+const isVoid = (e: unknown) => e instanceof ApiError && e.status === 409;
 
 export default function JoinPage() {
   const t = useTranslations("login.join");
@@ -41,14 +43,14 @@ export default function JoinPage() {
       (e) => {
         if (!cancelled) {
           setWhose(null);
-          setError(e instanceof Error ? e.message : String(e));
+          setError(isVoid(e) ? t("void") : e instanceof Error ? e.message : String(e));
         }
       },
     );
     return () => {
       cancelled = true;
     };
-  }, [token]);
+  }, [token, t]);
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!token) return;
@@ -63,7 +65,7 @@ export default function JoinPage() {
       location.replace("/");
     } catch (e) {
       setBusy(false);
-      setError(e instanceof Error ? e.message : String(e));
+      setError(isVoid(e) ? t("void") : e instanceof Error ? e.message : String(e));
     }
   }
   return (

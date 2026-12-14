@@ -403,6 +403,7 @@ function Bar() {
                 pathname={pathname}
                 icon={CircleUser}
                 label={me.display_name}
+                about={t("account")}
                 narrow={narrow}
               />
               <SignOut narrow={narrow} />
@@ -497,12 +498,15 @@ function SidebarLink({
   pathname,
   icon: Icon,
   label,
+  about,
   narrow,
 }: {
   href: string;
   pathname: string | null;
   icon: LucideIcon;
   label: string;
+  /** What it leads to, when the label does not say. */
+  about?: string;
   /** Narrowed to its icon from md up. */
   narrow: boolean;
 }) {
@@ -510,7 +514,8 @@ function SidebarLink({
   return (
     <Link
       href={href}
-      title={narrow ? label : undefined}
+      title={about ?? (narrow ? label : undefined)}
+      aria-label={about && `${label}, ${about}`}
       aria-current={active ? "page" : undefined}
       className={`flex items-center gap-2 rounded px-2 py-1.5 text-sm transition-colors hover:bg-[rgba(83,58,253,0.05)] ${narrow ? "md:justify-center md:py-2" : ""}`}
       style={{

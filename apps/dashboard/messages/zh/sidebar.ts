@@ -22,7 +22,8 @@ const sidebar = {
   usage: "用量",
   teamsLink: "团队",
   settings: "设置",
-  people: "成员",
+  people: "账号",
+  account: "你的账号",
   signOut: "退出登录",
   status: {
     live: "在线",

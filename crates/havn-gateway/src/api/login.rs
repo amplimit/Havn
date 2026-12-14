@@ -17,7 +17,7 @@ use crate::AppState;
 use crate::api::ApiError;
 use crate::audit;
 use crate::auth::AuthedUser;
-use crate::login::{Caller, MIN_PASSWORD, cookie, refused};
+use crate::login::{Caller, MIN_PASSWORD, Sender, browser_cookie, browser_token, cookie, refused};
 
 /// What a browser calls itself, as it is listed.
 fn browser(headers: &HeaderMap) -> String {
@@ -39,14 +39,36 @@ fn session(caller: Option<&Extension<Caller>>) -> Option<&str> {
     }
 }
 
-/// Sign `user` in on the browser that sent `headers`.
-async fn let_in(state: &AppState, user: UserId, headers: &HeaderMap) -> Result<Response, ApiError> {
-    let token = logins::sign_in(&state.db, user, &browser(headers)).await?;
+/// Sign `user` in on the browser that sent `headers`, by the password of hash
+/// `present`.
+async fn let_in(
+    state: &AppState,
+    user: UserId,
+    present: &str,
+    headers: &HeaderMap,
+) -> Result<Response, ApiError> {
+    let token = logins::sign_in(&state.db, user, present, &browser(headers))
+        .await
+        .map_err(|e| match e {
+            DbError::NotFound => ApiError::Unauthorized,
+            e => e.into(),
+        })?;
     let mut response = StatusCode::NO_CONTENT.into_response();
-    response
-        .headers_mut()
-        .insert(header::SET_COOKIE, cookie(Some(&token), headers));
+    let cookies = response.headers_mut();
+    cookies.append(header::SET_COOKIE, cookie(Some(&token), headers));
+    if !known(state, user, headers).await? {
+        let token = logins::remember_browser(&state.db, user).await?;
+        cookies.append(header::SET_COOKIE, browser_cookie(&token, headers));
+    }
     Ok(response)
+}
+
+/// Whether `user` signed in before on the browser that sent `headers`.
+async fn known(state: &AppState, user: UserId, headers: &HeaderMap) -> Result<bool, ApiError> {
+    match browser_token(headers) {
+        Some(token) => Ok(logins::knows_browser(&state.db, user, token).await?),
+        None => Ok(false),
+    }
 }
 
 async fn must_be_on(state: &AppState) -> Result<(), ApiError> {
@@ -79,22 +101,29 @@ pub async fn sign_in(
         Some((user, hash)) => (Some(user), hash),
         None => (None, None),
     };
-    let right = state.passwords.check(name, req.password, hash).await?;
-    let Some(user) = user else {
-        tracing::warn!("a sign-in with a name nobody has");
+    let sender = match (&user, browser_token(&headers)) {
+        (Some(user), Some(token)) if known(&state, user.id, &headers).await? => {
+            Sender::Known(token.to_string())
+        }
+        _ => Sender::Named(name.to_string()),
+    };
+    let right = state
+        .passwords
+        .check(&sender, req.password, hash.clone())
+        .await?;
+    let (Some(user), Some(hash)) = (user, hash) else {
+        tracing::warn!("a sign-in with a name nobody has, or no password yet");
         return Err(ApiError::Unauthorized);
     };
     if !right || user.disabled {
-        audit::record_user_action(
-            &state.db,
-            user.id,
-            "login.failed",
-            json!({ "browser": browser(&headers), "disabled": user.disabled }),
-        )
-        .await;
+        // Not waited for: it would tell a name someone has by its time.
+        let details = json!({ "browser": browser(&headers), "disabled": user.disabled });
+        tokio::spawn(async move {
+            audit::record_user_action(&state.db, user.id, "login.failed", details).await;
+        });
         return Err(ApiError::Unauthorized);
     }
-    let response = let_in(&state, user.id, &headers).await?;
+    let response = let_in(&state, user.id, &hash, &headers).await?;
     audit::record_user_action(
         &state.db,
         user.id,
@@ -190,7 +219,7 @@ pub async fn link_password(
         json!({ "by": "link", "browser": browser(&headers) }),
     )
     .await;
-    let_in(&state, user.id, &headers).await
+    let_in(&state, user.id, &hash, &headers).await
 }
 
 /// Whether the dashboard asks for a login.
@@ -228,6 +257,9 @@ fn taken(e: DbError) -> ApiError {
         DbError::Conflict("users.external_id") => {
             ApiError::Conflict("someone else has this name".into())
         }
+        DbError::Conflict("the name they have") => ApiError::Conflict(
+            "this account has a name; `havn user set-external-id` on the host changes it".into(),
+        ),
         e => e.into(),
     }
 }
@@ -262,7 +294,7 @@ pub async fn turn_on(
         json!({ "name": name }),
     )
     .await;
-    let_in(&state, user.id, &headers).await
+    let_in(&state, user.id, &hash, &headers).await
 }
 
 #[derive(Debug, Deserialize)]
@@ -271,21 +303,22 @@ pub struct PresentPassword {
     pub password: String,
 }
 
-/// Refuses unless `password` is `user`'s: what asks for it could be changed
-/// by whoever finds their browser open.
-async fn must_know(state: &AppState, user: &AuthedUser, password: String) -> Result<(), ApiError> {
-    let row = users::find_by_id(&state.db, user.id)
-        .await?
-        .ok_or(ApiError::NotFound)?;
-    let name = row.external_id.unwrap_or_else(|| user.id.to_string());
+/// Refuses unless `password` is `user`'s, and gives its hash: what asks for
+/// it could be changed by whoever finds their browser open.
+async fn must_know(
+    state: &AppState,
+    user: &AuthedUser,
+    caller: Option<&Extension<Caller>>,
+    password: String,
+) -> Result<String, ApiError> {
+    let sender = session(caller).map_or_else(|| user.id.to_string(), str::to_string);
     let hash = logins::password_hash(&state.db, user.id).await?;
-    if state.passwords.check(&name, password, hash).await? {
-        Ok(())
-    } else {
-        Err(ApiError::BadRequest(
-            "that is not your present password".into(),
-        ))
-    }
+    let right = state
+        .passwords
+        .check(&Sender::Known(sender), password, hash.clone())
+        .await?;
+    hash.filter(|_| right)
+        .ok_or_else(|| ApiError::Forbidden("that is not your present password".into()))
 }
 
 /// `POST /settings/login/off`: the dashboard asks for none, and everyone is
@@ -293,11 +326,12 @@ async fn must_know(state: &AppState, user: &AuthedUser, password: String) -> Res
 pub async fn turn_off(
     State(state): State<AppState>,
     user: AuthedUser,
+    caller: Option<Extension<Caller>>,
     Json(req): Json<PresentPassword>,
 ) -> Result<StatusCode, ApiError> {
     user.must_operate("the login")?;
     must_be_on(&state).await?;
-    must_know(&state, &user, req.password).await?;
+    must_know(&state, &user, caller.as_ref(), req.password).await?;
     logins::turn_off(&state.db).await?;
     audit::record_user_action(&state.db, user.id, "login.turned_off", json!({})).await;
     Ok(StatusCode::NO_CONTENT)
@@ -325,9 +359,15 @@ pub async fn change_password(
     if let Some(why) = refused(&req.password, &name) {
         return Err(ApiError::BadRequest(why));
     }
-    must_know(&state, &user, req.present).await?;
+    let present = must_know(&state, &user, caller.as_ref(), req.present).await?;
     let hash = state.passwords.hash(req.password).await?;
-    logins::set_password(&state.db, user.id, &hash, session(caller.as_ref())).await?;
+    let keep = session(caller.as_ref());
+    logins::set_password(&state.db, user.id, &present, &hash, keep)
+        .await
+        .map_err(|e| match e {
+            DbError::NotFound => ApiError::Conflict("your password was changed meanwhile".into()),
+            e => e.into(),
+        })?;
     audit::record_user_action(
         &state.db,
         user.id,
@@ -466,6 +506,10 @@ pub struct NewLink {
     pub id: String,
     /// What follows `/join#` of the dashboard's address.
     pub token: String,
+    /// That address, when the dashboard has a public one: who makes the link
+    /// may have opened it under this host's own name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
 }
 
 async fn new_link(state: &AppState, by: &AuthedUser, user: UserId) -> Result<NewLink, ApiError> {
@@ -484,9 +528,15 @@ async fn new_link(state: &AppState, by: &AuthedUser, user: UserId) -> Result<New
         json!({ "user_id": user.to_string() }),
     )
     .await;
+    let origins = state.allowed_origins.load();
     Ok(NewLink {
         id: user.to_string(),
         token,
+        origin: origins
+            .iter()
+            .map(|origin| origin.trim_end_matches('/'))
+            .find(|origin| !crate::dashboard::local_origin(origin))
+            .map(str::to_string),
     })
 }
 
@@ -565,7 +615,7 @@ pub async fn disable_person(
     if req.disabled && id == user.id {
         return Err(ApiError::BadRequest("that is your own account".into()));
     }
-    logins::set_disabled(&state.db, id, req.disabled)
+    logins::set_disabled(&state.db, id, req.disabled, false)
         .await
         .map_err(|e| match e {
             DbError::Conflict(_) => ApiError::Conflict(
@@ -677,10 +727,15 @@ mod tests {
 
         /// The same dashboard, on the browser `answer` signed in.
         fn kept(&self, answer: &Answer) -> Self {
-            let cookie = answer.headers[header::SET_COOKIE].to_str().unwrap();
+            let cookies: Vec<&str> = answer
+                .headers
+                .get_all(header::SET_COOKIE)
+                .iter()
+                .filter_map(|c| c.to_str().ok()?.split(';').next())
+                .collect();
             Self {
                 app: self.app.clone(),
-                cookie: cookie.split(';').next().map(str::to_string),
+                cookie: Some(cookies.join("; ")),
             }
         }
     }
@@ -789,6 +844,9 @@ mod tests {
             "/login?next=%2Fagent%3Fid%3D1%26x%3D2"
         );
         assert_ne!(anyone.get("/login").await.status, StatusCode::SEE_OTHER);
+        let part = anyone.get("/agent.txt?id=1&_rsc=x").await;
+        assert_eq!(part.status, StatusCode::UNAUTHORIZED);
+        assert!(part.headers.contains_key("x-havn-login"));
         assert_eq!(
             anyone.get("/api/auth/info").await.body,
             json!({ "login": true })
@@ -847,7 +905,7 @@ mod tests {
             .call(Method::PUT, "/api/me/password", wrong)
             .await
             .status;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(status, StatusCode::FORBIDDEN);
         let change = json!({ "present": PASSWORD, "password": "yet another one" });
         let status = second
             .call(Method::PUT, "/api/me/password", change)
@@ -866,10 +924,18 @@ mod tests {
             .await;
         assert_eq!(out.status, StatusCode::NO_CONTENT);
         assert_eq!(second.get("/api/me").await.status, StatusCode::UNAUTHORIZED);
-        let actions: Vec<String> = sqlx::query_scalar("SELECT action FROM audit_log ORDER BY id")
-            .fetch_all(&state.db)
-            .await
-            .unwrap();
+        // A failed one is noted without waiting for it.
+        let mut actions: Vec<String> = Vec::new();
+        for _ in 0..100 {
+            actions = sqlx::query_scalar("SELECT action FROM audit_log ORDER BY id")
+                .fetch_all(&state.db)
+                .await
+                .unwrap();
+            if actions.iter().any(|a| a == "login.failed") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
         for action in [
             "login.turned_on",
             "login.failed",
@@ -887,9 +953,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn guessing_is_slowed_down_and_not_for_those_signed_in() {
+    async fn guessing_is_slowed_down_and_not_for_those_signed_in_before() {
         let (_, anyone) = fresh().await;
         let ada = on(&anyone).await;
+        // Signed out, on a browser of hers.
+        let right = json!({ "name": "ada", "password": PASSWORD });
+        let answer = anyone.call(Method::POST, "/api/login", right.clone()).await;
+        let hers = anyone.kept(&answer);
+        hers.call(Method::POST, "/api/login/out", Value::Null).await;
         let mut slowed = false;
         for _ in 0..12 {
             let tried = json!({ "name": "ada", "password": "a wrong long one" });
@@ -898,6 +969,13 @@ mod tests {
         }
         assert!(slowed);
         assert_eq!(ada.get("/api/me").await.status, StatusCode::OK);
+        let answer = anyone.call(Method::POST, "/api/login", right.clone()).await;
+        assert_eq!(answer.status, StatusCode::TOO_MANY_REQUESTS);
+        let answer = hers.call(Method::POST, "/api/login", right).await;
+        assert_eq!(answer.status, StatusCode::NO_CONTENT);
+        let change = json!({ "present": PASSWORD, "password": "yet another one" });
+        let answer = ada.call(Method::PUT, "/api/me/password", change).await;
+        assert_eq!(answer.status, StatusCode::NO_CONTENT);
     }
 
     #[tokio::test]
@@ -1003,6 +1081,58 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn behind_a_proxy_that_keeps_the_host_to_itself_the_listed_origin_signs_in() {
+        let (state, anyone) = fresh().await;
+        let ada = on(&anyone).await;
+        let right = json!({ "name": "ada", "password": PASSWORD });
+        let public = "https://havn.example.com";
+        let send = |page: &Page, path: &'static str, body: Value| {
+            let page = Page {
+                app: page.app.clone(),
+                cookie: page.cookie.clone(),
+            };
+            async move { page.send(Method::POST, path, body, public).await }
+        };
+        let answer = send(&anyone, "/api/login", right.clone()).await;
+        assert_eq!(answer.status, StatusCode::FORBIDDEN, "not listed");
+        state
+            .allowed_origins
+            .store(std::sync::Arc::new(vec![format!("{public}/")]));
+        let answer = send(&anyone, "/api/login", right).await;
+        assert_eq!(answer.status, StatusCode::NO_CONTENT);
+        let cookie = answer.headers[header::SET_COOKIE].to_str().unwrap();
+        assert!(cookie.starts_with("__Host-") && cookie.ends_with("; Secure"));
+        assert_eq!(
+            anyone.kept(&answer).get("/api/me").await.status,
+            StatusCode::OK
+        );
+        let added = ada
+            .call(Method::POST, "/api/people", json!({ "name": "bob" }))
+            .await;
+        assert_eq!(added.body["origin"], public, "where he can open it");
+    }
+
+    #[tokio::test]
+    async fn a_team_takes_someone_by_the_name_they_sign_in_with() {
+        let (_, anyone) = fresh().await;
+        let ada = on(&anyone).await;
+        let (id, _) = bob(&anyone, &ada).await;
+        let team = ada
+            .call(Method::POST, "/api/teams", json!({ "name": "ops" }))
+            .await;
+        let team = format!("/api/teams/{}", team.body["id"].as_str().unwrap());
+        let roles = ada.get(&format!("{team}/roles")).await.body;
+        let member = json!({ "user_id": "Bob", "role_id": roles[0]["id"] });
+        let members = format!("{team}/members");
+        let added = ada.call(Method::POST, &members, member).await;
+        assert_eq!(added.status, StatusCode::CREATED, "{}", added.body);
+        assert_eq!(added.body["user_id"], id);
+        let nobody = json!({ "user_id": "eve", "role_id": roles[0]["id"] });
+        let added = ada.call(Method::POST, &members, nobody).await;
+        assert_eq!(added.status, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
     async fn turning_it_off_takes_the_password_and_opens_the_dashboard() {
         let (_, anyone) = fresh().await;
         let ada = on(&anyone).await;
@@ -1014,7 +1144,7 @@ mod tests {
                 off("a wrong long one"),
             )
             .await;
-        assert_eq!(wrong.status, StatusCode::BAD_REQUEST);
+        assert_eq!(wrong.status, StatusCode::FORBIDDEN);
         let right = ada
             .call(Method::POST, "/api/settings/login/off", off(PASSWORD))
             .await;

@@ -1,4 +1,4 @@
-import { toLogin } from "@/lib/login";
+import { signedOut } from "@/lib/login";
 import { createTranslator, type Messages } from "use-intl";
 import { current } from "./language";
 import { messages } from "@/messages";
@@ -88,7 +88,12 @@ export type LoginSettings = {
 export type LinkView = { name: string; display_name: string; min_password: number };
 
 /** A link, shown once: `/join#<token>`. */
-export type NewLink = { id: string; token: string };
+export type NewLink = {
+  id: string;
+  token: string;
+  /** The dashboard's public address, when it has one. */
+  origin?: string;
+};
 
 /** A browser signed in; times in Unix seconds. */
 export type LoginSession = {
@@ -712,7 +717,7 @@ export type ModelsView = {
   /** The model that writes chats' titles; null for each agent's own. */
   title_model: string | null;
   models: ModelEntry[];
-  /** False with trust_header on: the list is then edited in config.toml only. */
+  /** Only for the gateway's operator; with trust_header on, the list is edited in config.toml only. */
   editable: boolean;
   /**
    * The gateway's [llm.endpoints]: models name them as their provider, and
@@ -841,7 +846,7 @@ export type SecretsProtection = {
 /** `/settings/secrets`: whether every agent's secrets are protected. */
 export type SecretsSettingsView = {
   protect: boolean;
-  /** The dashboard may change it (not with trust_header). */
+  /** The caller may change it: the gateway's operator, and nobody with trust_header. */
   editable: boolean;
   available: boolean;
 };
@@ -888,7 +893,7 @@ export type AuditListResponse = {
 
 // The gateway answers errors with `{"error": "<kind>: <message>"}`; the
 // kind repeats the status, so only the message is shown.
-const ERROR_KINDS = /^(bad request|forbidden|conflict): /i;
+const ERROR_KINDS = /^(bad request|forbidden|conflict|too many requests|unavailable): /i;
 const MAX_ERROR_LENGTH = 300;
 
 /** The dashboard's own words for an error, in its language. */
@@ -966,8 +971,7 @@ async function request<T>(
     cache: "no-store",
   });
   if (!res.ok) {
-    // Signed out, or never in. Not what a proxy in front answers.
-    if (res.status === 401 && res.headers.has("x-havn-login")) toLogin();
+    signedOut(res);
     throw new ApiError(res.status, await res.text(), res.headers.get("content-type") ?? "");
   }
   // 204 No Content has no body.
@@ -1119,7 +1123,7 @@ export type AccountAccess = {
 export type ChannelAccessView = {
   accounts: AccountAccess[];
   notify_unpaired: boolean;
-  /** Whether the bots' policies can be set here: not with trust_header, where config.toml sets them. */
+  /** Whether the caller may set the bots' policies: the gateway's operator, and nobody with trust_header. */
   editable: boolean;
 };
 
@@ -1179,7 +1183,7 @@ export type WorkspaceListing = {
 export type DreamingDefaultsView = {
   every_hours: number;
   idle_minutes: number;
-  /** The dashboard may change them (not with trust_header). */
+  /** The caller may change them: the gateway's operator, and nobody with trust_header. */
   editable: boolean;
 };
 
@@ -1189,7 +1193,7 @@ export const DREAMING_EVERY: readonly number[] = [0, 6, 24, 72, 168];
 /** The gateway's workspace browsing switch. */
 export type BrowseView = {
   browse: boolean;
-  /** The dashboard may change it (not with trust_header). */
+  /** The caller may change it: the gateway's operator, and nobody with trust_header. */
   editable: boolean;
 };
 
@@ -1631,6 +1635,7 @@ export const api = {
         },
       );
       if (!res.ok) {
+        signedOut(res);
         throw new ApiError(res.status, await res.text(), res.headers.get("content-type") ?? "");
       }
       return (await res.json()) as Attachment;
@@ -1735,6 +1740,7 @@ export const api = {
         },
       );
       if (!res.ok) {
+        signedOut(res);
         throw new ApiError(res.status, await res.text(), res.headers.get("content-type") ?? "");
       }
       return (await res.json()) as SkillPackage;

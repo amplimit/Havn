@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useFormatter, useTranslations } from "use-intl";
 import { LoginError, LoginField, PILL } from "@/components/LoginCard";
-import { api, type LoginSession, type LoginSettings } from "@/lib/api";
+import { ApiError, api, type LoginSession, type LoginSettings } from "@/lib/api";
 import { browserName } from "@/lib/login";
 
 const muted = { color: "var(--color-body)" };
@@ -48,6 +48,7 @@ export default function AccountPage() {
 function Password({ settings, onChanged }: { settings: LoginSettings; onChanged: () => void }) {
   const t = useTranslations("login.account");
   const tj = useTranslations("login.join");
+  const ts = useTranslations("login.signIn");
   const [present, setPresent] = useState("");
   const [password, setPassword] = useState("");
   const [again, setAgain] = useState("");
@@ -71,7 +72,8 @@ function Password({ settings, onChanged }: { settings: LoginSettings; onChanged:
       onChanged();
     } catch (e) {
       setState(null);
-      setError(said(e));
+      const status = e instanceof ApiError ? e.status : 0;
+      setError(status === 403 ? t("presentWrong") : status === 429 ? ts("slow") : said(e));
     }
   }
   return (

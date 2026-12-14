@@ -86,11 +86,11 @@ const team = {
     enable: "启用",
   },
   members: {
-    notFound: "用户表中没有这个用户——请先用 `{command}` 创建。",
+    notFound: "这里没有用这个用户名登录的人，也没有这个 id。",
     removeTitle: "把 {name} 移出这个团队？",
     remove: "移除",
     addTitle: "添加成员",
-    addBody: "对方须已有这里的账号：由网关的运维者在“成员”页面添加，或在主机上运行 <code>{command}</code>。",
+    addBody: "对方须已有这里的账号：由网关的运维者在左侧的“账号”页面添加，或在主机上运行 <code>{command}</code>（使用单点登录时是 <code>{sso}</code>）。",
     userPlaceholder: "登录用的用户名，或用户 id",
     adding: "添加中…",
     add: "添加",

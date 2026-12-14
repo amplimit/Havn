@@ -35,6 +35,8 @@ export default function LoginPage() {
       if (e instanceof ApiError && e.status === 401) {
         setPassword("");
         setError(t("wrong"));
+      } else if (e instanceof ApiError && e.status === 429) {
+        setError(t("slow"));
       } else {
         setError(e instanceof Error ? e.message : String(e));
       }

@@ -219,7 +219,7 @@ async fn snapshot(db: &Path, into: &Path) -> anyhow::Result<()> {
 async fn forget_browsers(copy: &Path) -> anyhow::Result<()> {
     let opts = SqliteConnectOptions::new().filename(copy);
     let mut conn = SqliteConnection::connect_with(&opts).await?;
-    for table in ["login_sessions", "login_links"] {
+    for table in ["login_sessions", "login_links", "login_browsers"] {
         // Not in a database this havn has not migrated yet.
         let there: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
@@ -1047,6 +1047,37 @@ mod tests {
             .await
             .expect("row");
         conn
+    }
+
+    #[tokio::test]
+    async fn a_copy_lets_no_browser_in() {
+        let dir = tempfile::tempdir().expect("dir");
+        let (live, copy) = (dir.path().join("havn.db"), dir.path().join("copy.db"));
+        let pool = havn_db::connect(&live).await.expect("db");
+        let user = havn_db::repo::users::ensure_default(&pool)
+            .await
+            .unwrap()
+            .id;
+        let logins = havn_db::repo::logins::turn_on(&pool, user, "ada", Some("h")).await;
+        logins.expect("on");
+        let token = havn_db::repo::logins::sign_in(&pool, user, "h", "b").await;
+        let link = havn_db::repo::logins::new_link(&pool, user).await;
+        let (token, link) = (token.expect("in"), link.expect("link"));
+        snapshot(&live, &copy).await.expect("copied");
+        forget_browsers(&copy).await.expect("forgot");
+        let copied = havn_db::connect(&copy).await.expect("copy");
+        let there = havn_db::repo::logins::signed_in(&copied, &token).await;
+        assert!(there.expect("read").is_none());
+        let there = havn_db::repo::logins::link_user(&copied, &link).await;
+        assert!(there.expect("read").is_none());
+        let hash = havn_db::repo::logins::password_hash(&copied, user).await;
+        assert_eq!(hash.expect("read").as_deref(), Some("h"));
+        let here = havn_db::repo::logins::signed_in(&pool, &token).await;
+        assert!(here.expect("read").is_some(), "as it was");
+        // Of a release before accounts there is nothing to take out.
+        let old = dir.path().join("old.db");
+        drop(database(&old, "v").await);
+        forget_browsers(&old).await.expect("nothing");
     }
 
     async fn read(path: &Path) -> String {

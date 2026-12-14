@@ -16,6 +16,10 @@ use crate::{DbError, Result};
 pub const SESSION_SECS: i64 = 30 * 24 * 60 * 60;
 /// How long a link is good.
 pub const LINK_SECS: i64 = 24 * 60 * 60;
+/// Browsers of someone's that are remembered at most.
+const BROWSERS: i64 = 20;
+/// Everything that lets a browser in, or knows it.
+const LETS_IN: [&str; 3] = ["login_sessions", "login_links", "login_browsers"];
 /// `last_used_at` is written this often at most.
 const NOTE_SECS: i64 = 60;
 
@@ -51,7 +55,9 @@ pub async fn is_on(pool: &SqlitePool) -> Result<bool> {
 
 /// Have the dashboard ask for a login. `user`, an operator from then on,
 /// signs in as `name`, with the password of `password_hash` when there is
-/// one, and is shown by it when they were only called `havn` so far.
+/// one, and is shown by it when they were only called `havn` so far. Someone
+/// who has a name keeps it: under another their agents could become someone
+/// else's.
 pub async fn turn_on(
     pool: &SqlitePool,
     user: UserId,
@@ -60,6 +66,14 @@ pub async fn turn_on(
 ) -> Result<()> {
     users::check_external_id(Some(name))?;
     let mut tx = pool.begin().await?;
+    let called: Option<Option<String>> =
+        sqlx::query_scalar("SELECT external_id FROM users WHERE id = ?1")
+            .bind(user.to_string())
+            .fetch_optional(&mut *tx)
+            .await?;
+    if called.flatten().is_some_and(|called| called != name) {
+        return Err(DbError::Conflict("the name they have"));
+    }
     let done = sqlx::query(
         "UPDATE users SET external_id = ?2, password_hash = COALESCE(?3, password_hash), \
          display_name = CASE display_name WHEN 'havn' THEN ?2 ELSE display_name END, \
@@ -90,7 +104,7 @@ pub async fn turn_off(pool: &SqlitePool) -> Result<bool> {
         .await?
         .rows_affected()
         > 0;
-    for table in ["login_sessions", "login_links"] {
+    for table in LETS_IN {
         sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM {table}")))
             .execute(&mut *tx)
             .await?;
@@ -135,18 +149,23 @@ pub async fn password_hash(pool: &SqlitePool, user: UserId) -> Result<Option<Str
 }
 
 /// Change `user`'s password, and sign out their browsers but `keep`.
+/// [`DbError::NotFound`] when it is not the one of hash `present` any more:
+/// whoever knew that one does not change it after it was changed.
 pub async fn set_password(
     pool: &SqlitePool,
     user: UserId,
+    present: &str,
     password_hash: &str,
     keep: Option<&str>,
 ) -> Result<()> {
     let mut tx = pool.begin().await?;
-    let done = sqlx::query("UPDATE users SET password_hash = ?2 WHERE id = ?1")
-        .bind(user.to_string())
-        .bind(password_hash)
-        .execute(&mut *tx)
-        .await?;
+    let done =
+        sqlx::query("UPDATE users SET password_hash = ?3 WHERE id = ?1 AND password_hash = ?2")
+            .bind(user.to_string())
+            .bind(present)
+            .bind(password_hash)
+            .execute(&mut *tx)
+            .await?;
     if done.rows_affected() == 0 {
         return Err(DbError::NotFound);
     }
@@ -155,10 +174,14 @@ pub async fn set_password(
         .bind(keep)
         .execute(&mut *tx)
         .await?;
-    sqlx::query("DELETE FROM login_links WHERE user_id = ?1")
+    for table in ["login_links", "login_browsers"] {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DELETE FROM {table} WHERE user_id = ?1"
+        )))
         .bind(user.to_string())
         .execute(&mut *tx)
         .await?;
+    }
     tx.commit().await?;
     Ok(())
 }
@@ -173,29 +196,74 @@ pub struct Session {
     pub last_used_at: i64,
 }
 
-/// Sign `user` in on `browser`: the token for its cookie.
-pub async fn sign_in(pool: &SqlitePool, user: UserId, browser: &str) -> Result<String> {
+/// Sign `user` in on `browser`, by the password of hash `present`: the token
+/// for its cookie. [`DbError::NotFound`] when they left, or that is not their
+/// password any more.
+pub async fn sign_in(
+    pool: &SqlitePool,
+    user: UserId,
+    present: &str,
+    browser: &str,
+) -> Result<String> {
     let token = new_token()?;
     let now = now();
     sqlx::query("DELETE FROM login_sessions WHERE last_used_at <= ?1")
         .bind(now - SESSION_SECS)
         .execute(pool)
         .await?;
-    // Not one who left while the password was checked.
+    // Not one who left, or changed it, while the password was checked.
     let done = sqlx::query(
         "INSERT INTO login_sessions (id, token_hash, user_id, browser, created_at, last_used_at) \
-         SELECT ?1, ?2, id, ?4, ?5, ?5 FROM users WHERE id = ?3 AND disabled_at IS NULL",
+         SELECT ?1, ?2, id, ?4, ?5, ?5 FROM users \
+         WHERE id = ?3 AND disabled_at IS NULL AND password_hash = ?6",
     )
     .bind(uuid::Uuid::now_v7().to_string())
     .bind(hash(&token))
     .bind(user.to_string())
     .bind(browser)
     .bind(now)
+    .bind(present)
     .execute(pool)
     .await?;
     if done.rows_affected() == 0 {
         return Err(DbError::NotFound);
     }
+    Ok(token)
+}
+
+/// Whether `user` signed in before on the browser that holds `token`.
+pub async fn knows_browser(pool: &SqlitePool, user: UserId, token: &str) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM login_browsers WHERE token_hash = ?1 AND user_id = ?2)",
+    )
+    .bind(hash(token))
+    .bind(user.to_string())
+    .fetch_one(pool)
+    .await?)
+}
+
+/// Remember a browser `user` signed in on: the token for its cookie.
+pub async fn remember_browser(pool: &SqlitePool, user: UserId) -> Result<String> {
+    let token = new_token()?;
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "INSERT INTO login_browsers (token_hash, user_id, last_used_at) VALUES (?1, ?2, ?3)",
+    )
+    .bind(hash(&token))
+    .bind(user.to_string())
+    .bind(now())
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "DELETE FROM login_browsers WHERE user_id = ?1 AND token_hash NOT IN \
+         (SELECT token_hash FROM login_browsers WHERE user_id = ?1 \
+          ORDER BY last_used_at DESC, rowid DESC LIMIT ?2)",
+    )
+    .bind(user.to_string())
+    .bind(BROWSERS)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
     Ok(token)
 }
 
@@ -215,12 +283,14 @@ pub async fn signed_in(pool: &SqlitePool, token: &str) -> Result<Option<(String,
     let Some((session, user, last)) = found else {
         return Ok(None);
     };
-    if last + NOTE_SECS <= now {
-        sqlx::query("UPDATE login_sessions SET last_used_at = ?2 WHERE id = ?1")
+    if last + NOTE_SECS <= now
+        && let Err(e) = sqlx::query("UPDATE login_sessions SET last_used_at = ?2 WHERE id = ?1")
             .bind(&session)
             .bind(now)
             .execute(pool)
-            .await?;
+            .await
+    {
+        tracing::warn!(error = %e, "could not note that a browser was used");
     }
     let user = UserId::from_uuid(crate::repo::parse_db_uuid(&user, "login_sessions.user_id")?);
     Ok(users::find_by_id(pool, user)
@@ -330,10 +400,14 @@ pub async fn use_link(pool: &SqlitePool, token: &str, password_hash: &str) -> Re
         .bind(password_hash)
         .execute(&mut *tx)
         .await?;
-    sqlx::query("DELETE FROM login_sessions WHERE user_id = ?1")
+    for table in ["login_sessions", "login_browsers"] {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DELETE FROM {table} WHERE user_id = ?1"
+        )))
         .bind(user.id.to_string())
         .execute(&mut *tx)
         .await?;
+    }
     tx.commit().await?;
     Ok(Some(user))
 }
@@ -403,9 +477,16 @@ pub async fn set_operator(pool: &SqlitePool, user: UserId, operator: bool) -> Re
 }
 
 /// Note that `user` left, or is back. One who left is signed out and their
-/// link void. Never the one the host acts as.
-pub async fn set_disabled(pool: &SqlitePool, user: UserId, disabled: bool) -> Result<()> {
-    if disabled && host_user(pool).await?.as_deref() == Some(user.to_string().as_str()) {
+/// link void. Never the one the host acts as, unless it acts as nobody: where
+/// a proxy says who is calling (`proxied`).
+pub async fn set_disabled(
+    pool: &SqlitePool,
+    user: UserId,
+    disabled: bool,
+    proxied: bool,
+) -> Result<()> {
+    if disabled && !proxied && host_user(pool).await?.as_deref() == Some(user.to_string().as_str())
+    {
         return Err(DbError::Conflict("the gateway's first user"));
     }
     change(
@@ -418,7 +499,7 @@ pub async fn set_disabled(pool: &SqlitePool, user: UserId, disabled: bool) -> Re
     )
     .await?;
     if disabled {
-        for table in ["login_sessions", "login_links"] {
+        for table in LETS_IN {
             sqlx::query(sqlx::AssertSqlSafe(format!(
                 "DELETE FROM {table} WHERE user_id = ?1"
             )))
@@ -464,6 +545,11 @@ mod tests {
         users::create_with_id(pool, second, "Bob", Some("bob"))
             .await
             .unwrap();
+        sqlx::query("UPDATE users SET password_hash = 'h' WHERE id = ?1")
+            .bind(second.to_string())
+            .execute(pool)
+            .await
+            .unwrap();
         (first, second)
     }
 
@@ -474,11 +560,12 @@ mod tests {
         assert!(is_operator(&pool, first).await.unwrap());
         assert!(!is_operator(&pool, second).await.unwrap());
         assert!(set_operator(&pool, first, false).await.is_err());
-        assert!(set_disabled(&pool, first, true).await.is_err());
+        assert!(set_disabled(&pool, first, true, false).await.is_err());
         set_operator(&pool, second, true).await.unwrap();
         assert!(is_operator(&pool, second).await.unwrap());
-        set_disabled(&pool, second, true).await.unwrap();
+        set_disabled(&pool, second, true, false).await.unwrap();
         assert!(!is_operator(&pool, second).await.unwrap(), "left");
+        set_disabled(&pool, first, true, true).await.unwrap();
     }
 
     #[tokio::test]
@@ -493,12 +580,16 @@ mod tests {
         assert!(!is_on(&pool).await.unwrap(), "nothing of it was kept");
         turn_on(&pool, first, "ada", Some("h1")).await.unwrap();
         turn_on(&pool, first, "ada", None).await.unwrap();
+        assert!(
+            turn_on(&pool, first, "eve", None).await.is_err(),
+            "keeps her name"
+        );
         let (user, hash) = by_name(&pool, "Ada").await.unwrap().unwrap();
         assert_eq!((user.id, hash.as_deref()), (first, Some("h1")));
         assert_eq!(user.display_name, "ada");
         assert!(by_name(&pool, "eve").await.unwrap().is_none());
 
-        let token = sign_in(&pool, second, "Firefox").await.unwrap();
+        let token = sign_in(&pool, second, "h", "Firefox").await.unwrap();
         let link = new_link(&pool, second).await.unwrap();
         assert!(turn_off(&pool).await.unwrap());
         assert!(signed_in(&pool, &token).await.unwrap().is_none());
@@ -523,8 +614,8 @@ mod tests {
     async fn a_session_ends_when_signed_out_unused_or_its_user_left() {
         let pool = crate::connect_in_memory().await.unwrap();
         let (_, bob) = two(&pool).await;
-        let a = sign_in(&pool, bob, "A").await.unwrap();
-        let b = sign_in(&pool, bob, "B").await.unwrap();
+        let a = sign_in(&pool, bob, "h", "A").await.unwrap();
+        let b = sign_in(&pool, bob, "h", "B").await.unwrap();
         let (session, user) = signed_in(&pool, &a).await.unwrap().unwrap();
         assert_eq!(user.id, bob);
         assert_eq!(sessions(&pool, bob).await.unwrap().len(), 2);
@@ -552,14 +643,46 @@ mod tests {
             .unwrap();
         assert!(signed_in(&pool, &a).await.unwrap().is_none(), "unused");
 
-        let c = sign_in(&pool, bob, "C").await.unwrap();
-        set_disabled(&pool, bob, true).await.unwrap();
+        let c = sign_in(&pool, bob, "h", "C").await.unwrap();
+        set_disabled(&pool, bob, true, false).await.unwrap();
         assert!(signed_in(&pool, &c).await.unwrap().is_none());
-        assert!(sign_in(&pool, bob, "D").await.is_err());
+        assert!(sign_in(&pool, bob, "h", "D").await.is_err());
         assert!(new_link(&pool, bob).await.is_err());
-        set_disabled(&pool, bob, false).await.unwrap();
+        set_disabled(&pool, bob, false, false).await.unwrap();
         assert!(signed_in(&pool, &c).await.unwrap().is_none(), "stays out");
-        sign_in(&pool, bob, "E").await.unwrap();
+        sign_in(&pool, bob, "h", "E").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_password_that_was_changed_meanwhile_is_good_for_nothing() {
+        let pool = crate::connect_in_memory().await.unwrap();
+        let (_, bob) = two(&pool).await;
+        // Read and found right before the change, used after it.
+        let old = password_hash(&pool, bob).await.unwrap().unwrap();
+        set_password(&pool, bob, &old, "h2", None).await.unwrap();
+        assert!(sign_in(&pool, bob, &old, "A").await.is_err());
+        assert!(set_password(&pool, bob, &old, "h3", None).await.is_err());
+        assert_eq!(
+            password_hash(&pool, bob).await.unwrap().as_deref(),
+            Some("h2")
+        );
+        sign_in(&pool, bob, "h2", "A").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn browsers_are_known_until_the_password_changes() {
+        let pool = crate::connect_in_memory().await.unwrap();
+        let (first, bob) = two(&pool).await;
+        let token = remember_browser(&pool, bob).await.unwrap();
+        assert!(knows_browser(&pool, bob, &token).await.unwrap());
+        assert!(!knows_browser(&pool, first, &token).await.unwrap());
+        for _ in 0..BROWSERS {
+            remember_browser(&pool, bob).await.unwrap();
+        }
+        assert!(!knows_browser(&pool, bob, &token).await.unwrap(), "pruned");
+        let token = remember_browser(&pool, bob).await.unwrap();
+        set_password(&pool, bob, "h", "h2", None).await.unwrap();
+        assert!(!knows_browser(&pool, bob, &token).await.unwrap());
     }
 
     #[tokio::test]
@@ -570,7 +693,7 @@ mod tests {
         let old = new_link(&pool, bob).await.unwrap();
         let link = new_link(&pool, bob).await.unwrap();
         assert!(use_link(&pool, &old, "h").await.unwrap().is_none());
-        let before = sign_in(&pool, bob, "A").await.unwrap();
+        let before = sign_in(&pool, bob, "h", "A").await.unwrap();
         assert_eq!(use_link(&pool, &link, "h2").await.unwrap().unwrap().id, bob);
         assert!(use_link(&pool, &link, "h3").await.unwrap().is_none());
         assert_eq!(

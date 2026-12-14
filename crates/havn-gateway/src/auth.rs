@@ -661,6 +661,20 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn someone_who_left_is_not_let_in_by_the_proxy_s_word() {
+        let (mut app, _bs) = state_with(true).await;
+        with_header(&mut app, "X-Forwarded-User", None);
+        let alice = add_external(&app, "alice").await;
+        let parts = parts_with_header("X-Forwarded-User", "alice");
+        assert!(!resolve(&parts, &app).await.expect("in").operator);
+        havn_db::repo::logins::set_disabled(&app.db, alice, true, true)
+            .await
+            .expect("disable");
+        let err = resolve(&parts, &app).await.expect_err("left");
+        assert!(matches!(err, ApiError::Forbidden(_)), "{err:?}");
+    }
+
+    #[tokio::test]
     async fn info_reports_the_identity_header() {
         let (mut app, _bs) = state_with(true).await;
         with_header(&mut app, "Remote-User", None);

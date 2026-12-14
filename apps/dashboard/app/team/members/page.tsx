@@ -81,7 +81,7 @@ function Members({ id }: { id: string }) {
       await load();
     } catch (err) {
       if (err instanceof ApiError && err.status === 400) {
-        setError(t("notFound", { command: 'havn user add <id> --display-name "..."' }));
+        setError(t("notFound"));
       } else {
         setError(err instanceof Error ? err.message : String(err));
       }
@@ -134,7 +134,8 @@ function Members({ id }: { id: string }) {
         <h2 className="display-h3 mb-3">{t("addTitle")}</h2>
         <p className="mb-3 text-sm" style={{ color: "var(--color-body)" }}>
           {t.rich("addBody", {
-            command: 'havn user add <uuid> --display-name "..."',
+            command: "havn user invite <name>",
+            sso: "havn user add",
             code: (chunks) => <code className="font-mono">{chunks}</code>,
           })}
         </p>

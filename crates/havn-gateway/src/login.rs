@@ -27,6 +27,11 @@ use crate::api::ApiError;
 use crate::auth::AuthedUser;
 
 const COOKIE: &str = "havn_session";
+/// The same over https: a name that only this very host can set a cookie of,
+/// so another under the same domain cannot have someone act in its session.
+const HOST_COOKIE: &str = "__Host-havn_session";
+/// What a browser someone signed in on is known by.
+const BROWSER_COOKIE: &str = "havn_browser";
 /// The longest browsers keep a cookie. The session in it ends sooner, when
 /// it is not used.
 const COOKIE_SECS: u64 = 400 * 24 * 60 * 60;
@@ -117,21 +122,49 @@ pub fn refused(password: &str, name: &str) -> Option<String> {
     }
 }
 
-/// Hashes passwords, few at a time, and slows down guessing.
+/// Who sends a password: what wrong ones are counted by.
 #[derive(Debug, Clone)]
-pub struct Passwords {
-    /// Each hash takes 19 MiB and some 50 ms.
-    hashing: Arc<Semaphore>,
-    tries: Arc<Tries>,
+pub enum Sender {
+    /// Whoever says they are called this.
+    Named(String),
+    /// A browser on which the account was signed in before, by its token, or
+    /// is now, by its session: what others try does not keep it waiting.
+    Known(String),
 }
 
-impl Default for Passwords {
+impl Sender {
+    fn key(&self) -> (bool, String) {
+        match self {
+            Self::Named(name) => (false, name.to_ascii_lowercase()),
+            Self::Known(token) => (true, token.clone()),
+        }
+    }
+}
+
+/// Room to hash in: each takes 19 MiB and some 50 ms.
+#[derive(Debug)]
+struct Room {
+    hashing: Arc<Semaphore>,
+    /// Those that hash and those that wait to.
+    queue: Arc<Semaphore>,
+}
+
+impl Default for Room {
     fn default() -> Self {
         Self {
             hashing: Arc::new(Semaphore::new(2)),
-            tries: Arc::default(),
+            queue: Arc::new(Semaphore::new(32)),
         }
     }
+}
+
+/// Hashes passwords, few at a time, and slows down guessing.
+#[derive(Debug, Clone, Default)]
+pub struct Passwords {
+    /// Apart, so that a crowd of strangers leaves room for those known.
+    strangers: Arc<Room>,
+    known: Arc<Room>,
+    tries: Arc<Tries>,
 }
 
 /// What is compared when nobody has the name, or no password yet, so that it
@@ -140,19 +173,21 @@ static NOBODYS: LazyLock<String> = LazyLock::new(|| hash_of("nobody").unwrap_or_
 
 impl Passwords {
     async fn work<T: Send + 'static>(
-        &self,
+        room: &Room,
         work: impl FnOnce() -> T + Send + 'static,
     ) -> Result<T, ApiError> {
-        let hashing = Arc::clone(&self.hashing);
+        let full = || ApiError::Unavailable("many are signing in; try again in a moment".into());
+        let queued = Arc::clone(&room.queue)
+            .try_acquire_owned()
+            .map_err(|_| full())?;
+        let hashing = Arc::clone(&room.hashing);
         let permit = tokio::time::timeout(Duration::from_secs(10), hashing.acquire_owned())
             .await
             .ok()
             .and_then(Result::ok)
-            .ok_or_else(|| {
-                ApiError::Unavailable("many are signing in; try again in a moment".into())
-            })?;
+            .ok_or_else(full)?;
         tokio::task::spawn_blocking(move || {
-            let _permit = permit;
+            let _held = (permit, queued);
             work()
         })
         .await
@@ -161,40 +196,52 @@ impl Passwords {
 
     /// The hash to keep of `password`, which [`refused`] did not refuse.
     pub async fn hash(&self, password: String) -> Result<String, ApiError> {
-        self.work(move || hash_of(&password))
+        // By whoever holds a link, or is signed in.
+        Self::work(&self.known, move || hash_of(&password))
             .await?
             .map_err(ApiError::Internal)
     }
 
-    /// Whether `password` is the one of `hash`, for whoever goes by `name`.
-    /// After some wrong ones each takes a wait, for everyone who tries that
-    /// name.
+    /// Whether `password` is the one of `hash`. After some wrong ones of a
+    /// `sender` each takes a wait.
     ///
     /// # Errors
     ///
     /// [`ApiError::TooManyRequests`] during the wait: nothing was compared.
     pub async fn check(
         &self,
-        name: &str,
+        sender: &Sender,
         password: String,
         hash: Option<String>,
     ) -> Result<bool, ApiError> {
-        if let Some(wait) = self.tries.wait(name, Instant::now()) {
-            return Err(ApiError::TooManyRequests(format!(
+        let key = sender.key();
+        // Counted as wrong before it is compared: many sent at once would all
+        // find that none was yet.
+        self.tries.begin(&key, Instant::now()).map_err(|wait| {
+            ApiError::TooManyRequests(format!(
                 "too many wrong passwords; try again in {} s",
                 wait.as_secs().max(1)
-            )));
+            ))
+        })?;
+        if password.len() > MAX_PASSWORD {
+            return Ok(false);
         }
-        let long = password.len() > MAX_PASSWORD;
-        let right = self
-            .work(move || {
-                let known = hash.is_some();
-                let hash = hash.unwrap_or_else(|| NOBODYS.clone());
-                !long && matches(&password, &hash) && known
-            })
-            .await?;
-        self.tries.note(name, right, Instant::now());
-        Ok(right)
+        let room = match sender {
+            Sender::Named(_) => &self.strangers,
+            Sender::Known(_) => &self.known,
+        };
+        let compared = Self::work(room, move || {
+            let known = hash.is_some();
+            let hash = hash.unwrap_or_else(|| NOBODYS.clone());
+            matches(&password, &hash) && known
+        })
+        .await;
+        match &compared {
+            Ok(false) => {}
+            Ok(true) => self.tries.clear(&key),
+            Err(_) => self.tries.take_back(&key),
+        }
+        compared
     }
 }
 
@@ -211,9 +258,9 @@ struct Wrong {
     last: Instant,
 }
 
-/// The wrong passwords of late. Names are told apart by a hash of their own
-/// seed into a fixed number of places: names nobody has take no memory, and
-/// behave as those someone has.
+/// The wrong passwords of late. Senders are told apart by a hash of a seed of
+/// its own into a fixed number of places: names nobody has take no memory,
+/// and behave as those someone has.
 #[derive(Debug)]
 struct Tries {
     seed: RandomState,
@@ -230,59 +277,101 @@ impl Default for Tries {
 }
 
 impl Tries {
-    fn place(&self, name: &str) -> usize {
-        usize::try_from(self.seed.hash_one(name.to_ascii_lowercase()) % BUCKETS as u64).unwrap_or(0)
-    }
-
-    /// How long until `name` may be tried again, when not now.
-    fn wait(&self, name: &str, now: Instant) -> Option<Duration> {
-        let wrong = self.wrong.lock().unwrap_or_else(PoisonError::into_inner);
-        let Wrong { count, last } = (*wrong.get(self.place(name))?)?;
-        let since = now.saturating_duration_since(last);
-        if count < FREE_TRIES || since >= FORGET {
-            return None;
-        }
-        let wait = Duration::from_secs(1 << (count - FREE_TRIES).min(5)).min(LONGEST_WAIT);
-        wait.checked_sub(since).filter(|left| !left.is_zero())
-    }
-
-    fn note(&self, name: &str, right: bool, now: Instant) {
+    fn at<T>(&self, key: &(bool, String), change: impl FnOnce(&mut Option<Wrong>) -> T) -> T {
+        let place = usize::try_from(self.seed.hash_one(key) % BUCKETS as u64).unwrap_or(0);
         let mut wrong = self.wrong.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(place) = wrong.get_mut(self.place(name)) else {
-            return;
-        };
-        *place = (!right).then(|| {
+        change(wrong.get_mut(place).unwrap_or(&mut None))
+    }
+
+    /// Count one more of `key` as wrong.
+    ///
+    /// # Errors
+    ///
+    /// How long until it may be tried again, when not now; it is not counted.
+    fn begin(&self, key: &(bool, String), now: Instant) -> Result<(), Duration> {
+        self.at(key, |place| {
             let before = place
                 .filter(|w| now.saturating_duration_since(w.last) < FORGET)
                 .map_or(0, |w| w.count);
-            Wrong {
+            if let Some(Wrong { last, .. }) = *place
+                && before >= FREE_TRIES
+            {
+                let wait = Duration::from_secs(1 << (before - FREE_TRIES).min(5)).min(LONGEST_WAIT);
+                let left = wait.saturating_sub(now.saturating_duration_since(last));
+                if !left.is_zero() {
+                    return Err(left);
+                }
+            }
+            *place = Some(Wrong {
                 count: before.saturating_add(1),
                 last: now,
+            });
+            Ok(())
+        })
+    }
+
+    /// It was right.
+    fn clear(&self, key: &(bool, String)) {
+        self.at(key, |place| *place = None);
+    }
+
+    /// It was not compared after all.
+    fn take_back(&self, key: &(bool, String)) {
+        self.at(key, |place| {
+            if let Some(wrong) = place {
+                wrong.count = wrong.count.saturating_sub(1);
             }
         });
     }
 }
 
-/// The session's token in the request's cookie.
-fn token(headers: &HeaderMap) -> Option<&str> {
+/// The session's token in the request's cookies: over https (`secure`) only
+/// from the one that nobody but this host sets.
+fn token(headers: &HeaderMap, secure: bool) -> Option<&str> {
+    named(headers, HOST_COOKIE).or_else(|| named(headers, COOKIE).filter(|_| !secure))
+}
+
+/// What the browser that sent `headers` is known by, when it is.
+pub fn browser_token(headers: &HeaderMap) -> Option<&str> {
+    named(headers, BROWSER_COOKIE)
+}
+
+fn named<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers
         .get_all(header::COOKIE)
         .iter()
         .filter_map(|v| v.to_str().ok())
         .flat_map(|v| v.split(';'))
-        .find_map(|pair| pair.trim().strip_prefix(COOKIE)?.strip_prefix('='))
+        .find_map(|pair| pair.trim().strip_prefix(name)?.strip_prefix('='))
 }
 
 /// The cookie that keeps `token`, or with `None` forgets it. Only sent over
 /// https when the page was reached over it, which its `Origin` tells.
 pub fn cookie(token: Option<&str>, headers: &HeaderMap) -> HeaderValue {
-    let https = headers
+    let name = if over_https(headers) {
+        HOST_COOKIE
+    } else {
+        COOKIE
+    };
+    set(name, token, headers)
+}
+
+/// The cookie by which the browser is known from now on.
+pub fn browser_cookie(token: &str, headers: &HeaderMap) -> HeaderValue {
+    set(BROWSER_COOKIE, Some(token), headers)
+}
+
+fn over_https(headers: &HeaderMap) -> bool {
+    headers
         .get(header::ORIGIN)
-        .is_some_and(|o| o.as_bytes().starts_with(b"https://"));
-    let secure = if https { "; Secure" } else { "" };
+        .is_some_and(|o| o.as_bytes().starts_with(b"https://"))
+}
+
+fn set(name: &str, token: Option<&str>, headers: &HeaderMap) -> HeaderValue {
+    let secure = if over_https(headers) { "; Secure" } else { "" };
     let (token, age) = token.map_or(("", 0), |token| (token, COOKIE_SECS));
     HeaderValue::from_str(&format!(
-        "{COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={age}{secure}"
+        "{name}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={age}{secure}"
     ))
     .unwrap_or(HeaderValue::from_static(""))
 }
@@ -348,7 +437,11 @@ pub async fn guard(State(state): State<AppState>, mut request: Request, next: Ne
     if from_elsewhere(&request, &state) {
         return ApiError::Forbidden("this was sent by another site's page".into()).into_response();
     }
-    let caller = match token(request.headers()) {
+    let secure =
+        state.allowed_origins.load().iter().any(|o| {
+            o.starts_with("https://") && crate::dashboard::same_origin(o, request.headers())
+        });
+    let caller = match token(request.headers(), secure) {
         None => Caller::Nobody,
         Some(token) => match logins::signed_in(&state.db, token).await {
             Ok(Some((session, user))) => match logins::is_operator(&state.db, user.id).await {
@@ -360,7 +453,9 @@ pub async fn guard(State(state): State<AppState>, mut request: Request, next: Ne
         },
     };
     if matches!(caller, Caller::Nobody) && !open(path) {
-        let page = !path.starts_with("/api") && !path.starts_with("/ws");
+        // Not what a page in the browser loads to show another (`/agent.txt`):
+        // told that it cannot, it opens the other by its address.
+        let page = !path.starts_with("/api") && !path.starts_with("/ws") && !path.ends_with(".txt");
         if page && matches!(*request.method(), Method::GET | Method::HEAD) {
             let to = request
                 .uri()
@@ -442,24 +537,56 @@ mod tests {
     #[test]
     fn guessing_gets_slower_up_to_a_bound_and_is_forgotten() {
         let tries = Tries::default();
-        let start = Instant::now();
+        let ada = Sender::Named("ada".into()).key();
+        let mut now = Instant::now();
         for _ in 0..FREE_TRIES {
-            assert_eq!(tries.wait("ada", start), None);
-            tries.note("ada", false, start);
+            assert_eq!(tries.begin(&ada, now), Ok(()));
         }
-        assert_eq!(tries.wait("Ada", start), Some(Duration::from_secs(1)));
+        let cased = Sender::Named("Ada".into()).key();
+        assert_eq!(tries.begin(&cased, now), Err(Duration::from_secs(1)));
         for _ in 0..20 {
-            tries.note("ada", false, start);
+            now += LONGEST_WAIT;
+            assert_eq!(tries.begin(&ada, now), Ok(()), "not for good");
         }
-        assert_eq!(tries.wait("ada", start), Some(LONGEST_WAIT));
-        assert_eq!(
-            tries.wait("ada", start + LONGEST_WAIT),
-            None,
-            "not for good"
-        );
-        assert_eq!(tries.wait("ada", start + FORGET), None);
-        tries.note("ada", true, start);
-        assert_eq!(tries.wait("ada", start), None);
+        assert_eq!(tries.begin(&ada, now), Err(LONGEST_WAIT));
+        let known = Sender::Known("ada".into()).key();
+        assert_eq!(tries.begin(&known, now), Ok(()), "counted apart");
+        assert_eq!(tries.begin(&ada, now + FORGET), Ok(()));
+        assert_eq!(tries.begin(&ada, now + FORGET), Ok(()), "from the start");
+        tries.clear(&ada);
+        for _ in 0..FREE_TRIES {
+            assert_eq!(tries.begin(&ada, now), Ok(()));
+        }
+        tries.take_back(&ada);
+        assert_eq!(tries.begin(&ada, now), Ok(()));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn many_sent_at_once_are_not_all_compared() {
+        let passwords = Passwords::default();
+        let hash = hash_of("correct horse battery").unwrap();
+        let send = |sender: Sender, password: &str| {
+            let (passwords, password) = (passwords.clone(), password.to_string());
+            let hash = Some(hash.clone());
+            tokio::spawn(async move { passwords.check(&sender, password, hash).await })
+        };
+        let ada = || Sender::Named("ada".into());
+        let all: Vec<_> = (0..200).map(|_| send(ada(), "a wrong one")).collect();
+        let mut compared = 0;
+        for one in all {
+            match one.await.unwrap() {
+                Ok(right) => {
+                    assert!(!right);
+                    compared += 1;
+                }
+                Err(e) => assert!(matches!(e, ApiError::TooManyRequests(_)), "{e:?}"),
+            }
+        }
+        // One more when the first wait is over before the last is sent.
+        assert!(compared <= FREE_TRIES + 1, "{compared}");
+        let known = Sender::Known("t0k".into());
+        let right = send(known, "correct horse battery").await.unwrap();
+        assert!(right.unwrap(), "she is let in all the same");
     }
 
     #[test]
@@ -469,7 +596,8 @@ mod tests {
             header::COOKIE,
             HeaderValue::from_static("a=b; havn_sessions=x; havn_session=t0k; c=d"),
         );
-        assert_eq!(token(&headers), Some("t0k"));
+        assert_eq!(token(&headers, false), Some("t0k"));
+        assert_eq!(token(&headers, true), None, "another host may have set it");
         let plain = cookie(Some("t0k"), &headers);
         let plain = plain.to_str().unwrap();
         assert!(plain.contains("HttpOnly; SameSite=Lax") && !plain.contains("Secure"));
@@ -477,18 +605,18 @@ mod tests {
             header::ORIGIN,
             HeaderValue::from_static("https://havn.example.com"),
         );
-        assert!(
-            cookie(Some("t0k"), &headers)
-                .to_str()
-                .unwrap()
-                .ends_with("; Secure")
+        let secure = cookie(Some("t0k"), &headers);
+        let secure = secure.to_str().unwrap();
+        assert!(secure.starts_with("__Host-havn_session=t0k; Path=/; "));
+        assert!(secure.ends_with("; Secure") && !secure.contains("Domain"));
+        let gone = cookie(None, &headers);
+        assert!(gone.to_str().unwrap().contains("=; Path=/; "));
+        headers.insert(
+            header::COOKIE,
+            HeaderValue::from_static("havn_session=planted; __Host-havn_session=t0k"),
         );
-        assert!(
-            cookie(None, &headers)
-                .to_str()
-                .unwrap()
-                .starts_with("havn_session=; ")
-        );
+        assert_eq!(token(&headers, true), Some("t0k"));
+        assert_eq!(token(&headers, false), Some("t0k"));
     }
 
     #[test]

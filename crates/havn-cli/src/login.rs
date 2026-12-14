@@ -1,13 +1,16 @@
 //! `havn login {on,off,link,status}` — the dashboard's own login (issue
 //! #453), and the accounts that use it. Straight to the gateway's database,
 //! as `havn user`: it is also the way back in for whoever is locked out. A
-//! running gateway looks there at each request, so it holds at once.
+//! running gateway looks there at each request, so it holds at once. What is
+//! done is in the audit log, as done by the gateway's first user, which the
+//! host acts as.
 
 use std::str::FromStr as _;
 
 use anyhow::Context as _;
 use havn_core::UserId;
 use havn_db::DbError;
+use havn_db::repo::audit::{self, NewAuditEntry};
 use havn_db::repo::logins;
 use havn_db::repo::users::{self, User};
 
@@ -21,6 +24,26 @@ async fn find(pool: &sqlx::SqlitePool, who: &str) -> anyhow::Result<User> {
         Err(_) => logins::by_name(pool, who).await?.map(|(user, _)| user),
     };
     found.with_context(|| format!("nobody is called {who:?} here: see `havn user list`"))
+}
+
+async fn note(pool: &sqlx::SqlitePool, action: &str, about: Option<&User>) -> anyhow::Result<()> {
+    let host = users::ensure_default(pool).await?;
+    let mut details = serde_json::json!({ "on_host": true });
+    if let Some(user) = about {
+        details["user_id"] = user.id.to_string().into();
+        details["name"] = user.external_id.clone().into();
+    }
+    let entry = NewAuditEntry {
+        team_id: None,
+        user_id: host.id,
+        agent_id: None,
+        action,
+        details,
+    };
+    audit::record(pool, entry)
+        .await
+        .context("writing the audit log")?;
+    Ok(())
 }
 
 /// Where the dashboard is opened: under the public names it is given, or on
@@ -58,7 +81,10 @@ fn print_link(cfg: &CliConfig, user: &User, token: &str) {
 
 pub async fn on(name: &str) -> anyhow::Result<()> {
     let cfg = load_config()?;
-    if cfg.trust_header.enabled {
+    // The gateway reads the variable too.
+    let by_env = std::env::var("HAVN_TRUST_HEADER")
+        .is_ok_and(|v| ["1", "true", "TRUE"].contains(&v.as_str()));
+    if cfg.trust_header.enabled || by_env {
         anyhow::bail!(
             "trust_header is enabled: a proxy signs people in. The gateway uses one of the two"
         );
@@ -72,15 +98,26 @@ pub async fn on(name: &str) -> anyhow::Result<()> {
             DbError::Conflict("users.external_id") => {
                 anyhow::anyhow!("someone else here is called {name:?}")
             }
+            DbError::Conflict("the name they have") => {
+                let called = user.external_id.as_deref().unwrap_or_default();
+                anyhow::anyhow!(
+                    "the gateway's first user, whose the agents so far are, is called {called:?}: \
+                     `havn login on {called}`. To give them another name first, `havn user \
+                     set-external-id {} <name>`",
+                    user.id
+                )
+            }
             e => e.into(),
         })?;
+    let user = find(&pool, name.trim()).await?;
+    note(&pool, "login.turned_on", Some(&user)).await?;
     println!("The dashboard asks for a login now.");
     if logins::password_hash(&pool, user.id).await?.is_some() {
         println!("{name} has a password; `havn login link {name}` gives a link to choose another.");
         return Ok(());
     }
     let token = logins::new_link(&pool, user.id).await?;
-    let user = find(&pool, name.trim()).await?;
+    note(&pool, "login.link_made", Some(&user)).await?;
     print_link(&cfg, &user, &token);
     Ok(())
 }
@@ -88,6 +125,7 @@ pub async fn on(name: &str) -> anyhow::Result<()> {
 pub async fn off() -> anyhow::Result<()> {
     let pool = open_db_pub().await?;
     if logins::turn_off(&pool).await? {
+        note(&pool, "login.turned_off", None).await?;
         println!(
             "The dashboard asks for no login now: whoever can open it can do everything. \
              The accounts stay."
@@ -113,6 +151,7 @@ pub async fn link(who: &str) -> anyhow::Result<()> {
             ),
             e => e.into(),
         })?;
+    note(&pool, "login.link_made", Some(&user)).await?;
     print_link(&cfg, &user, &token);
     Ok(())
 }
@@ -164,16 +203,19 @@ pub async fn invite(name: &str, display_name: Option<&str>) -> anyhow::Result<()
         Some(name),
     )
     .await?;
+    note(&pool, "user.added", Some(&user)).await?;
     let token = logins::new_link(&pool, user.id).await?;
+    note(&pool, "login.link_made", Some(&user)).await?;
     print_link(&cfg, &user, &token);
     Ok(())
 }
 
 /// `havn user disable` and `enable`.
 pub async fn set_disabled(who: &str, disabled: bool) -> anyhow::Result<()> {
+    let proxied = load_config()?.trust_header.enabled;
     let pool = open_db_pub().await?;
     let user = find(&pool, who).await?;
-    logins::set_disabled(&pool, user.id, disabled)
+    logins::set_disabled(&pool, user.id, disabled, proxied)
         .await
         .map_err(|e| match e {
             DbError::Conflict(_) => anyhow::anyhow!(
@@ -181,6 +223,12 @@ pub async fn set_disabled(who: &str, disabled: bool) -> anyhow::Result<()> {
             ),
             e => e.into(),
         })?;
+    let action = if disabled {
+        "user.disabled"
+    } else {
+        "user.enabled"
+    };
+    note(&pool, action, Some(&user)).await?;
     if disabled {
         println!(
             "{who} is signed out and cannot sign in; a running gateway stops their agents within \
@@ -204,6 +252,12 @@ pub async fn set_operator(who: &str, operator: bool) -> anyhow::Result<()> {
             ),
             e => e.into(),
         })?;
+    let action = if operator {
+        "user.operator_made"
+    } else {
+        "user.operator_removed"
+    };
+    note(&pool, action, Some(&user)).await?;
     if operator {
         println!("{who} may change the gateway's own settings on the dashboard.");
     } else {
