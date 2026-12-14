@@ -175,7 +175,7 @@ pub async fn turn_trace(
         user.id,
         agent.id,
         havn_proto::DataQuery::TurnTrace {
-            channel_id: scope_of(&state, &user, agent.id, q.scope.as_deref()).await?,
+            channel_id: scope_of(&state, &user, &agent, q.scope.as_deref()).await?,
             conversation: chat_param(Some(chat))?.unwrap_or_default(),
             turn: chat_param(Some(turn))?.unwrap_or_default(),
         },
@@ -215,7 +215,7 @@ pub async fn changed_files(
         user.id,
         agent.id,
         havn_proto::DataQuery::ChangedFiles {
-            channel_id: scope_of(&state, &user, agent.id, None).await?,
+            channel_id: scope_of(&state, &user, &agent, None).await?,
             conversation: chat_param(Some(chat))?.unwrap_or_default(),
             turn: chat_param(Some(q.turn))?.unwrap_or_default(),
         },
@@ -241,7 +241,7 @@ pub async fn restores(
         user.id,
         agent.id,
         havn_proto::DataQuery::Restores {
-            channel_id: scope_of(&state, &user, agent.id, None).await?,
+            channel_id: scope_of(&state, &user, &agent, None).await?,
             conversation: chat_param(Some(chat))?.unwrap_or_default(),
         },
         false,
@@ -272,7 +272,7 @@ pub async fn restore_files(
         user.id,
         agent.id,
         havn_proto::DataQuery::RestoreFiles {
-            channel_id: scope_of(&state, &user, agent.id, None).await?,
+            channel_id: scope_of(&state, &user, &agent, None).await?,
             conversation: chat.clone(),
             what,
         },
@@ -437,17 +437,21 @@ pub async fn linked_scopes(
 }
 
 /// The scope a request reads: `requested`, when it is one of the caller's
-/// channel chat scopes with the agent, else their web chats.
+/// channel chat scopes with the agent, or one of their agent's with another
+/// (issue #460), else their web chats.
 async fn scope_of(
     state: &AppState,
     user: &AuthedUser,
-    agent: havn_core::AgentId,
+    agent: &havn_db::repo::agents::Agent,
     requested: Option<&str>,
 ) -> Result<String, ApiError> {
     let Some(requested) = requested else {
-        return Ok(session(user, agent));
+        return Ok(session(user, agent.id));
     };
-    linked_scopes(&state.db, &state.bindings, user.id, agent)
+    if requested.starts_with(havn_proto::AGENT_CONVERSATION) && agent.owner_id == user.id {
+        return Ok(requested.to_string());
+    }
+    linked_scopes(&state.db, &state.bindings, user.id, agent.id)
         .await?
         .into_iter()
         .find(|l| l.scope == requested)
@@ -477,7 +481,7 @@ pub async fn list(
 ) -> Result<Json<ConversationResponse>, ApiError> {
     let agent = crate::api::agents::resolve_agent(&id, &user, &state).await?;
     let agent_id = agent.id;
-    let channel_id = scope_of(&state, &user, agent_id, q.scope.as_deref()).await?;
+    let channel_id = scope_of(&state, &user, &agent, q.scope.as_deref()).await?;
     let limit = q.limit.unwrap_or(DEFAULT_LIMIT).min(MAX_LIMIT);
     let rows: ConversationRows = crate::api::agents::agent_data(
         &state,
@@ -589,15 +593,75 @@ pub struct ChannelChat {
     pub scope: String,
 }
 
+/// The channel of a [`ChannelChat`] with another agent (issue #460), whose
+/// id and name are its account and sender.
+const AGENT_CHANNEL: &str = "agent";
+
+/// A chat of the agent's, and its scope.
+#[derive(Debug, Deserialize)]
+struct AgentChat {
+    #[serde(flatten)]
+    chat: Chat,
+    scope: String,
+}
+
+/// `agent`'s chats with the other agents of `user`, its owner.
+async fn agent_chats(
+    state: &AppState,
+    user: havn_core::UserId,
+    agent: havn_core::AgentId,
+) -> Result<Vec<ChannelChat>, ApiError> {
+    let chats: Vec<AgentChat> = crate::api::agents::agent_data(
+        state,
+        user,
+        agent,
+        havn_proto::DataQuery::AgentChats { limit: MAX_CHATS },
+        true,
+    )
+    .await?;
+    let names: std::collections::HashMap<String, String> = if chats.is_empty() {
+        Default::default()
+    } else {
+        havn_db::repo::agents::list_for_owner(&state.db, user)
+            .await?
+            .into_iter()
+            .map(|agent| (agent.id.to_string(), agent.name))
+            .collect()
+    };
+    Ok(chats
+        .into_iter()
+        .filter_map(|AgentChat { chat, scope }| {
+            let other = scope
+                .strip_prefix(havn_proto::AGENT_CONVERSATION)?
+                .split(':')
+                .next()?
+                .to_string();
+            Some(ChannelChat {
+                chat,
+                channel: AGENT_CHANNEL.into(),
+                // Empty for an agent deleted since.
+                sender_id: names.get(&other).cloned().unwrap_or_default(),
+                account_id: other,
+                scope,
+            })
+        })
+        .collect())
+}
+
 /// `GET /agents/:id/channel-chats`: the caller's chats with the agent in
-/// the chat apps they linked, most recently used first; read-only here.
+/// the chat apps they linked, and the agent's with other agents of theirs,
+/// most recently used first; read-only here.
 pub async fn channel_chats(
     State(state): State<AppState>,
     user: AuthedUser,
     Path(id): Path<String>,
 ) -> Result<Json<Vec<ChannelChat>>, ApiError> {
     let agent = crate::api::agents::resolve_agent(&id, &user, &state).await?;
-    let mut all = Vec::new();
+    let mut all = if agent.owner_id == user.id {
+        agent_chats(&state, user.id, agent.id).await?
+    } else {
+        Vec::new()
+    };
     for linked in linked_scopes(&state.db, &state.bindings, user.id, agent.id).await? {
         let chats: Vec<Chat> = crate::api::agents::agent_data(
             &state,
@@ -810,7 +874,7 @@ pub async fn chat_branch(
         user.id,
         agent.id,
         havn_proto::DataQuery::SwitchBranch {
-            channel_id: scope_of(&state, &user, agent.id, req.scope.as_deref()).await?,
+            channel_id: scope_of(&state, &user, &agent, req.scope.as_deref()).await?,
             conversation: chat_param(Some(chat))?.unwrap_or_default(),
             turn: chat_param(Some(req.turn))?.unwrap_or_default(),
         },
@@ -974,7 +1038,7 @@ mod scope_tests {
     #[tokio::test]
     async fn only_the_callers_own_linked_senders_are_their_channel_chats() {
         let (mut state, owner) = crate::auth::tests::state_with(false).await;
-        let agent = havn_db::repo::agents::create(
+        let row = havn_db::repo::agents::create(
             &state.db,
             havn_db::repo::agents::NewAgent {
                 owner_id: owner,
@@ -984,8 +1048,8 @@ mod scope_tests {
             },
         )
         .await
-        .unwrap()
-        .id;
+        .unwrap();
+        let agent = row.id;
         let other_agent = havn_core::AgentId::new();
         state.bindings = Arc::new(vec![
             crate::config::ChannelBindingConfig {
@@ -1045,18 +1109,33 @@ mod scope_tests {
             [mine.as_str()]
         );
         assert_eq!(
-            scope_of(&state, &me, agent, Some(&mine)).await.unwrap(),
+            scope_of(&state, &me, &row, Some(&mine)).await.unwrap(),
             mine
         );
         let theirs = crate::channel_id_codec::encode("telegram", "bot", "tg:theirs");
         assert!(matches!(
-            scope_of(&state, &me, agent, Some(&theirs)).await,
+            scope_of(&state, &me, &row, Some(&theirs)).await,
             Err(ApiError::NotFound)
         ));
         assert_eq!(
-            scope_of(&state, &me, agent, None).await.unwrap(),
+            scope_of(&state, &me, &row, None).await.unwrap(),
             session(&me, agent)
         );
+        // What other agents asked it is its owner's to read (issue #460).
+        let asked = format!("{}a:b", havn_proto::AGENT_CONVERSATION);
+        assert_eq!(
+            scope_of(&state, &me, &row, Some(&asked)).await.unwrap(),
+            asked
+        );
+        let them = AuthedUser {
+            id: someone,
+            display_name: "Someone".into(),
+            operator: true,
+        };
+        assert!(matches!(
+            scope_of(&state, &them, &row, Some(&asked)).await,
+            Err(ApiError::NotFound)
+        ));
     }
 
     #[test]

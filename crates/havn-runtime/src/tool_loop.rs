@@ -18,9 +18,8 @@ use std::time::Duration;
 use anyhow::anyhow;
 use havn_proto::codec::MAX_FRAME_BYTES;
 use havn_proto::{
-    AdminOutcome, AgentQueryOutcome, AgentQueryResponse, AgentQueryResult, AgentToGateway,
-    DataResponse, FrameError, LlmOutcome, LlmRequest, LlmResponse, MemoryForgetResponse,
-    SkillPinResponse, write_frame,
+    AdminOutcome, AgentToGateway, DataResponse, FrameError, LlmOutcome, LlmRequest, LlmResponse,
+    MemoryForgetResponse, SkillPinResponse, write_frame,
 };
 use serde_json::Value;
 use tokio::io::AsyncWrite;
@@ -29,7 +28,6 @@ use tracing::{debug, error, warn};
 use uuid::Uuid;
 
 use crate::system_prompt::SystemPrompt;
-use crate::tools::agent_query::PendingQueries;
 use crate::tools::{ToolCtx, ToolRegistry, ToolResult};
 
 tokio::task_local! {
@@ -168,14 +166,6 @@ pub struct LoopHandle {
     /// compute budget.
     pub model: Arc<String>,
     pub max_tokens: u32,
-    /// Billing override for cross-agent queries (spec §4.4 v0.7). When
-    /// `Some(user_id)` every [`LlmRequest`] this loop emits carries the
-    /// override, so the gateway resolves credentials and records usage
-    /// against the *caller's* owner, not this agent's owner. `None` for
-    /// every loop except the IncomingQuery handler. The same value is
-    /// also handed to subagent loops spawned within (caller pays
-    /// recursively).
-    pub billing_user_id: Option<String>,
     /// Cancelled when the user stops the turn: the loop ends at once,
     /// dropping the tool call in flight, and the model call unless the
     /// gateway cuts it short.
@@ -286,10 +276,9 @@ const ELIDED_TOOL_RESULT: &str =
 /// Room left in a frame for the enum tag around an [`LlmRequest`].
 const FRAME_TAG_BYTES: usize = 64;
 
-/// Replacements tried for one outbound frame over the size limit (a query
-/// answer first loses its transcript, then becomes an error); then it is
+/// Replacements tried for one outbound frame over the size limit; then it is
 /// dropped.
-const MAX_SUBSTITUTIONS: usize = 2;
+const MAX_SUBSTITUTIONS: usize = 1;
 
 /// LLM requests this runtime keeps outstanding at once, the same as the
 /// gateway's per-agent cap: further calls wait here rather than being
@@ -304,10 +293,7 @@ static LLM_SLOTS: Semaphore = Semaphore::const_new(MAX_INFLIGHT_LLM_REQUESTS);
 /// rounds…)` sentinel prefixes) for callers that only have one
 /// channel to surface a result, and re-bubbles [`Self::Infra`] as
 /// `Err(anyhow::Error)` so genuine infrastructure failures still
-/// propagate. [`run_typed`] returns the structured form so callers like
-/// `handle_incoming_query` can translate degraded outcomes into a real
-/// error code (spec §4.4 `AgentQueryOutcome::Error`) instead of
-/// dressing them up as a normal reply.
+/// propagate. [`run_typed`] returns the structured form.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum RunError {
@@ -352,11 +338,8 @@ impl std::error::Error for RunError {}
 ///
 /// Most callers want [`run`]'s flatten-to-String shape (heartbeat /
 /// parent-session / subagent all do). [`run_typed`] is for callers
-/// that need to forward a structured outcome: `handle_incoming_query`
-/// (spec §4.4 v0.7), which translates `RunError` into
-/// `AgentQueryOutcome::Error` so the calling agent's `tool_result` gets
-/// `is_error: true` rather than an error-shaped success string, and
-/// `handle_cron`, which reports a failed run as `CronOutcome::Error`.
+/// that need a structured outcome, like `handle_cron`, which reports a failed
+/// run as `CronOutcome::Error`.
 pub async fn run_typed(
     handle: &LoopHandle,
     context: &'static str,
@@ -731,7 +714,8 @@ fn is_subagent(block: &Value) -> bool {
 /// Whether a loop in `context` shows and keeps its steps: a turn answering
 /// someone, and a subagent it hands a task to (issue #222).
 fn traced(context: &'static str) -> bool {
-    context == crate::tools::context::WEBCHAT || context == crate::tools::context::SUBAGENT
+    use crate::tools::context::{AGENT_QUERY, SUBAGENT, WEBCHAT};
+    [WEBCHAT, SUBAGENT, AGENT_QUERY].contains(&context)
 }
 
 /// One tool call: its `tool_result`, and the step it adds to the turn's
@@ -930,7 +914,6 @@ async fn call_llm(
         model: model.into(),
         messages: Value::Array(messages.to_vec()),
         options: options.clone(),
-        billing_user_id: handle.billing_user_id.clone(),
         reply: reply.clone(),
     };
     let mut llm_req = build(messages, &model);
@@ -1227,7 +1210,6 @@ pub async fn write_outbound<W>(
     write: &mut W,
     frame: AgentToGateway,
     pending: &Pending,
-    queries: &PendingQueries,
 ) -> Result<(), FrameError>
 where
     W: AsyncWrite + Unpin,
@@ -1240,7 +1222,7 @@ where
             Err(FrameError::FrameTooLarge(size)) if substitutions < MAX_SUBSTITUTIONS => {
                 error!(size, "outbound frame over the size limit");
                 substitutions += 1;
-                next = oversized_frame(frame, size, substitutions, pending, queries).await;
+                next = oversized_frame(frame, size, pending).await;
             }
             Err(FrameError::FrameTooLarge(size)) => {
                 error!(
@@ -1255,14 +1237,11 @@ where
 }
 
 /// Fail the local caller waiting on an unsendable request, or build the
-/// smaller frame to send in place of an unsendable reply. `attempt` counts
-/// the replacements tried for this frame, from 1.
+/// smaller frame to send in place of an unsendable reply.
 async fn oversized_frame(
     frame: AgentToGateway,
     size: usize,
-    attempt: usize,
     pending: &Pending,
-    queries: &PendingQueries,
 ) -> Option<AgentToGateway> {
     let limit = format!("{size} bytes exceeds the {MAX_FRAME_BYTES}-byte frame limit");
     let admin_error = || AdminOutcome::Error {
@@ -1284,33 +1263,11 @@ async fn oversized_frame(
             }
             None
         }
-        AgentToGateway::AgentQuery(query) => {
-            if let Some(tx) = queries.lock().await.remove(&query.request_id) {
-                let _ = tx.send(AgentQueryResult {
-                    request_id: query.request_id,
-                    outcome: AgentQueryOutcome::Error {
-                        message: format!("agent query of {limit}"),
-                    },
-                    text: String::new(),
-                    transcript: Value::Null,
-                });
-            }
-            None
-        }
-        AgentToGateway::AgentQueryResponse(resp) if attempt == 1 && !resp.transcript.is_null() => {
-            Some(AgentToGateway::AgentQueryResponse(AgentQueryResponse {
-                transcript: Value::String(format!("transcript omitted: answer of {limit}")),
-                ..resp
-            }))
-        }
-        AgentToGateway::AgentQueryResponse(resp) => {
-            Some(AgentToGateway::AgentQueryResponse(AgentQueryResponse {
-                request_id: resp.request_id,
-                outcome: AgentQueryOutcome::Error {
-                    message: format!("answer of {limit}"),
-                },
-                text: String::new(),
-                transcript: Value::Null,
+        AgentToGateway::AgentAnswer(answer) => {
+            Some(AgentToGateway::AgentAnswer(havn_proto::AgentAnswer {
+                request_id: answer.request_id,
+                text: format!("the answer is too long: {limit}"),
+                failed: true,
             }))
         }
         AgentToGateway::MemoryForgetResponse(resp) => {
@@ -1451,16 +1408,8 @@ mod tests {
             model: String::new(),
             messages: serde_json::json!([{ "role": "user", "content": "hi" }]),
             options: serde_json::json!({}),
-            billing_user_id: None,
             reply: None,
         }
-    }
-
-    fn maps() -> (Pending, PendingQueries) {
-        (
-            Arc::new(Mutex::new(HashMap::new())),
-            Arc::new(Mutex::new(HashMap::new())),
-        )
     }
 
     fn tool_turn(id: usize, size: usize) -> Value {
@@ -1501,7 +1450,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn waiting_for_an_llm_response_is_bounded() {
         let (tx, _rx) = mpsc::channel(8);
-        let (pending, _) = maps();
+        let pending: Pending = Arc::default();
 
         let err = request_llm(&tx, &pending, request("r1"))
             .await
@@ -1517,7 +1466,7 @@ mod tests {
     #[tokio::test]
     async fn oversized_llm_request_fails_its_caller() {
         let (tx, mut rx) = mpsc::channel(8);
-        let (pending, queries) = maps();
+        let pending: Pending = Arc::default();
         let mut req = request("big");
         req.messages =
             serde_json::json!([{ "role": "user", "content": "x".repeat(MAX_FRAME_BYTES) }]);
@@ -1528,7 +1477,7 @@ mod tests {
 
         let frame = rx.recv().await.expect("queued");
         let mut wire = Vec::new();
-        write_outbound(&mut wire, frame, &pending, &queries)
+        write_outbound(&mut wire, frame, &pending)
             .await
             .expect("the stream stays usable");
         assert!(wire.is_empty(), "nothing is written");
@@ -1549,7 +1498,7 @@ mod tests {
     async fn at_the_round_limit_the_model_sums_up() {
         use crate::tools::{ToolCtx, ToolRegistry};
         let (tx, mut rx) = mpsc::channel(8);
-        let (pending, _) = maps();
+        let pending: Pending = Arc::default();
         let policy = Arc::new(havn_core::Policy::default());
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
             .max_connections(1)
@@ -1569,7 +1518,6 @@ mod tests {
             messages_mirror: false,
             model: Arc::new(String::new()),
             max_tokens: DEFAULT_MAX_TOKENS,
-            billing_user_id: None,
             stop: None,
             segments: None,
             cuts_calls: false,
@@ -1662,7 +1610,7 @@ mod tests {
     async fn an_unavailable_model_gives_way_to_its_fallback_for_the_turn() {
         use crate::tools::{ToolCtx, ToolRegistry};
         let (tx, mut rx) = mpsc::channel(8);
-        let (pending, _) = maps();
+        let pending: Pending = Arc::default();
         let policy = Arc::new(havn_core::Policy::default());
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
             .max_connections(1)
@@ -1682,7 +1630,6 @@ mod tests {
             messages_mirror: false,
             model: Arc::new("p:main".into()),
             max_tokens: DEFAULT_MAX_TOKENS,
-            billing_user_id: None,
             stop: None,
             segments: None,
             cuts_calls: false,
@@ -1764,7 +1711,7 @@ mod tests {
     #[tokio::test]
     async fn cancelled_llm_call_leaves_no_pending_entry() {
         let (tx, _rx) = mpsc::channel(8);
-        let (pending, _) = maps();
+        let pending: Pending = Arc::default();
         let call = tokio::spawn({
             let pending = Arc::clone(&pending);
             async move { request_llm(&tx, &pending, request("r1")).await }
@@ -1784,75 +1731,40 @@ mod tests {
 
     #[tokio::test]
     async fn replacements_that_are_still_too_large_are_dropped() {
-        let (pending, queries) = maps();
+        let pending: Pending = Arc::default();
         let big = "x".repeat(MAX_FRAME_BYTES);
         let mut wire = Vec::new();
+        let reply = |id: String| {
+            AgentToGateway::MemoryForgetResponse(MemoryForgetResponse {
+                request_id: id,
+                outcome: AdminOutcome::Error {
+                    message: big.clone(),
+                },
+            })
+        };
 
         // The error reply echoes the id, so it is as large as the original.
-        let unsendable = AgentToGateway::AgentQueryResponse(AgentQueryResponse {
-            request_id: big.clone(),
-            outcome: AgentQueryOutcome::Ok,
-            text: String::new(),
-            transcript: Value::Null,
-        });
         tokio::time::timeout(
             Duration::from_secs(10),
-            write_outbound(&mut wire, unsendable, &pending, &queries),
+            write_outbound(&mut wire, reply(big.clone()), &pending),
         )
         .await
         .expect("the writer does not spin")
         .expect("write");
         assert!(wire.is_empty());
 
-        // Dropping the transcript is not enough; the error reply is.
-        let answer = AgentToGateway::AgentQueryResponse(AgentQueryResponse {
-            request_id: "q".into(),
-            outcome: AgentQueryOutcome::Ok,
-            text: big.clone(),
-            transcript: serde_json::json!([big]),
-        });
-        write_outbound(&mut wire, answer, &pending, &queries)
+        write_outbound(&mut wire, reply("q".into()), &pending)
             .await
             .expect("write");
         let mut reader = tokio::io::BufReader::new(wire.as_slice());
         match havn_proto::read_frame::<_, AgentToGateway>(&mut reader).await {
-            Ok(Some(AgentToGateway::AgentQueryResponse(r))) => {
+            Ok(Some(AgentToGateway::MemoryForgetResponse(r))) => {
                 assert_eq!(r.request_id, "q");
                 assert!(
-                    matches!(r.outcome, AgentQueryOutcome::Error { .. }),
+                    matches!(&r.outcome, AdminOutcome::Error { message } if message.contains("exceeds")),
                     "{:?}",
                     r.outcome
                 );
-            }
-            other => panic!("unexpected {other:?}"),
-        }
-    }
-
-    #[tokio::test]
-    async fn oversized_query_answer_loses_only_its_transcript() {
-        let (pending, queries) = maps();
-        let answer = AgentToGateway::AgentQueryResponse(AgentQueryResponse {
-            request_id: "q".into(),
-            outcome: AgentQueryOutcome::Ok,
-            text: "answer".into(),
-            transcript: serde_json::json!(["x".repeat(MAX_FRAME_BYTES)]),
-        });
-
-        let mut wire = Vec::new();
-        write_outbound(&mut wire, answer, &pending, &queries)
-            .await
-            .expect("write");
-
-        let mut reader = tokio::io::BufReader::new(wire.as_slice());
-        match havn_proto::read_frame::<_, AgentToGateway>(&mut reader).await {
-            Ok(Some(AgentToGateway::AgentQueryResponse(r))) => {
-                assert!(
-                    matches!(r.outcome, AgentQueryOutcome::Ok),
-                    "{:?}",
-                    r.outcome
-                );
-                assert_eq!(r.text, "answer");
-                assert!(r.transcript.is_string(), "{:?}", r.transcript);
             }
             other => panic!("unexpected {other:?}"),
         }
@@ -1884,7 +1796,6 @@ mod tests {
             messages_mirror: false,
             model: Arc::new(String::new()),
             max_tokens: DEFAULT_MAX_TOKENS,
-            billing_user_id: None,
             stop: Some(stop.clone()),
             segments: None,
             cuts_calls,
@@ -1945,7 +1856,7 @@ mod tests {
     #[tokio::test]
     async fn a_stopped_call_keeps_what_it_had_written_and_its_reasoning_but_runs_no_tool() {
         let (tx, mut rx) = mpsc::channel(8);
-        let (pending, _) = maps();
+        let pending: Pending = Arc::default();
         let stop = tokio_util::sync::CancellationToken::new();
         let handle = stoppable_handle(tx, &pending, &stop, true).await;
         let gateway = tokio::spawn({
@@ -2024,7 +1935,7 @@ mod tests {
     #[tokio::test]
     async fn a_gateway_that_does_not_cut_calls_has_the_stopped_call_dropped() {
         let (tx, mut rx) = mpsc::channel(8);
-        let (pending, _) = maps();
+        let pending: Pending = Arc::default();
         let stop = tokio_util::sync::CancellationToken::new();
         let handle = stoppable_handle(tx, &pending, &stop, false).await;
         let gateway = tokio::spawn({
@@ -2061,7 +1972,7 @@ mod tests {
     #[tokio::test]
     async fn a_call_stopped_before_it_is_sent_is_not_sent() {
         let (tx, mut rx) = mpsc::channel(8);
-        let (pending, _) = maps();
+        let pending: Pending = Arc::default();
         let stop = tokio_util::sync::CancellationToken::new();
         let handle = stoppable_handle(tx, &pending, &stop, true).await;
         stop.cancel();
@@ -2076,7 +1987,7 @@ mod tests {
     #[tokio::test]
     async fn a_chat_app_turn_names_the_message_its_reply_answers_and_marks_its_end() {
         let (tx, mut rx) = mpsc::channel(8);
-        let (pending, _) = maps();
+        let pending: Pending = Arc::default();
         let stop = tokio_util::sync::CancellationToken::new();
         let mut handle = stoppable_handle(tx, &pending, &stop, true).await;
         handle.segments = Some(Segments::new(

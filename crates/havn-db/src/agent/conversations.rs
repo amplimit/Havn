@@ -1860,6 +1860,31 @@ pub async fn chats(pool: &SqlitePool, scope: &str, limit: u32) -> Result<Vec<Cha
     .await?)
 }
 
+/// A chat, and the scope it is of.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, sqlx::FromRow)]
+pub struct ScopedChat {
+    #[serde(flatten)]
+    #[sqlx(flatten)]
+    pub chat: Chat,
+    pub scope: String,
+}
+
+/// The chats of every scope that starts with `prefix`, most recently used
+/// first.
+pub async fn chats_under(pool: &SqlitePool, prefix: &str, limit: u32) -> Result<Vec<ScopedChat>> {
+    Ok(sqlx::query_as::<_, ScopedChat>(
+        "SELECT c.id, c.title, c.created_at, c.updated_at, \
+                (a.chat_id IS NOT NULL) AS active, c.scope \
+         FROM chats c LEFT JOIN active_chats a ON a.chat_id = c.id AND a.scope = c.scope \
+         WHERE substr(c.scope, 1, length(?1)) = ?1 \
+         ORDER BY c.updated_at DESC, c.rowid DESC LIMIT ?2",
+    )
+    .bind(prefix)
+    .bind(limit)
+    .fetch_all(pool)
+    .await?)
+}
+
 /// Rename chat `id` of `scope`; false when it is not one.
 pub async fn rename_chat(pool: &SqlitePool, scope: &str, id: &str, title: &str) -> Result<bool> {
     let title: String = title.trim().chars().take(MAX_TITLE_CHARS).collect();
@@ -2287,6 +2312,29 @@ mod tests {
     #![allow(clippy::expect_used, clippy::unwrap_used)]
 
     use super::*;
+
+    #[tokio::test]
+    async fn chats_of_the_scopes_under_a_prefix_are_listed_with_theirs() {
+        let pool = connect_in_memory().await.expect("pool");
+        chat_for(&pool, "web", None, "mine").await.expect("chat");
+        let a = chat_for(&pool, "from-agent:a:1", None, "first")
+            .await
+            .expect("chat");
+        let b = chat_for(&pool, "from-agent:b:2", None, "second")
+            .await
+            .expect("chat");
+        let found = chats_under(&pool, "from-agent:", 10).await.expect("chats");
+        let mut found: Vec<(String, String)> =
+            found.into_iter().map(|c| (c.chat.id, c.scope)).collect();
+        found.sort_by(|x, y| x.1.cmp(&y.1));
+        assert_eq!(
+            found,
+            [
+                (a, "from-agent:a:1".to_string()),
+                (b, "from-agent:b:2".to_string())
+            ]
+        );
+    }
 
     #[tokio::test]
     async fn heartbeats_keep_one_chat_of_their_own_made_again_when_deleted() {

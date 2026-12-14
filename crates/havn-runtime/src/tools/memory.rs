@@ -112,12 +112,14 @@ pub struct MemoryRememberTool;
 
 /// Whether this turn may change the agent's memory (issue #218): one
 /// answering its owner, the heartbeat, or a task the owner scheduled.
-/// Anything else (someone else's chat, their scheduled task, another
-/// agent's question) may not.
+/// Anything else (someone else's chat, their scheduled task) may not, nor
+/// what another agent asks, though for the owner (issue #460): its words are
+/// not theirs.
 fn may_change_memory() -> bool {
-    super::gateway::FROM_OWNER
-        .try_with(|owner| *owner)
-        .unwrap_or(false)
+    !super::gateway::for_an_agent()
+        && super::gateway::FROM_OWNER
+            .try_with(|owner| *owner)
+            .unwrap_or(false)
 }
 
 /// Whether the turn answers the owner in a private chat of theirs (issue

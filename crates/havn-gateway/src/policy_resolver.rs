@@ -400,10 +400,11 @@ pub async fn for_session(db: &SqlitePool, agent: &Agent, multi_user: bool) -> Po
     let multi_user = clamps(db, agent.owner_id, multi_user).await;
     let (mut owner, lists_read) = owner_policy(db, agent).await;
     // On a single-user gateway the agents may hand tasks to subagents
-    // unless their own policy turns it off (issue #222): what they cost is
-    // the one user's. Asking other agents stays off.
+    // (issue #222) and ask each other (issue #460) unless their own policy
+    // turns it off: what they cost, and what they know, is the one user's.
     if !multi_user {
         owner.permissions.can_spawn_subagents = true;
+        owner.permissions.can_query_other_agents = true;
         // Their scripts run on a host that is theirs.
         owner.permissions.can_run_wake_checks = true;
     }
@@ -650,12 +651,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn single_user_agents_may_spawn_subagents_unless_turned_off() {
+    async fn single_user_agents_may_use_subagents_and_each_other_unless_turned_off() {
         let db = havn_db::connect_in_memory().await.expect("db");
         let theirs = of_the_operator(&db, agent_with(json!({}))).await;
         let p = for_session(&db, &theirs, false).await;
         assert!(p.permissions.can_spawn_subagents);
-        assert!(!p.permissions.can_query_other_agents);
+        assert!(p.permissions.can_query_other_agents);
         let off = agent_with(json!({
             "policy": { "permissions": { "can_spawn_subagents": false } }
         }));

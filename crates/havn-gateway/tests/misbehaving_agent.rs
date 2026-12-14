@@ -18,13 +18,13 @@ use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt as _, StreamExt as _};
-use havn_core::{AgentId, MessageContent, OutboundMessage, Policy};
+use havn_core::{AgentId, MessageContent, OutboundMessage};
 use havn_proto::channel::{ChannelFrame, ChannelMessageContent};
 use havn_proto::codec::MAX_FRAME_BYTES;
 use havn_proto::{
-    AdminOutcome, AgentQuery, AgentQueryOutcome, AgentQueryResponse, AgentToGateway, CronOutcome,
-    CronResult, GatewayToAgent, LlmRequest, MemoryForgetResponse, PROTOCOL_VERSION, read_frame,
-    write_frame,
+    AdminOutcome, AgentAnswer, AgentToGateway, CronOutcome, CronResult, GatewayToAgent,
+    GatewayToolCall, GatewayToolOutcome, LlmRequest, MemoryForgetResponse, PROTOCOL_VERSION,
+    read_frame, write_frame,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt as _, BufReader};
@@ -518,25 +518,22 @@ fn llm_request(request_id: &str) -> AgentToGateway {
         model: "claude-sonnet-4-6".into(),
         messages: json!([{ "role": "user", "content": "hi" }]),
         options: json!({}),
-        billing_user_id: None,
         reply: None,
     })
 }
 
-fn query(request_id: &str, target: AgentId) -> AgentToGateway {
-    AgentToGateway::AgentQuery(AgentQuery {
+/// `agent_query` of the owner's, made of the agent called `target`.
+fn query(request_id: &str, target: &str) -> AgentToGateway {
+    AgentToGateway::GatewayToolCall(GatewayToolCall {
         request_id: request_id.into(),
-        target_agent_id: target.to_string(),
-        prompt: "what are you working on?".into(),
-        timeout_seconds: 30,
-        include_transcript: false,
+        name: "agent_query".into(),
+        input: json!({ "agent": target, "message": "what are you working on?" }),
+        conversation: None,
+        chat: None,
+        sender: None,
+        from_owner: true,
+        in_group: false,
     })
-}
-
-fn may_query_other_agents() -> Value {
-    let mut policy = Policy::default();
-    policy.permissions.can_query_other_agents = true;
-    json!({ "policy": policy })
 }
 
 fn outbound(channel_id: &str, text: &str) -> AgentToGateway {
@@ -579,17 +576,18 @@ async fn claims_to_be_a_connected_or_unknown_agent_are_refused() {
 #[tokio::test]
 async fn agent_query_without_permission_is_refused() {
     let gw = Gateway::start("").await;
-    let mut caller = gw.running_agent("caller", json!({})).await;
+    let off = json!({ "policy": { "permissions": { "can_query_other_agents": false } } });
+    let mut caller = gw.running_agent("caller", off).await;
     let target_id = gw.create_agent("target", json!({})).await;
     let mut target = gw.connect(target_id).await;
 
-    caller.send(&query("q1", target_id)).await;
+    caller.send(&query("q1", "target")).await;
 
-    match caller.expect("AgentQueryResult").await {
-        GatewayToAgent::AgentQueryResult(r) => {
+    match caller.expect("GatewayToolResult").await {
+        GatewayToAgent::GatewayToolResult(r) => {
             assert_eq!(r.request_id, "q1");
             assert!(
-                matches!(&r.outcome, AgentQueryOutcome::Error { message } if message.contains("not permitted")),
+                matches!(&r.outcome, GatewayToolOutcome::Error { message } if message.contains("may not ask")),
                 "{:?}",
                 r.outcome
             );
@@ -604,37 +602,34 @@ async fn agent_query_without_permission_is_refused() {
 #[tokio::test]
 async fn answers_to_requests_addressed_to_another_agent_are_ignored() {
     let gw = Gateway::start("").await;
-    let mut caller = gw.running_agent("caller", may_query_other_agents()).await;
+    let mut caller = gw.running_agent("caller", json!({})).await;
     let target_id = gw.create_agent("target", json!({})).await;
     let mut target = gw.connect(target_id).await;
     let mut intruder = gw.running_agent("intruder", json!({})).await;
 
-    caller.send(&query("q1", target_id)).await;
-    let dispatched = match target.expect("IncomingQuery").await {
-        GatewayToAgent::IncomingQuery(q) => q.request_id,
+    caller.send(&query("q1", "target")).await;
+    let asked = match target.expect("InboundMessage").await {
+        GatewayToAgent::InboundMessage(msg) => msg,
         other => panic!("unexpected {other:?}"),
     };
-    intruder
-        .send(&AgentToGateway::AgentQueryResponse(AgentQueryResponse {
-            request_id: dispatched.clone(),
-            outcome: AgentQueryOutcome::Ok,
-            text: "forged".into(),
-            transcript: Value::Null,
-        }))
-        .await;
+    let answer = |text: &str| {
+        AgentToGateway::AgentAnswer(AgentAnswer {
+            request_id: asked.answers.clone().expect("a request"),
+            text: text.into(),
+            failed: false,
+        })
+    };
+    intruder.send(&answer("forged")).await;
     intruder.fence().await;
-    target
-        .send(&AgentToGateway::AgentQueryResponse(AgentQueryResponse {
-            request_id: dispatched,
-            outcome: AgentQueryOutcome::Ok,
-            text: "genuine".into(),
-            transcript: Value::Null,
-        }))
-        .await;
-    match caller.expect("AgentQueryResult").await {
-        GatewayToAgent::AgentQueryResult(r) => {
+    target.send(&answer("genuine")).await;
+    match caller.expect("GatewayToolResult").await {
+        GatewayToAgent::GatewayToolResult(r) => {
             assert_eq!(r.request_id, "q1");
-            assert_eq!(r.text, "genuine");
+            assert!(
+                matches!(&r.outcome, GatewayToolOutcome::Ok { content } if content.ends_with("genuine")),
+                "{:?}",
+                r.outcome
+            );
         }
         other => panic!("unexpected {other:?}"),
     }
@@ -837,7 +832,6 @@ async fn oversized_frames_close_the_connection() {
         model: "claude-sonnet-4-6".into(),
         messages: json!([{ "role": "user", "content": "x".repeat(too_large) }]),
         options: json!({}),
-        billing_user_id: None,
         reply: None,
     }))
     .expect("encode");
@@ -913,11 +907,11 @@ async fn requests_with_oversized_ids_get_no_reply() {
     let gw = Gateway::start("").await;
     let target_id = gw.create_agent("target", json!({})).await;
     let mut target = gw.connect(target_id).await;
-    let agent_id = gw.create_agent("agent", may_query_other_agents()).await;
+    let agent_id = gw.create_agent("agent", json!({})).await;
     let mut agent = gw.connect(agent_id).await;
 
     agent.send(&llm_request(&"r".repeat(200))).await;
-    agent.send(&query(&"q".repeat(200), target_id)).await;
+    agent.send(&query(&"q".repeat(200), "target")).await;
     agent.fence().await;
 
     agent

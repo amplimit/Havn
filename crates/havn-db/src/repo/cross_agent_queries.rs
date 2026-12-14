@@ -1,8 +1,5 @@
-//! `cross_agent_queries` — audit row per cross-agent `AgentQuery`
-//! (spec §4.4 v0.7). One INSERT after each query finishes, regardless of
-//! outcome. The per-LLM-call usage is already covered by
-//! `credential_usages` (with `LlmRequest.billing_user_id` attributing
-//! token spend to the caller's owner).
+//! `cross_agent_queries`: a row for each request one agent made of another
+//! (`agent_query`), once it is over, whatever came of it.
 
 use havn_core::{AgentId, UserId};
 use sqlx::SqlitePool;
@@ -42,7 +39,6 @@ pub struct NewQuery<'a> {
     pub prompt: &'a str,
     pub outcome: Outcome,
     pub error_message: Option<&'a str>,
-    pub include_transcript: bool,
     pub started_at_rfc3339: &'a str,
     pub finished_at_rfc3339: &'a str,
 }
@@ -65,8 +61,8 @@ pub async fn record(pool: &SqlitePool, q: NewQuery<'_>) -> Result<()> {
     sqlx::query(
         "INSERT INTO cross_agent_queries \
          (id, caller_agent_id, target_agent_id, caller_user_id, prompt_excerpt, \
-          outcome, error_message, include_transcript, started_at, finished_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+          outcome, error_message, started_at, finished_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
     )
     .bind(Uuid::now_v7().to_string())
     .bind(q.caller_agent_id.to_string())
@@ -75,7 +71,6 @@ pub async fn record(pool: &SqlitePool, q: NewQuery<'_>) -> Result<()> {
     .bind(excerpt)
     .bind(q.outcome.as_str())
     .bind(q.error_message)
-    .bind(i64::from(q.include_transcript))
     .bind(q.started_at_rfc3339)
     .bind(q.finished_at_rfc3339)
     .execute(pool)

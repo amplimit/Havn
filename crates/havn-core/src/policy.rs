@@ -398,13 +398,10 @@ pub struct Permissions {
     /// LLM. Default off, same as `can_spawn_subagents` — pricier
     /// capabilities are opt-in.
     pub can_use_mcp: bool,
-    /// Cross-agent query (spec §4.4 v0.7). When true the runtime
-    /// registers `agent_query`, letting this agent ask another agent
-    /// owned by the same user a question and receive the answer as a
-    /// `tool_result`. Default off — same opt-in posture as
-    /// `can_spawn_subagents` and `can_use_mcp`. Recursion is prevented
-    /// at the runtime level (an agent serving an incoming query never
-    /// sees `agent_query` in its registry, regardless of this flag).
+    /// Whether the agent asks its owner's other agents, with `agent_query`,
+    /// and is asked by them (issue #460): off, it does neither. On a
+    /// single-user gateway it is on unless an agent's own policy turns it
+    /// off.
     pub can_query_other_agents: bool,
     /// `web_search`, run by the gateway with the operator's search backend.
     /// Needs no egress: the agent sees results, never the network. Queries

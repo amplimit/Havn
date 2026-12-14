@@ -25,12 +25,11 @@ use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use anyhow::Context as _;
-use havn_core::{AgentId, OutboundMessage, UserId};
+use havn_core::{AgentId, OutboundMessage};
 use havn_proto::codec::MAX_FRAME_BYTES;
 use havn_proto::{
-    AgentQuery, AgentQueryOutcome, AgentQueryResponse, AgentQueryResult, AgentToGateway,
-    FrameError, GatewayToAgent, GatewayToolCall, GatewayToolOutcome, GatewayToolResult,
-    GatewayToolSpec, IncomingQuery, LlmOutcome, LlmRequest, LlmResponse, LlmUsage,
+    AgentToGateway, FrameError, GatewayToAgent, GatewayToolCall, GatewayToolOutcome,
+    GatewayToolResult, GatewayToolSpec, LlmOutcome, LlmRequest, LlmResponse, LlmUsage,
     PROTOCOL_VERSION, read_frame, write_frame,
 };
 use sqlx::SqlitePool;
@@ -83,7 +82,7 @@ const AGENT_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Replacements tried for one frame over the size limit (a query result
 /// first loses its transcript, then becomes an error); then it is dropped.
-const MAX_SUBSTITUTIONS: usize = 2;
+const MAX_SUBSTITUTIONS: usize = 1;
 
 /// Longest request id accepted from an agent. Ids are echoed in replies, so
 /// an oversized one would make even an error reply unsendable.
@@ -116,10 +115,10 @@ pub struct AgentSocketCtx {
     /// reader matches `*Response` variants and resolves the matching
     /// pending future.
     pub admin_rpc: crate::admin_rpc::AdminRpc,
-    /// Cross-agent query correlator (spec §4.4 v0.7). The reader matches
-    /// `AgentQueryResponse` frames against this broker so the in-flight
-    /// `handle_agent_query` future can wake.
-    pub query_broker: crate::query_broker::QueryBroker,
+    /// What agents ask each other (issue #460).
+    pub agent_requests: crate::agent_requests::Requests,
+    /// Starts an agent another one asks.
+    pub start: crate::agent_requests::Starter,
     pub multi_user: bool,
     /// The LLM calls in flight of turns answering someone (issues #162
     /// and #305).
@@ -990,7 +989,7 @@ async fn write_frames<W>(
                 // Rejected before anything was written: the stream is intact.
                 Ok(Err(FrameError::FrameTooLarge(size))) if substitutions < MAX_SUBSTITUTIONS => {
                     substitutions += 1;
-                    next = oversized_reply(agent_id, frame, size, substitutions, ctx).await;
+                    next = oversized_reply(agent_id, frame, size, ctx).await;
                 }
                 Ok(Err(FrameError::FrameTooLarge(size))) => {
                     error!(%agent_id, size, "replacement frame is still over the size limit; dropping it");
@@ -1014,12 +1013,10 @@ async fn write_frames<W>(
 
 /// `frame` is over [`MAX_FRAME_BYTES`] and cannot be sent. Fail whoever is
 /// waiting on it; returns the smaller frame to send in its place, if any.
-/// `attempt` counts the replacements tried for this frame, from 1.
 async fn oversized_reply(
     agent_id: AgentId,
     frame: GatewayToAgent,
     size: usize,
-    attempt: usize,
     ctx: &AgentSocketCtx,
 ) -> Option<GatewayToAgent> {
     let limit = format!("{size} bytes exceeds the {MAX_FRAME_BYTES}-byte frame limit");
@@ -1036,45 +1033,6 @@ async fn oversized_reply(
                 trimmed: false,
                 fallback: None,
             }))
-        }
-        GatewayToAgent::AgentQueryResult(result)
-            if attempt == 1 && !result.transcript.is_null() =>
-        {
-            warn!(%agent_id, request_id = %result.request_id, size, "AgentQueryResult too large; dropping its transcript");
-            Some(GatewayToAgent::AgentQueryResult(AgentQueryResult {
-                transcript: serde_json::Value::String(format!(
-                    "transcript omitted: result of {limit}"
-                )),
-                ..result
-            }))
-        }
-        GatewayToAgent::AgentQueryResult(result) => {
-            warn!(%agent_id, request_id = %result.request_id, size, "AgentQueryResult too large; replying with an error");
-            Some(GatewayToAgent::AgentQueryResult(AgentQueryResult {
-                request_id: result.request_id,
-                outcome: AgentQueryOutcome::Error {
-                    message: format!("answer of {limit}"),
-                },
-                text: String::new(),
-                transcript: serde_json::Value::Null,
-            }))
-        }
-        GatewayToAgent::IncomingQuery(query) => {
-            warn!(%agent_id, size, "IncomingQuery too large; failing the query");
-            ctx.query_broker
-                .resolve(
-                    agent_id,
-                    AgentQueryResponse {
-                        request_id: query.request_id,
-                        outcome: AgentQueryOutcome::Error {
-                            message: format!("query of {limit}"),
-                        },
-                        text: String::new(),
-                        transcript: serde_json::Value::Null,
-                    },
-                )
-                .await;
-            None
         }
         GatewayToAgent::InboundMessage(msg) => {
             warn!(%agent_id, size, "InboundMessage too large; telling the sender");
@@ -1363,53 +1321,24 @@ async fn dispatch(agent_id: AgentId, frame: AgentToGateway, ctx: &AgentSocketCtx
                 .resolve(agent_id, &resp.request_id, resp.outcome)
                 .await;
         }
-        AgentToGateway::AgentQuery(query) => {
-            // Caller-side initiation. Spawn so a slow target doesn't
-            // block the caller's reader loop; at most
-            // MAX_INFLIGHT_AGENT_QUERIES per caller, each bounded by
-            // the timeout enforced inside the handler.
-            if query.request_id.len() > MAX_REQUEST_ID_BYTES {
-                warn!(%agent_id, len = query.request_id.len(), "dropping AgentQuery with an oversized request_id");
-                return;
-            }
-            let Some(permit) = ctx.registry.try_reserve(agent_id, Slot::Query).await else {
-                warn!(%agent_id, limit = MAX_INFLIGHT_AGENT_QUERIES, "too many agent queries in flight; refusing one");
-                let refusal = GatewayToAgent::AgentQueryResult(AgentQueryResult {
-                    request_id: query.request_id,
-                    outcome: AgentQueryOutcome::Error {
-                        message: format!(
-                            "this agent already has {MAX_INFLIGHT_AGENT_QUERIES} queries in flight; retry when one finishes"
-                        ),
-                    },
-                    text: String::new(),
-                    transcript: serde_json::Value::Null,
-                });
-                refuse(ctx, agent_id, refusal).await;
-                return;
-            };
-            let ctx_cloned = ctx.clone();
-            tokio::spawn(async move {
-                handle_agent_query(agent_id, query, ctx_cloned).await;
-                drop(permit);
-            });
-        }
-        AgentToGateway::AgentQueryResponse(resp) => {
-            // Callee-side reply — match against pending broker entry
-            // so the caller-side handler can wake.
-            ctx.query_broker.resolve(agent_id, resp).await;
-        }
         AgentToGateway::GatewayToolCall(call) => {
             if call.request_id.len() > MAX_REQUEST_ID_BYTES {
                 warn!(%agent_id, len = call.request_id.len(), "dropping GatewayToolCall with an oversized request_id");
                 return;
             }
-            let Some(permit) = ctx.registry.try_reserve(agent_id, Slot::Tool).await else {
-                warn!(%agent_id, limit = MAX_INFLIGHT_TOOL_CALLS, "too many gateway tool calls in flight; refusing one");
+            // An answer is waited for longer than any other tool's.
+            let (slot, limit) = if call.name == crate::agent_requests::TOOL_NAME {
+                (Slot::Query, MAX_INFLIGHT_AGENT_QUERIES)
+            } else {
+                (Slot::Tool, MAX_INFLIGHT_TOOL_CALLS)
+            };
+            let Some(permit) = ctx.registry.try_reserve(agent_id, slot).await else {
+                warn!(%agent_id, limit, "too many gateway tool calls in flight; refusing one");
                 let refusal = GatewayToAgent::GatewayToolResult(GatewayToolResult {
                     request_id: call.request_id,
                     outcome: GatewayToolOutcome::Error {
                         message: format!(
-                            "this agent already has {MAX_INFLIGHT_TOOL_CALLS} gateway tool calls in flight; retry when one finishes"
+                            "this agent already has {limit} such calls in flight; retry when one finishes"
                         ),
                     },
                 });
@@ -1421,6 +1350,18 @@ async fn dispatch(agent_id: AgentId, frame: AgentToGateway, ctx: &AgentSocketCtx
                 handle_gateway_tool_call(agent_id, call, ctx_cloned).await;
                 drop(permit);
             });
+        }
+        AgentToGateway::AgentAnswer(answer) => {
+            if !ctx.agent_requests.answer(agent_id, answer) {
+                debug!(%agent_id, "an answer no one waits for");
+            }
+        }
+        AgentToGateway::GatewayToolCancel { request_id } => {
+            // Only an answer of another agent is waited for long enough to
+            // matter: any other call ends on its own.
+            if ctx.agent_requests.cancel(agent_id, &request_id) {
+                debug!(%agent_id, "an agent no longer waits for another");
+            }
         }
         // The protocol enum is `#[non_exhaustive]`; future variants land
         // here so older gateways gracefully ignore frames they don't know.
@@ -2013,7 +1954,7 @@ fn minted_file_url(url: &str, prefix: &str, agent_id: AgentId) -> bool {
 /// Route `msg` to its conversation; whether it reached it (an open tab, a
 /// connected adapter).
 async fn deliver_outbound(agent_id: AgentId, msg: OutboundMessage, ctx: &AgentSocketCtx) -> bool {
-    // Three dispatch cases by channel_id shape:
+    // Dispatch by channel_id shape:
     //  1. "broadcast" sentinel — fan out to all open WebChat
     //     sessions for this agent (heartbeat/cron output).
     //  2. `ch|<channel>|<account>|<sender>` — channel adapter
@@ -2022,6 +1963,11 @@ async fn deliver_outbound(agent_id: AgentId, msg: OutboundMessage, ctx: &AgentSo
     //  3. Anything else — assumed to be a WebChat session
     //     UUID; route via webchat_router.
     //  4. `broadcast:<session>` — the same as 1, for one session's tabs.
+    //  5. `from-agent:…` — another agent, which gets an `AgentAnswer` alone
+    //     (issue #460).
+    if msg.channel_id.starts_with(havn_proto::AGENT_CONVERSATION) {
+        return false;
+    }
     if msg.channel_id == "broadcast" {
         let n = ctx.webchat_router.broadcast(agent_id, msg).await;
         debug!(%agent_id, sessions = n, "broadcast outbound delivered");
@@ -2263,6 +2209,15 @@ async fn gateway_tools_for(
     {
         tools.push(crate::secrets::spec());
     }
+    tools.extend(
+        crate::agent_requests::spec(
+            &ctx.db,
+            agent,
+            policy.permissions.can_query_other_agents,
+            ctx.multi_user,
+        )
+        .await,
+    );
     tools
 }
 
@@ -2300,8 +2255,64 @@ async fn run_gateway_tool(
         crate::transcribe::TOOL_NAME => run_transcribe(agent_id, call, ctx).await,
         crate::video::TOOL_NAME => run_watch_video(agent_id, call, ctx).await,
         crate::images::TOOL_NAME => run_generate_image(agent_id, call, ctx).await,
+        crate::agent_requests::TOOL_NAME => run_agent_query(agent_id, call, ctx).await,
         other => Err(format!("the gateway has no tool named {other:?}")),
     }
+}
+
+/// `agent_query` (issue #460). Audited as `agent.queried`, and what one
+/// agent asked another is kept in `cross_agent_queries`.
+async fn run_agent_query(
+    agent_id: AgentId,
+    call: &GatewayToolCall,
+    ctx: &AgentSocketCtx,
+) -> Result<String, String> {
+    use havn_db::repo::cross_agent_queries::{NewQuery, Outcome, record};
+    let agent = match agents_repo::find_by_id(&ctx.db, agent_id).await {
+        Ok(Some(agent)) => agent,
+        Ok(None) => return Err(format!("agent {agent_id} not found")),
+        Err(e) => return Err(format!("agent lookup failed: {e}")),
+    };
+    let started = chrono::Utc::now().to_rfc3339();
+    let asked = crate::agent_requests::run(ctx, &agent, call).await;
+    let (outcome, said, why) = match &asked.result {
+        // Only who there is.
+        Ok(listed) if asked.target.is_none() => return Ok(listed.clone()),
+        Ok(_) => (Outcome::Ok, "ok", None),
+        Err(failed) if failed.late => (Outcome::Timeout, "timeout", Some(failed.why.as_str())),
+        Err(failed) => (Outcome::Error, "error", Some(failed.why.as_str())),
+    };
+    if let Some(target) = asked.target
+        && let Err(e) = record(
+            &ctx.db,
+            NewQuery {
+                caller_agent_id: agent_id,
+                target_agent_id: target,
+                caller_user_id: agent.owner_id,
+                prompt: &asked.message,
+                outcome,
+                error_message: why,
+                started_at_rfc3339: &started,
+                finished_at_rfc3339: &chrono::Utc::now().to_rfc3339(),
+            },
+        )
+        .await
+    {
+        warn!(%agent_id, error = %e, "could not keep what an agent asked another");
+    }
+    crate::audit::record_agent_action(
+        &ctx.db,
+        agent.owner_id,
+        agent_id,
+        "agent.queried",
+        serde_json::json!({
+            "target_agent_id": asked.target.map(|id| id.to_string()),
+            "outcome": said,
+            "reason": why,
+        }),
+    )
+    .await;
+    asked.result.map_err(|failed| failed.why)
 }
 
 /// `transcribe` (issue #230): the transcript of an audio file of the
@@ -3050,25 +3061,6 @@ async fn handle_llm_request(
     // The runtime was told its stopped call wrote nothing (issue #305).
     let mut answered = false;
 
-    // Caller-pays billing override (spec §4.4 v0.7 cross-agent query).
-    // When the runtime is processing an `IncomingQuery` it stamps every
-    // `LlmRequest.billing_user_id` with the *caller's* user id, so token
-    // spend hits the caller's credentials, not the responding agent's.
-    // We validate the override is a parseable UserId before trusting it
-    // — a malformed string falls back to agent-owner billing rather than
-    // failing the call.
-    let billing_override: Option<UserId> = req
-        .billing_user_id
-        .as_deref()
-        .and_then(|s| UserId::from_str(s).ok());
-    if req.billing_user_id.is_some() && billing_override.is_none() {
-        warn!(
-            %agent_id,
-            raw = ?req.billing_user_id,
-            "LlmRequest.billing_user_id failed to parse — falling back to agent owner",
-        );
-    }
-
     // Resolve the agent's owner — the LLM call bills against THEIR
     // credentials, not against whichever HTTP user happens to be online.
     // Spec §1.7: agent ownership drives credential resolution; the
@@ -3248,41 +3240,8 @@ async fn handle_llm_request(
                     .await;
                 return;
             };
-            // Billing user. Spec §4.4 v0.7 lets a runtime stamp a
-            // `billing_user_id` override on `LlmRequest` so an
-            // IncomingQuery's LLM spend hits the caller's credentials,
-            // not the responding agent's. **In v1 (same-owner only) we
-            // accept the override only when it equals the agent's own
-            // owner.** That's a no-op functionally — same owner means
-            // override == owner_id always — but it shuts the door on a
-            // malicious or buggy runtime that fakes a victim user_id to
-            // drain someone else's tokens. When cross-owner support
-            // lands the gate becomes "is `billing_user_id` listed in
-            // an IncomingQuery this gateway dispatched to this agent?"
-            // — designed-for, not yet wired.
-            let billing_user = match billing_override {
-                Some(u) if u == owner_id => u,
-                Some(attempted_uid) => {
-                    // Don't log the attempted UserId at warn — a
-                    // malicious runtime could otherwise inject any
-                    // valid-UUID string into the gateway's structured
-                    // log stream and create false-attribution noise
-                    // in log scrapers. The rejection itself is the
-                    // signal; the value isn't needed at warn level.
-                    // Operators chasing one of these can flip RUST_LOG
-                    // to debug for `havn_gateway::agent_socket` to see
-                    // the attempted id.
-                    warn!(
-                        %agent_id,
-                        "LlmRequest.billing_user_id != agent owner — rejecting override (v1 same-owner gate; spec §4.4 v0.7)",
-                    );
-                    debug!(%agent_id, attempted = %attempted_uid, "rejected billing override target");
-                    owner_id
-                }
-                None => owner_id,
-            };
             let billing = llm_proxy::Billing {
-                user_id: billing_user,
+                user_id: owner_id,
                 agent_id: Some(agent_id),
                 agent_team: agent.team_id,
                 budget: policy.budget.clone(),
@@ -4195,441 +4154,6 @@ fn build_anthropic_request(req: &LlmRequest) -> anyhow::Result<AnthropicRequest>
     })
 }
 
-/// Hard ceiling on `AgentQuery.timeout_seconds`. Caller-supplied values
-/// are clamped — even with a malicious caller asking for 24h, the
-/// broker tears the in-flight query down well before that. Spec §4.4
-/// v0.7 specifies 300s; keep both numbers in sync if changed.
-const AGENT_QUERY_MAX_TIMEOUT_SECS: u32 = 300;
-
-/// Caller-side handler: validate same-owner, route an `IncomingQuery` to
-/// the target, await the reply (or timeout), record the audit row, and
-/// send `AgentQueryResult` back to the caller.
-///
-/// Boundary rules per spec §4.4 v0.7:
-/// - Same owner only. Cross-owner returns `Error{message: "..."}` with
-///   no audit row beyond the standard agent-not-found / not-connected
-///   paths.
-/// - Target must be connected. Dispatch refuses to auto-start; the
-///   caller's LLM sees an `Error` tool_result and decides to retry.
-/// - Timeout clamped to [`AGENT_QUERY_MAX_TIMEOUT_SECS`]; on expiry the
-///   pending broker slot is cancelled and the caller gets `Timeout`.
-async fn handle_agent_query(caller_id: AgentId, query: AgentQuery, ctx: AgentSocketCtx) {
-    let request_id = query.request_id.clone();
-    let started_at = chrono::Utc::now();
-
-    // Look up caller's owner first — every rejection path past this
-    // point can write a structured audit row (spec §4.4 rule 1: "audit
-    // row written either way"). The two paths that fail before we
-    // know the user (caller agent missing from DB, DB error during
-    // lookup) only get tracing warnings — they describe an impossible
-    // state (a connected agent absent from the agents table) so we
-    // don't have a user to attribute against.
-    let caller_agent = match havn_db::repo::agents::find_by_id(&ctx.db, caller_id).await {
-        Ok(Some(a)) => a,
-        Ok(None) => {
-            warn!(%caller_id, "agent_query from unknown caller agent");
-            send_query_error(
-                &ctx,
-                caller_id,
-                request_id.clone(),
-                "caller agent not found".into(),
-            )
-            .await;
-            return;
-        }
-        Err(e) => {
-            warn!(%caller_id, error = %e, "caller owner lookup failed");
-            send_query_error(
-                &ctx,
-                caller_id,
-                request_id.clone(),
-                format!("caller lookup failed: {e}"),
-            )
-            .await;
-            return;
-        }
-    };
-
-    let caller_owner = caller_agent.owner_id;
-
-    // The runtime only offers the agent_query tool when the policy allows
-    // it, but the frame comes from inside the sandbox, so the gateway has
-    // to enforce the same rule itself.
-    let caller_policy = policy_resolver::for_session(&ctx.db, &caller_agent, ctx.multi_user).await;
-    if !caller_policy.permissions.can_query_other_agents {
-        send_query_error(
-            &ctx,
-            caller_id,
-            request_id.clone(),
-            "querying other agents is not permitted by this agent's policy".into(),
-        )
-        .await;
-        audit_pre_dispatch(
-            &ctx,
-            caller_id,
-            caller_owner,
-            &query.target_agent_id,
-            "permission_denied",
-        )
-        .await;
-        return;
-    }
-
-    let target_id = match AgentId::from_str(&query.target_agent_id) {
-        Ok(id) => id,
-        Err(e) => {
-            send_query_error(
-                &ctx,
-                caller_id,
-                request_id.clone(),
-                format!("invalid target_agent_id: {e}"),
-            )
-            .await;
-            // No cross_agent_queries row (target_id won't satisfy the
-            // FK) but we DO write a high-level audit_log entry —
-            // operators monitoring 'agent.queried' actions see all
-            // attempted queries, valid or not.
-            audit_pre_dispatch(
-                &ctx,
-                caller_id,
-                caller_owner,
-                &query.target_agent_id,
-                "invalid_target_id",
-            )
-            .await;
-            return;
-        }
-    };
-
-    if target_id == caller_id {
-        // Querying yourself is a recursion / fork-bomb shaped pattern —
-        // refuse before the broker even touches the registry. v1 has no
-        // legitimate use case for it.
-        send_query_error(
-            &ctx,
-            caller_id,
-            request_id.clone(),
-            "cannot query self".into(),
-        )
-        .await;
-        // target_id == caller_id, so the FK is satisfied; record a full
-        // cross_agent_queries row for symmetry with cross-owner refusals.
-        record_audit(
-            &ctx,
-            caller_id,
-            target_id,
-            caller_owner,
-            &query,
-            havn_db::repo::cross_agent_queries::Outcome::Error,
-            Some("self-query refused"),
-            started_at,
-        )
-        .await;
-        return;
-    }
-    let target_agent = match havn_db::repo::agents::find_by_id(&ctx.db, target_id).await {
-        Ok(Some(a)) => a,
-        Ok(None) => {
-            send_query_error(
-                &ctx,
-                caller_id,
-                request_id.clone(),
-                "target agent not found".into(),
-            )
-            .await;
-            return;
-        }
-        Err(e) => {
-            send_query_error(
-                &ctx,
-                caller_id,
-                request_id.clone(),
-                format!("target lookup failed: {e}"),
-            )
-            .await;
-            return;
-        }
-    };
-    if target_agent.owner_id != caller_owner {
-        send_query_error(
-            &ctx,
-            caller_id,
-            request_id.clone(),
-            "target agent is owned by a different user".into(),
-        )
-        .await;
-        record_audit(
-            &ctx,
-            caller_id,
-            target_id,
-            caller_owner,
-            &query,
-            havn_db::repo::cross_agent_queries::Outcome::Error,
-            Some("cross-owner refused"),
-            started_at,
-        )
-        .await;
-        return;
-    }
-
-    if !ctx.registry.is_connected(target_id).await {
-        send_query_error(
-            &ctx,
-            caller_id,
-            request_id.clone(),
-            "target agent is not running".into(),
-        )
-        .await;
-        record_audit(
-            &ctx,
-            caller_id,
-            target_id,
-            caller_owner,
-            &query,
-            havn_db::repo::cross_agent_queries::Outcome::Error,
-            Some("target not running"),
-            started_at,
-        )
-        .await;
-        return;
-    }
-
-    // Dispatch IncomingQuery to the target.
-    let timeout_secs = query.timeout_seconds.min(AGENT_QUERY_MAX_TIMEOUT_SECS);
-    // The target sees a gateway-chosen id, not the caller's, and only the
-    // target may answer it.
-    let (dispatch_id, rx) = ctx.query_broker.register(target_id).await;
-    let incoming = IncomingQuery {
-        request_id: dispatch_id.clone(),
-        caller_agent_id: caller_id.to_string(),
-        billing_user_id: caller_owner.to_string(),
-        prompt: query.prompt.clone(),
-        include_transcript: query.include_transcript,
-    };
-    if let Err(e) = ctx
-        .registry
-        .send(target_id, GatewayToAgent::IncomingQuery(incoming))
-        .await
-    {
-        ctx.query_broker.cancel(&dispatch_id).await;
-        send_query_error(
-            &ctx,
-            caller_id,
-            request_id.clone(),
-            format!("dispatch to target failed: {e}"),
-        )
-        .await;
-        record_audit(
-            &ctx,
-            caller_id,
-            target_id,
-            caller_owner,
-            &query,
-            havn_db::repo::cross_agent_queries::Outcome::Error,
-            Some("dispatch failed"),
-            started_at,
-        )
-        .await;
-        return;
-    }
-
-    // Await the response under the (clamped) timeout.
-    let response =
-        match tokio::time::timeout(std::time::Duration::from_secs(u64::from(timeout_secs)), rx)
-            .await
-        {
-            Ok(Ok(resp)) => resp,
-            Ok(Err(_)) => {
-                // The broker drops a sender only by resolving or cancelling
-                // it, and dispatch ids are unique, so this is not expected;
-                // report it as an error rather than waiting.
-                send_query_error(
-                    &ctx,
-                    caller_id,
-                    request_id.clone(),
-                    "target replied with no payload (sender closed)".into(),
-                )
-                .await;
-                record_audit(
-                    &ctx,
-                    caller_id,
-                    target_id,
-                    caller_owner,
-                    &query,
-                    havn_db::repo::cross_agent_queries::Outcome::Error,
-                    Some("sender closed"),
-                    started_at,
-                )
-                .await;
-                return;
-            }
-            Err(_) => {
-                ctx.query_broker.cancel(&dispatch_id).await;
-                send_query_timeout(&ctx, caller_id, request_id.clone()).await;
-                record_audit(
-                    &ctx,
-                    caller_id,
-                    target_id,
-                    caller_owner,
-                    &query,
-                    havn_db::repo::cross_agent_queries::Outcome::Timeout,
-                    Some(&format!("{timeout_secs}s elapsed")),
-                    started_at,
-                )
-                .await;
-                return;
-            }
-        };
-
-    // Forward to caller. Audit row reflects the target's own outcome.
-    let audit_outcome = match &response.outcome {
-        AgentQueryOutcome::Ok => havn_db::repo::cross_agent_queries::Outcome::Ok,
-        AgentQueryOutcome::Error { .. } => havn_db::repo::cross_agent_queries::Outcome::Error,
-        AgentQueryOutcome::Timeout => havn_db::repo::cross_agent_queries::Outcome::Timeout,
-        _ => havn_db::repo::cross_agent_queries::Outcome::Error,
-    };
-    let audit_message = match &response.outcome {
-        AgentQueryOutcome::Error { message } => Some(message.as_str()),
-        _ => None,
-    };
-    record_audit(
-        &ctx,
-        caller_id,
-        target_id,
-        caller_owner,
-        &query,
-        audit_outcome,
-        audit_message,
-        started_at,
-    )
-    .await;
-
-    let result = AgentQueryResult {
-        request_id,
-        outcome: response.outcome,
-        text: response.text,
-        transcript: response.transcript,
-    };
-    if let Err(e) = ctx
-        .registry
-        .send(caller_id, GatewayToAgent::AgentQueryResult(result))
-        .await
-    {
-        warn!(%caller_id, error = %e, "could not deliver AgentQueryResult to caller");
-    }
-}
-
-async fn send_query_error(
-    ctx: &AgentSocketCtx,
-    caller_id: AgentId,
-    request_id: String,
-    msg: String,
-) {
-    let _ = ctx
-        .registry
-        .send(
-            caller_id,
-            GatewayToAgent::AgentQueryResult(AgentQueryResult {
-                request_id,
-                outcome: AgentQueryOutcome::Error { message: msg },
-                text: String::new(),
-                transcript: serde_json::Value::Null,
-            }),
-        )
-        .await;
-}
-
-async fn send_query_timeout(ctx: &AgentSocketCtx, caller_id: AgentId, request_id: String) {
-    let _ = ctx
-        .registry
-        .send(
-            caller_id,
-            GatewayToAgent::AgentQueryResult(AgentQueryResult {
-                request_id,
-                outcome: AgentQueryOutcome::Timeout,
-                text: String::new(),
-                transcript: serde_json::Value::Null,
-            }),
-        )
-        .await;
-}
-
-#[allow(clippy::too_many_arguments, reason = "audit row is wide on purpose")]
-async fn record_audit(
-    ctx: &AgentSocketCtx,
-    caller_id: AgentId,
-    target_id: AgentId,
-    caller_user_id: UserId,
-    query: &AgentQuery,
-    outcome: havn_db::repo::cross_agent_queries::Outcome,
-    error_message: Option<&str>,
-    started_at: chrono::DateTime<chrono::Utc>,
-) {
-    let started = started_at.to_rfc3339();
-    let finished = chrono::Utc::now().to_rfc3339();
-    if let Err(e) = havn_db::repo::cross_agent_queries::record(
-        &ctx.db,
-        havn_db::repo::cross_agent_queries::NewQuery {
-            caller_agent_id: caller_id,
-            target_agent_id: target_id,
-            caller_user_id,
-            prompt: &query.prompt,
-            outcome,
-            error_message,
-            include_transcript: query.include_transcript,
-            started_at_rfc3339: &started,
-            finished_at_rfc3339: &finished,
-        },
-    )
-    .await
-    {
-        warn!(error = %e, "cross_agent_queries audit write failed (non-fatal)");
-    }
-
-    // Also write a high-level audit_log row so /teams/:id/audit picks
-    // it up alongside the existing actions.
-    crate::audit::record_agent_action(
-        &ctx.db,
-        caller_user_id,
-        caller_id,
-        "agent.queried",
-        serde_json::json!({
-            "target_agent_id": target_id.to_string(),
-            "outcome": match outcome {
-                havn_db::repo::cross_agent_queries::Outcome::Ok => "ok",
-                havn_db::repo::cross_agent_queries::Outcome::Error => "error",
-                havn_db::repo::cross_agent_queries::Outcome::Timeout => "timeout",
-            },
-        }),
-    )
-    .await;
-}
-
-/// Audit a query that was rejected before dispatch — used when the
-/// target_agent_id failed to parse so we can't write a
-/// `cross_agent_queries` row (FK to agents would be invalid). The
-/// high-level audit log still gets a row with the stringy target.
-async fn audit_pre_dispatch(
-    ctx: &AgentSocketCtx,
-    caller_id: AgentId,
-    caller_user_id: UserId,
-    target_agent_id_raw: &str,
-    reason: &str,
-) {
-    crate::audit::record_agent_action(
-        &ctx.db,
-        caller_user_id,
-        caller_id,
-        "agent.queried",
-        serde_json::json!({
-            "target_agent_id": target_agent_id_raw,
-            "outcome": "error",
-            "reason": reason,
-        }),
-    )
-    .await;
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used)]
@@ -4672,10 +4196,10 @@ mod tests {
         msg = from_agent(msg);
         assert!(msg.buttons.is_empty(), "an agent's buttons are dropped");
     }
+    use havn_core::UserId;
     use havn_db::connect_in_memory;
     use havn_db::repo::agents::{NewAgent, create as create_agent};
     use havn_db::repo::users::{NewUser, create as create_user};
-    use havn_proto::AgentQueryOutcome;
     use havn_spawner::AgentHandle;
     use std::time::Duration;
 
@@ -4756,7 +4280,9 @@ mod tests {
             bindings: Arc::new(Vec::new()),
             channels: Default::default(),
             admin_rpc: crate::admin_rpc::AdminRpc::new(),
-            query_broker: crate::query_broker::QueryBroker::new(),
+            agent_requests: crate::agent_requests::Requests::default(),
+            // Nothing is started here: an agent that is connected runs.
+            start: Arc::new(|_, _| Box::pin(std::future::ready(Ok(())))),
             multi_user,
             reply_streams: ReplyStreams::default(),
             chat_replies: ChatReplies::default(),
@@ -4821,50 +4347,56 @@ mod tests {
         (agent.id, rx)
     }
 
-    fn query_to(target: AgentId) -> AgentQuery {
-        AgentQuery {
+    /// An `agent_query` of the owner's own chat `chat`.
+    fn asks(chat: &str, agent: Option<&str>, message: &str) -> GatewayToolCall {
+        let mut input = serde_json::json!({ "message": message });
+        if let Some(agent) = agent {
+            input["agent"] = agent.into();
+        }
+        GatewayToolCall {
             request_id: "q1".into(),
-            target_agent_id: target.to_string(),
-            prompt: "show me your conversation".into(),
-            timeout_seconds: 1,
-            include_transcript: true,
+            name: crate::agent_requests::TOOL_NAME.into(),
+            input,
+            conversation: Some(uuid::Uuid::nil().to_string()),
+            chat: Some(chat.into()),
+            sender: None,
+            from_owner: true,
+            in_group: false,
         }
     }
 
-    fn policy_allowing_queries() -> serde_json::Value {
-        let mut p = Policy::default();
-        p.permissions.can_query_other_agents = true;
-        serde_json::json!({ "policy": p })
-    }
-
-    #[tokio::test]
-    async fn agent_query_is_refused_when_policy_forbids_it() {
-        let ctx = ctx_with(false, false).await;
-        let owner = create_user(&ctx.db, NewUser { display_name: "o" })
+    /// What `rx` was asked by another agent.
+    async fn asked(rx: &mut mpsc::Receiver<GatewayToAgent>) -> havn_core::InboundMessage {
+        match tokio::time::timeout(Duration::from_secs(5), rx.recv())
             .await
-            .expect("user")
-            .id;
-        let (caller, mut caller_rx) =
-            connected_agent(&ctx, owner, "caller", serde_json::json!({})).await;
-        let (target, mut target_rx) =
-            connected_agent(&ctx, owner, "target", serde_json::json!({})).await;
-
-        handle_agent_query(caller, query_to(target), ctx.clone()).await;
-
-        match caller_rx.try_recv().expect("caller gets a result") {
-            GatewayToAgent::AgentQueryResult(r) => {
-                assert!(
-                    matches!(r.outcome, AgentQueryOutcome::Error { .. }),
-                    "{:?}",
-                    r.outcome
-                );
-            }
-            other => panic!("unexpected frame {other:?}"),
+            .expect("asked within 5s")
+            .expect("frame")
+        {
+            GatewayToAgent::InboundMessage(msg) => msg,
+            other => panic!("unexpected {other:?}"),
         }
-        assert!(
-            target_rx.try_recv().is_err(),
-            "the target must not receive the query"
-        );
+    }
+
+    /// Answer `msg` as `agent`; whether someone waited for it.
+    fn answers(
+        ctx: &AgentSocketCtx,
+        agent: AgentId,
+        msg: &havn_core::InboundMessage,
+        text: &str,
+        failed: bool,
+    ) -> bool {
+        ctx.agent_requests.answer(
+            agent,
+            havn_proto::AgentAnswer {
+                request_id: msg.answers.clone().expect("a request"),
+                text: text.into(),
+                failed,
+            },
+        )
+    }
+
+    fn queries(on: bool) -> serde_json::Value {
+        serde_json::json!({ "policy": { "permissions": { "can_query_other_agents": on } } })
     }
 
     async fn add_openrouter_key(ctx: &AgentSocketCtx, owner: UserId) {
@@ -4907,6 +4439,269 @@ mod tests {
         serde_json::json!({ "policy": p })
     }
 
+    async fn an_operator(ctx: &AgentSocketCtx) -> UserId {
+        let user = create_user(&ctx.db, NewUser { display_name: "o" })
+            .await
+            .expect("user")
+            .id;
+        havn_db::repo::logins::set_operator(&ctx.db, user, true)
+            .await
+            .expect("operator");
+        user
+    }
+
+    #[tokio::test]
+    async fn an_agent_asks_another_of_its_owners_by_name_and_gets_the_answer() {
+        let ctx = ctx_with(false, false).await;
+        let owner = an_operator(&ctx).await;
+        let (caller, _caller_rx) =
+            connected_agent(&ctx, owner, "test2", serde_json::json!({})).await;
+        let (target, mut target_rx) =
+            connected_agent(&ctx, owner, "test1", serde_json::json!({})).await;
+        let (aside, mut aside_rx) =
+            connected_agent(&ctx, owner, "aside", serde_json::json!({})).await;
+        let chat = uuid::Uuid::now_v7().to_string();
+
+        let listed = run_gateway_tool(caller, &asks(&chat, None, ""), &ctx)
+            .await
+            .expect("who there is");
+        assert!(listed.contains("\"test1\", \"aside\""), "{listed}");
+
+        // The URLs it may read itself go along, one it made up does not.
+        let read = url::Url::parse("https://example.org/report").expect("url");
+        let made_up = url::Url::parse("https://example.net/?q=secret").expect("url");
+        ctx.registry.known_urls().record(caller, &read);
+        let call = asks(
+            &chat,
+            Some("Test1"),
+            &format!("Sum up {read} and {made_up}"),
+        );
+        let waits = tokio::spawn({
+            let ctx = ctx.clone();
+            async move { run_gateway_tool(caller, &call, &ctx).await }
+        });
+        let msg = asked(&mut target_rx).await;
+        assert_eq!(msg.sender_id, "test2");
+        assert!(msg.from_owner && !msg.group);
+        assert_eq!(
+            msg.channel_id,
+            format!("{}{caller}:{chat}", havn_proto::AGENT_CONVERSATION)
+        );
+        assert!(ctx.registry.known_urls().contains(target, &read));
+        assert!(!ctx.registry.known_urls().contains(target, &made_up));
+
+        // Another agent's answer to it is none, and it asks on itself.
+        assert!(!answers(&ctx, aside, &msg, "forged", false));
+        let mut on = asks(&chat, Some("test2"), "and you?");
+        on.conversation = Some(msg.channel_id.clone());
+        let refused = run_gateway_tool(target, &on, &ctx)
+            .await
+            .expect_err("who asked waits");
+        assert!(refused.contains("already waiting"), "{refused}");
+        on.input["agent"] = "aside".into();
+        let further = tokio::spawn({
+            let ctx = ctx.clone();
+            async move { run_gateway_tool(target, &on, &ctx).await }
+        });
+        let passed_on = asked(&mut aside_rx).await;
+        assert!(answers(&ctx, aside, &passed_on, "fine", false));
+        assert!(
+            further
+                .await
+                .expect("join")
+                .expect("answer")
+                .ends_with("fine")
+        );
+
+        assert!(answers(&ctx, target, &msg, " All sold. ", false));
+        let answer = waits.await.expect("join").expect("answer");
+        assert!(
+            answer.starts_with("What \"test1\" answered") && answer.ends_with("All sold."),
+            "{answer}"
+        );
+        assert!(
+            !answers(&ctx, target, &msg, "again", false),
+            "answered already"
+        );
+        let call = asks(&chat, Some("test1"), "and now?");
+        let waits = tokio::spawn({
+            let ctx = ctx.clone();
+            async move { run_gateway_tool(caller, &call, &ctx).await }
+        });
+        let msg = asked(&mut target_rx).await;
+        assert!(answers(&ctx, target, &msg, "no credit left", true));
+        let why = waits.await.expect("join").expect_err("failed");
+        assert!(why.contains("could not answer: no credit left"), "{why}");
+        let kept: Vec<(String, String)> = sqlx::query_as(
+            "SELECT target_agent_id, outcome FROM cross_agent_queries \
+             WHERE caller_agent_id = ?1 ORDER BY started_at",
+        )
+        .bind(caller.to_string())
+        .fetch_all(&ctx.db)
+        .await
+        .expect("kept");
+        assert_eq!(
+            kept,
+            [
+                (target.to_string(), "ok".to_string()),
+                (target.to_string(), "error".to_string())
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_agent_is_asked_for_its_owner_alone_and_where_both_work_with_others() {
+        let ctx = ctx_with(false, false).await;
+        let owner = an_operator(&ctx).await;
+        let (caller, _caller_rx) =
+            connected_agent(&ctx, owner, "caller", serde_json::json!({})).await;
+        let (quiet, mut quiet_rx) = connected_agent(&ctx, owner, "quiet", queries(false)).await;
+        let stranger = create_user(&ctx.db, NewUser { display_name: "s" })
+            .await
+            .expect("user")
+            .id;
+        let (_, mut theirs_rx) =
+            connected_agent(&ctx, stranger, "theirs", serde_json::json!({})).await;
+        let chat = uuid::Uuid::now_v7().to_string();
+
+        let refused = |from, call| {
+            let ctx = ctx.clone();
+            async move {
+                run_gateway_tool(from, &call, &ctx)
+                    .await
+                    .expect_err("refused")
+            }
+        };
+        let why = refused(caller, asks(&chat, Some("quiet"), "hi")).await;
+        assert!(why.contains("working with other agents"), "{why}");
+        // Another owner's is as one that is not there.
+        let why = refused(caller, asks(&chat, Some("theirs"), "hi")).await;
+        assert!(why.contains("no agent called \"theirs\""), "{why}");
+        for (from_owner, in_group) in [(false, false), (true, true)] {
+            let mut call = asks(&chat, None, "");
+            call.from_owner = from_owner;
+            call.in_group = in_group;
+            let why = refused(caller, call).await;
+            assert!(why.contains("for your owner alone"), "{why}");
+        }
+        // One that has it off is told where it is turned on.
+        let why = refused(quiet, asks(&chat, Some("caller"), "hi")).await;
+        assert!(why.contains("settings page"), "{why}");
+        let row = agents_repo::find_by_id(&ctx.db, quiet)
+            .await
+            .expect("db")
+            .expect("agent");
+        let policy = policy_resolver::for_session(&ctx.db, &row, false).await;
+        let offered = gateway_tools_for(&ctx, &row, &policy).await;
+        let tool = offered
+            .iter()
+            .find(|t| t.name == crate::agent_requests::TOOL_NAME)
+            .expect("offered");
+        assert!(
+            tool.description.contains("\"caller\"") && tool.description.contains("settings page"),
+            "{}",
+            tool.description
+        );
+        assert!(quiet_rx.try_recv().is_err() && theirs_rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_request_ends_when_the_agent_asked_stops() {
+        let ctx = ctx_with(false, false).await;
+        let owner = an_operator(&ctx).await;
+        let (caller, _caller_rx) =
+            connected_agent(&ctx, owner, "caller", serde_json::json!({})).await;
+        let (target, mut target_rx) =
+            connected_agent(&ctx, owner, "target", serde_json::json!({})).await;
+        let call = asks(&uuid::Uuid::now_v7().to_string(), Some("target"), "hi");
+        let waits = tokio::spawn({
+            let ctx = ctx.clone();
+            async move { run_gateway_tool(caller, &call, &ctx).await }
+        });
+        asked(&mut target_rx).await;
+        ctx.registry.remove(target).await;
+        let why = tokio::time::timeout(Duration::from_secs(10), waits)
+            .await
+            .expect("not left waiting")
+            .expect("join")
+            .expect_err("no answer");
+        assert!(why.contains("stopped before it answered"), "{why}");
+    }
+
+    #[tokio::test]
+    async fn a_request_that_waits_for_an_approval_says_so_and_goes_on() {
+        let ctx = ctx_with(false, false).await;
+        let owner = an_operator(&ctx).await;
+        let (caller, _caller_rx) =
+            connected_agent(&ctx, owner, "caller", serde_json::json!({})).await;
+        let (target, mut target_rx) =
+            connected_agent(&ctx, owner, "target", serde_json::json!({})).await;
+        let call = asks(&uuid::Uuid::now_v7().to_string(), Some("target"), "hi");
+        let waits = tokio::spawn({
+            let ctx = ctx.clone();
+            async move { run_gateway_tool(caller, &call, &ctx).await }
+        });
+        let msg = asked(&mut target_rx).await;
+        let approval = havn_proto::ApprovalRequest {
+            request_id: "a1".into(),
+            channel_id: msg.channel_id.clone(),
+            tool: "shell".into(),
+            input: "{}".into(),
+            reason: String::new(),
+            kind: String::new(),
+        };
+        assert!(ctx.webchat_router.ask_approval(target, approval).await);
+        let why = tokio::time::timeout(Duration::from_secs(15), waits)
+            .await
+            .expect("not left waiting")
+            .expect("join")
+            .expect_err("no answer yet");
+        assert!(why.contains("has to approve its use of \"shell\""), "{why}");
+        match target_rx.recv().await.expect("frame") {
+            GatewayToAgent::WithdrawRequest { request_id, stop } => {
+                assert_eq!(Some(request_id), msg.answers);
+                assert!(!stop, "what runs goes on");
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn an_agent_no_one_waits_for_is_stopped() {
+        let ctx = ctx_with(false, false).await;
+        let owner = an_operator(&ctx).await;
+        let (caller, _caller_rx) =
+            connected_agent(&ctx, owner, "caller", serde_json::json!({})).await;
+        let (_, mut target_rx) =
+            connected_agent(&ctx, owner, "target", serde_json::json!({})).await;
+        let call = asks(&uuid::Uuid::now_v7().to_string(), Some("target"), "hi");
+        let request_id = call.request_id.clone();
+        let waits = tokio::spawn({
+            let ctx = ctx.clone();
+            async move { run_gateway_tool(caller, &call, &ctx).await }
+        });
+        let msg = asked(&mut target_rx).await;
+        dispatch(
+            caller,
+            AgentToGateway::GatewayToolCancel { request_id },
+            &ctx,
+        )
+        .await;
+        match tokio::time::timeout(Duration::from_secs(5), target_rx.recv())
+            .await
+            .expect("told at once")
+            .expect("frame")
+        {
+            GatewayToAgent::WithdrawRequest { request_id, stop } => {
+                assert_eq!(Some(request_id), msg.answers);
+                assert!(stop);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        let why = waits.await.expect("join").expect_err("no answer");
+        assert!(why.contains("you were stopped"), "{why}");
+    }
+
     #[tokio::test]
     async fn web_search_is_offered_with_a_backend_and_the_permission() {
         let ctx = ctx_with(false, false).await;
@@ -4928,6 +4723,8 @@ mod tests {
                     .await
                     .into_iter()
                     .map(|t| t.name)
+                    // Offered for there being two agents, with or without.
+                    .filter(|name| name != crate::agent_requests::TOOL_NAME)
                     .collect::<Vec<_>>()
             }
         };
@@ -5793,30 +5590,6 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn agent_query_is_dispatched_when_policy_allows_it() {
-        let ctx = ctx_with(false, false).await;
-        let owner = create_user(&ctx.db, NewUser { display_name: "o" })
-            .await
-            .expect("user")
-            .id;
-        let (caller, _caller_rx) =
-            connected_agent(&ctx, owner, "caller", policy_allowing_queries()).await;
-        let (target, mut target_rx) =
-            connected_agent(&ctx, owner, "target", serde_json::json!({})).await;
-
-        tokio::spawn(handle_agent_query(caller, query_to(target), ctx.clone()));
-
-        let frame = tokio::time::timeout(Duration::from_secs(5), target_rx.recv())
-            .await
-            .expect("dispatch within 5s")
-            .expect("frame");
-        assert!(
-            matches!(frame, GatewayToAgent::IncomingQuery(_)),
-            "{frame:?}"
-        );
-    }
-
     async fn llm_error_for(
         catalog: &[&str],
         agent_config: serde_json::Value,
@@ -5916,7 +5689,6 @@ mod tests {
             model: "claude-test".into(),
             messages: serde_json::json!([{ "role": "user", "content": "hi" }]),
             options: serde_json::json!({}),
-            billing_user_id: None,
             reply: None,
         }
     }
@@ -6830,34 +6602,18 @@ mod tests {
     async fn oversized_frames_fail_whoever_waits_on_them() {
         let ctx = ctx_with(false, false).await;
         let agent_id = AgentId::new();
-        let (dispatch_id, query_rx) = ctx.query_broker.register(agent_id).await;
         let (client, server) = tokio::io::duplex(64 * 1024);
         let (tx, _, writer) = spawn_writer(&ctx, server, agent_id);
         let big = "x".repeat(MAX_FRAME_BYTES);
 
-        let frames = [
-            GatewayToAgent::IncomingQuery(IncomingQuery {
-                request_id: dispatch_id,
-                caller_agent_id: AgentId::new().to_string(),
-                billing_user_id: "u".into(),
-                prompt: big.clone(),
-                include_transcript: false,
-            }),
-            GatewayToAgent::LlmResponse(LlmResponse {
-                request_id: "llm".into(),
-                outcome: LlmOutcome::Ok,
-                provider_response: serde_json::json!({ "content": big }),
-                usage: None,
-                trimmed: false,
-                fallback: None,
-            }),
-            GatewayToAgent::AgentQueryResult(AgentQueryResult {
-                request_id: "q".into(),
-                outcome: AgentQueryOutcome::Ok,
-                text: "answer".into(),
-                transcript: serde_json::json!([big]),
-            }),
-        ];
+        let frames = [GatewayToAgent::LlmResponse(LlmResponse {
+            request_id: "llm".into(),
+            outcome: LlmOutcome::Ok,
+            provider_response: serde_json::json!({ "content": big }),
+            usage: None,
+            trimmed: false,
+            fallback: None,
+        })];
         for frame in frames {
             tx.send(frame).await.expect("queue");
         }
@@ -6875,34 +6631,11 @@ mod tests {
             }
             other => panic!("unexpected {other:?}"),
         }
-        match read_frame::<_, GatewayToAgent>(&mut reader).await {
-            Ok(Some(GatewayToAgent::AgentQueryResult(r))) => {
-                assert_eq!(r.request_id, "q");
-                assert!(
-                    matches!(r.outcome, AgentQueryOutcome::Ok),
-                    "{:?}",
-                    r.outcome
-                );
-                assert_eq!(r.text, "answer");
-                assert!(r.transcript.is_string(), "transcript is replaced by a note");
-            }
-            other => panic!("unexpected {other:?}"),
-        }
         assert!(matches!(
             read_frame::<_, GatewayToAgent>(&mut reader).await,
             Ok(None)
         ));
         writer.await.expect("writer");
-
-        let answer = tokio::time::timeout(Duration::from_secs(5), query_rx)
-            .await
-            .expect("the caller is not left waiting")
-            .expect("answer");
-        assert!(
-            matches!(answer.outcome, AgentQueryOutcome::Error { .. }),
-            "{:?}",
-            answer.outcome
-        );
     }
 
     #[tokio::test]
@@ -6923,12 +6656,13 @@ mod tests {
         }))
         .await
         .expect("queue");
-        // Dropping the transcript is not enough; the error reply is.
-        tx.send(GatewayToAgent::AgentQueryResult(AgentQueryResult {
+        tx.send(GatewayToAgent::LlmResponse(LlmResponse {
             request_id: "q".into(),
-            outcome: AgentQueryOutcome::Ok,
-            text: big.clone(),
-            transcript: serde_json::json!([big]),
+            outcome: LlmOutcome::Ok,
+            provider_response: serde_json::json!({ "content": big }),
+            usage: None,
+            trimmed: false,
+            fallback: None,
         }))
         .await
         .expect("queue");
@@ -6942,10 +6676,10 @@ mod tests {
         .await
         .expect("the writer does not spin");
         match frame {
-            Ok(Some(GatewayToAgent::AgentQueryResult(r))) => {
+            Ok(Some(GatewayToAgent::LlmResponse(r))) => {
                 assert_eq!(r.request_id, "q");
                 assert!(
-                    matches!(r.outcome, AgentQueryOutcome::Error { .. }),
+                    matches!(r.outcome, LlmOutcome::Error { .. }),
                     "{:?}",
                     r.outcome
                 );

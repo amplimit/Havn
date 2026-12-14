@@ -119,9 +119,10 @@ pub struct Silent {
     pub silent_for: Duration,
 }
 
-/// Caps on `LlmRequest` / `AgentQuery` / `GatewayToolCall` frames one agent
-/// may have handled at once. Each is a gateway task outside the agent's
-/// cgroup; frames over the cap get an immediate error reply.
+/// Caps on the `LlmRequest` and `GatewayToolCall` frames one agent may have
+/// handled at once, calls of `agent_query`, which take minutes, counted
+/// apart. Each is a gateway task outside the agent's cgroup; frames over the
+/// cap get an immediate error reply.
 pub const MAX_INFLIGHT_LLM_REQUESTS: usize = 16;
 pub const MAX_INFLIGHT_AGENT_QUERIES: usize = 8;
 pub const MAX_INFLIGHT_TOOL_CALLS: usize = 4;
@@ -403,6 +404,13 @@ impl AgentRegistry {
         let GatewayToAgent::InboundMessage(message) = frame else {
             return;
         };
+        // Another agent's model wrote it (issue #460).
+        if message
+            .channel_id
+            .starts_with(havn_proto::AGENT_CONVERSATION)
+        {
+            return;
+        }
         let text = match &message.content {
             havn_core::MessageContent::Text { text } => text.as_str(),
             havn_core::MessageContent::Image {
@@ -493,11 +501,17 @@ impl AgentRegistry {
     }
 
     pub async fn is_connected(&self, agent_id: AgentId) -> bool {
+        self.connected_since(agent_id).await.is_some()
+    }
+
+    /// When the agent's live connection was made, if it has one.
+    pub async fn connected_since(&self, agent_id: AgentId) -> Option<Instant> {
         self.inner
             .lock()
             .await
             .get(&agent_id)
-            .is_some_and(|e| e.tx.as_ref().is_some_and(|tx| !tx.is_closed()))
+            .filter(|e| e.tx.as_ref().is_some_and(|tx| !tx.is_closed()))
+            .and_then(|e| e.connected_at)
     }
 
     /// True if the agent has been spawned (handle present in the

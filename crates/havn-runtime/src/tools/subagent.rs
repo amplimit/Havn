@@ -548,7 +548,6 @@ mod tests {
                 messages_mirror: false,
                 model: Arc::new(String::new()),
                 max_tokens: crate::tool_loop::DEFAULT_MAX_TOKENS,
-                billing_user_id: None,
                 stop: None,
                 segments: None,
                 cuts_calls: false,
