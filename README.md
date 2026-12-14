@@ -788,10 +788,10 @@ header = "X-Forwarded-Email"
 In trust-header (multi-user) mode:
 
 - The operator creates teams (`havn team add --name <name> --admin <user-id>`). Team roles define what each member's agents may do.
-- Team admins can set any policy on their team's roles, including MCP servers that mount host paths. Appoint them as you would an operator.
+- Team admins can set any policy on their team's roles, but for `can_run_wake_checks`, which is the operator's to turn on. Appoint them with care.
 - A per-agent policy override can only narrow the member's role policy.
 
-Cron jobs may carry a `wake_check` script. It runs on the host as the dedicated `havn-wakecheck` user (created by `install.sh`; the gateway must run as root to switch to it) with a minimal environment. Without that user the script is skipped and the job always wakes. It is in no sandbox and reaches what listens on the host's loopback, the gateway too, so it takes the permission `can_run_wake_checks`: on for a single-user gateway, unless the agent's own policy turns it off, and otherwise off until a role turns it on, which is to trust its members with the host. It is asked when a job is made and each time it runs; without it the job runs as one that has no script.
+Cron jobs may carry a `wake_check` script. It runs on the host as the dedicated `havn-wakecheck` user (created by `install.sh`; the gateway must run as root to switch to it) with a minimal environment. Without that user the script is skipped and the job always wakes. As it runs on the host, it takes the permission `can_run_wake_checks`: on for a single-user gateway, unless the agent's own policy turns it off, and otherwise off until the operator turns it on in a role (`havn role set-policy`), for people trusted with the host. It is asked when a job is made and each time it runs; without it the job runs as one that has no script.
 
 ### Browsing an agent's workspace
 

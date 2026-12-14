@@ -370,7 +370,7 @@ impl CronScheduler {
         let policy = crate::policy_resolver::for_session(&self.db, &agent, self.multi_user).await;
         let may = policy.permissions.can_run_wake_checks;
         if !may {
-            warn!(
+            debug!(
                 job_id = %job.id,
                 agent_id = %job.agent_id,
                 "wake-check not run (can_run_wake_checks=false); waking"
