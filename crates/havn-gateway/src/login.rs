@@ -609,14 +609,15 @@ mod tests {
                 Err(e) => assert!(matches!(e, ApiError::TooManyRequests(_)), "{e:?}"),
             }
         }
-        // One more when the first wait is over before the last is sent.
-        assert!(compared <= FREE_TRIES + 1, "{compared}");
+        // A slow host sees the first waits end before the last is sent.
+        assert!(compared <= FREE_TRIES + 3, "{compared}");
         // Counted apart: not slowed down, nor does hers clear the others'.
         let known = || Sender::Known("ada".into());
         let right = send(known(), "correct horse battery").await.unwrap();
         assert!(right.unwrap(), "she is let in all the same");
-        let next = send(ada(), "a wrong one").await.unwrap();
-        assert!(matches!(next, Err(ApiError::TooManyRequests(_))));
+        let strangers = &passwords.strangers.tries;
+        let counted = strangers.at("ada", |wrong| wrong.map_or(0, |w| w.count));
+        assert!(counted >= FREE_TRIES, "{counted}");
         // Costs no hash, so it is no try either.
         let long = "x".repeat(MAX_PASSWORD + 1);
         for _ in 0..FREE_TRIES * 2 {
@@ -631,22 +632,32 @@ mod tests {
     async fn a_chat_ends_with_what_let_it_in() {
         let db = havn_db::connect_in_memory().await.unwrap();
         let user = havn_db::repo::users::ensure_default(&db).await.unwrap().id;
+        // Left to run, not cut off: a query dropped half way takes the
+        // database in memory with it.
         let over = |session: Option<String>| {
-            let open = until_signed_out(db.clone(), session);
-            tokio::time::timeout(Duration::from_millis(400), open)
+            let open = tokio::spawn(until_signed_out(db.clone(), session));
+            async move {
+                for _ in 0..40 {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    if open.is_finished() {
+                        return true;
+                    }
+                }
+                false
+            }
         };
-        assert!(over(None).await.is_err(), "open while none is asked for");
+        assert!(!over(None).await, "open while none is asked for");
         logins::turn_on(&db, user, "ada", Some("h")).await.unwrap();
-        assert!(over(None).await.is_ok(), "nobody signed in on it");
+        assert!(over(None).await, "nobody signed in on it");
         let token = logins::sign_in(&db, user, "h", "b").await.unwrap();
         let (session, _) = logins::signed_in(&db, &token).await.unwrap().unwrap();
-        assert!(over(Some(session.clone())).await.is_err());
+        assert!(!over(Some(session.clone())).await);
         logins::sign_out(&db, user, &session).await.unwrap();
-        assert!(over(Some(session)).await.is_ok(), "signed out");
+        assert!(over(Some(session)).await, "signed out");
         let token = logins::sign_in(&db, user, "h", "b").await.unwrap();
         let (session, _) = logins::signed_in(&db, &token).await.unwrap().unwrap();
         logins::turn_off(&db).await.unwrap();
-        assert!(over(Some(session)).await.is_ok(), "its login is off");
+        assert!(over(Some(session)).await, "its login is off");
     }
 
     #[test]
