@@ -248,6 +248,18 @@ pub async fn create(
         ));
     }
 
+    if req.wake_check.is_some() {
+        let multi_user = state.trusted_proxies.is_some();
+        let policy = crate::policy_resolver::for_session(&state.db, &agent, multi_user).await;
+        if !policy.permissions.can_run_wake_checks {
+            return Err(ApiError::Forbidden(
+                "this agent's policy does not allow wake-check scripts, which run on the \
+                 gateway's host (can_run_wake_checks=false)"
+                    .into(),
+            ));
+        }
+    }
+
     if req.name.trim().is_empty() {
         return Err(ApiError::BadRequest("name must be non-empty".into()));
     }
@@ -435,6 +447,48 @@ mod tests {
     #![allow(clippy::expect_used, clippy::unwrap_used)]
 
     use super::*;
+
+    #[tokio::test]
+    async fn a_member_makes_no_job_with_a_script_for_the_host() {
+        for multi_user in [true, false] {
+            let (state, id) = crate::auth::tests::state_with(multi_user).await;
+            let agent = havn_db::repo::agents::create(
+                &state.db,
+                havn_db::repo::agents::NewAgent {
+                    owner_id: id,
+                    team_id: None,
+                    name: "a",
+                    config: serde_json::json!({
+                        "policy": { "permissions": { "can_run_wake_checks": true } }
+                    }),
+                },
+            )
+            .await
+            .expect("agent");
+            let make = |script: Option<&str>| {
+                let req = serde_json::json!({
+                    "name": "j", "prompt": "p", "schedule": { "interval_seconds": 60 },
+                    "deliver": "broadcast", "wake_check": script,
+                });
+                let user = AuthedUser {
+                    id,
+                    display_name: "u".into(),
+                };
+                let req = serde_json::from_value(req).expect("request");
+                create(
+                    State(state.clone()),
+                    user,
+                    Path(agent.id.to_string()),
+                    Json(req),
+                )
+            };
+            assert!(make(None).await.is_ok());
+            match make(Some("true")).await {
+                Err(ApiError::Forbidden(_)) => assert!(multi_user),
+                made => assert!(made.is_ok() && !multi_user, "{multi_user}"),
+            }
+        }
+    }
 
     #[test]
     fn a_schedule_names_one_kind() {

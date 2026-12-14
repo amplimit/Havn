@@ -329,7 +329,7 @@ What an agent may do is one JSON policy (`havn_core::Policy`). Its top-level key
 - `allowed_models`: `provider:model` ids the agent may use, or `*` for any of `[[llm.models]]` (`["*"]`); see [Configuration](#configuration).
 - `resource_limits`: the agent's cgroup limits, `memory_mb` (512), `cpu_cores` (1.0) and `pids_max` (64).
 - `budget`: `max_tokens_per_day` (0, no cap) and `on_exhaust` (`warn_only`, `warn_and_pause` or `fail`; `warn_and_pause`); see [Security Model](#security-model).
-- `permissions`: switches for tools and capabilities: `can_use_shell`, `can_access_network`, `can_install_skills`, `can_schedule_cron`, `can_search_web`, `can_fetch_web`, `can_transcribe`, `can_watch_video` and `can_generate_images` (on), `can_use_mcp`, `can_spawn_subagents` and `can_query_other_agents` (off). `can_view_own_logs`, `can_export_memory` and `can_bind_channels` are part of the schema, but nothing in Havn checks them.
+- `permissions`: switches for tools and capabilities: `can_use_shell`, `can_access_network`, `can_install_skills`, `can_schedule_cron`, `can_search_web`, `can_fetch_web`, `can_transcribe`, `can_watch_video` and `can_generate_images` (on), `can_use_mcp`, `can_spawn_subagents`, `can_query_other_agents` and `can_run_wake_checks` (off). `can_view_own_logs`, `can_export_memory` and `can_bind_channels` are part of the schema, but nothing in Havn checks them.
 - `network_policy`: `egress_allowed`, `egress_proxy`, `allowed_domains` and `blocked_domains`; see [Security Model](#security-model) and [Reading web pages](#reading-web-pages).
 - `context_toolsets`: tool names turned off in one context, as `{"cron": {"disabled": ["shell"]}}`. The contexts are `webchat` (messages, from the dashboard or a chat app), `heartbeat`, `cron`, `subagent` and `agent_query`.
 - `admin_visibility`: `can_view_audit_log` lets a team admin holding the role read the team's audit log; `can_view_agent_status`, `can_view_agent_config` and `can_view_conversations` are part of the schema, but nothing in Havn checks them.
@@ -791,7 +791,7 @@ In trust-header (multi-user) mode:
 - Team admins can set any policy on their team's roles, including MCP servers that mount host paths. Appoint them as you would an operator.
 - A per-agent policy override can only narrow the member's role policy.
 
-Cron jobs may carry a `wake_check` script. It runs on the host as the dedicated `havn-wakecheck` user (created by `install.sh`; the gateway must run as root to switch to it) with a minimal environment. Without that user the script is skipped and the job always wakes.
+Cron jobs may carry a `wake_check` script. It runs on the host as the dedicated `havn-wakecheck` user (created by `install.sh`; the gateway must run as root to switch to it) with a minimal environment. Without that user the script is skipped and the job always wakes. It is in no sandbox and reaches what listens on the host's loopback, the gateway too, so it takes the permission `can_run_wake_checks`: on for a single-user gateway, unless the agent's own policy turns it off, and otherwise off until a role turns it on, which is to trust its members with the host. It is asked when a job is made and each time it runs; without it the job runs as one that has no script.
 
 ### Browsing an agent's workspace
 
