@@ -39,6 +39,16 @@ fn session(caller: Option<&Extension<Caller>>) -> Option<&str> {
     }
 }
 
+/// Refuses where signing in would not last: before anything is changed for it.
+fn over_https(state: &AppState, headers: &HeaderMap) -> Result<(), ApiError> {
+    if crate::login::wants_https(headers, state) {
+        return Err(ApiError::BadRequest(
+            "this address is listed with https: open the page over https".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Sign `user` in on the browser that sent `headers`, by the password of hash
 /// `present`.
 async fn let_in(
@@ -47,11 +57,6 @@ async fn let_in(
     present: &str,
     headers: &HeaderMap,
 ) -> Result<Response, ApiError> {
-    if crate::login::wants_https(headers, state) {
-        return Err(ApiError::BadRequest(
-            "this address is listed with https: open the page over https".into(),
-        ));
-    }
     let token = logins::sign_in(&state.db, user, present, &browser(headers))
         .await
         .map_err(|e| match e {
@@ -101,6 +106,7 @@ pub async fn sign_in(
     Json(req): Json<SignIn>,
 ) -> Result<Response, ApiError> {
     must_be_on(&state).await?;
+    over_https(&state, &headers)?;
     let name = req.name.trim();
     let (user, hash) = match logins::by_name(&state.db, name).await? {
         Some((user, hash)) => (Some(user), hash),
@@ -206,6 +212,7 @@ pub async fn link_password(
     Json(req): Json<LinkPassword>,
 ) -> Result<Response, ApiError> {
     must_be_on(&state).await?;
+    over_https(&state, &headers)?;
     // Before anything is hashed: whoever has no link costs nothing.
     let user = logins::link_user(&state.db, &req.token)
         .await?
@@ -278,6 +285,7 @@ pub async fn turn_on(
     Json(req): Json<SignIn>,
 ) -> Result<Response, ApiError> {
     user.must_operate("the login")?;
+    over_https(&state, &headers)?;
     if logins::is_on(&state.db).await? {
         return Err(ApiError::Conflict("the login is on already".into()));
     }
