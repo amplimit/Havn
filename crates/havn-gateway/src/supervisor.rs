@@ -309,6 +309,7 @@ pub(crate) async fn run_liveness_checks(state: AppState) {
             continue;
         }
         check_liveness(&state, now, &mut suspects).await;
+        crate::api::login::stop_agents_of_the_disabled(&state).await;
     }
 }
 
@@ -643,6 +644,7 @@ mod tests {
     use async_trait::async_trait;
     use havn_core::Policy;
     use havn_db::repo::agents::NewAgent;
+    use havn_db::repo::logins;
     use havn_proto::GatewayToAgent;
     use havn_spawner::{AgentExit, AgentSpawnConfig, AgentSpawner, ResourceStats, SpawnerError};
     use std::sync::atomic::{AtomicU32, AtomicU64};
@@ -960,6 +962,7 @@ mod tests {
         crate::auth::AuthedUser {
             id: user,
             display_name: "havn".into(),
+            operator: true,
         }
     }
 
@@ -1059,6 +1062,32 @@ mod tests {
         assert!(!state.registry.is_registered(id).await);
         assert_eq!(status(&state, id).await, AgentStatus::Stopped);
         assert_eq!(count(&audit_actions(&state).await, "agent.exited"), 0);
+    }
+
+    #[tokio::test]
+    async fn agents_of_someone_who_left_are_stopped_once_and_do_not_start() {
+        let (state, spawner, user) = fixture(quick_policy(), true, false).await;
+        let kept = running_agent(&state, user).await;
+        let left = UserId::new();
+        havn_db::repo::users::create_with_id(&state.db, left, "left", Some("left"))
+            .await
+            .expect("user");
+        let id = running_agent(&state, left).await;
+        let disable = |disabled| logins::set_disabled(&state.db, left, disabled, false);
+        disable(true).await.expect("disable");
+        for _ in 0..3 {
+            crate::api::login::stop_agents_of_the_disabled(&state).await;
+        }
+        assert_eq!(status(&state, id).await, AgentStatus::Stopped);
+        assert_eq!(status(&state, kept).await, AgentStatus::Running);
+        assert_eq!(count(&audit_actions(&state).await, "agent.stopped"), 1);
+        let started = crate::api::agents::ensure_running(&state, left, id).await;
+        assert!(started.is_err());
+        assert_eq!(spawner.spawns(), 2);
+        disable(false).await.expect("enable");
+        crate::api::agents::ensure_running(&state, left, id)
+            .await
+            .expect("starts again");
     }
 
     #[tokio::test]

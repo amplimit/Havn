@@ -43,6 +43,10 @@ pub fn router(api: Router<AppState>, state: AppState) -> Router {
         .nest("/api", api.fallback(|| async { StatusCode::NOT_FOUND }))
         .route("/ws/chat/{agent_id}", get(crate::api::webchat_ws::handler))
         .fallback(serve)
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            crate::login::guard,
+        ))
         .layer(middleware::from_fn_with_state(state.clone(), named_host))
         .layer(Extension(SameOrigin))
         .with_state(state)
@@ -78,11 +82,7 @@ pub async fn named_host(State(state): State<AppState>, request: Request, next: N
     if state.trusted_proxies.is_some() {
         return next.run(request).await;
     }
-    let host = request
-        .headers()
-        .get(header::HOST)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or_default();
+    let host = host(request.headers());
     let listed = state
         .allowed_origins
         .load()
@@ -100,6 +100,31 @@ pub async fn named_host(State(state): State<AppState>, request: Request, next: N
         })),
     )
         .into_response()
+}
+
+fn host(headers: &HeaderMap) -> &str {
+    headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+}
+
+/// Whether the page is opened under this host's own name. A proxy that does
+/// not pass the `Host` on gives that too; then the browser's `Origin` or
+/// `Referer` tells, when it sends one.
+pub fn named_locally(headers: &HeaderMap) -> bool {
+    let from = [header::ORIGIN, header::REFERER]
+        .into_iter()
+        .filter_map(|name| headers.get(name)?.to_str().ok())
+        .all(local_origin);
+    from && loopback_host(host(headers))
+}
+
+/// Whether `url` is on this host, as its name says.
+pub fn local_origin(url: &str) -> bool {
+    url.split_once("://")
+        .and_then(|(_, rest)| rest.split('/').next())
+        .is_none_or(loopback_host)
 }
 
 fn loopback_host(host: &str) -> bool {

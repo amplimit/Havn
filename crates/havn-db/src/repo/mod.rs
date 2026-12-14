@@ -16,6 +16,7 @@ pub mod credential_usage;
 pub mod credentials;
 pub mod cron;
 pub mod cross_agent_queries;
+pub mod logins;
 pub mod roles;
 pub mod team_memberships;
 pub mod teams;

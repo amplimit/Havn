@@ -13,6 +13,7 @@ import { useEffect, useRef, useState } from "react";
 import { useFormatter, useTranslations } from "use-intl";
 import { useSearchParams } from "next/navigation";
 import { ApiError, type AuditEntryView } from "@/lib/api";
+import { signedOut } from "@/lib/login";
 import { SkeletonList } from "@/components/SkeletonList";
 
 const ACTION_PREFIXES = [
@@ -234,6 +235,7 @@ async function fetchPage(
     cache: "no-store",
   });
   if (!res.ok) {
+    signedOut(res);
     throw new ApiError(res.status, await res.text());
   }
   return res.json();

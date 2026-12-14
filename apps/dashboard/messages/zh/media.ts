@@ -4,7 +4,7 @@ import type { Dictionary } from "@/messages";
 const media = {
   title: "媒体",
   intro: "为 Agent 生成图片、转写语音、看视频的模型和服务。由网关调用，Agent 拿不到密钥。改动立即生效；新增的工具在 Agent 下次启动后可用。",
-  readOnly: "这个网关由多人共用，所以只能在它的 config.toml 里设置。",
+  readOnly: "只有网关的运维者可以更改这些；启用 trust_header 时，在 config.toml 中设置。",
   off: "未启用",
   on: "已启用",
   save: "保存",

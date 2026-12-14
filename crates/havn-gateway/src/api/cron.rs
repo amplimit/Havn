@@ -473,6 +473,7 @@ mod tests {
                 let user = AuthedUser {
                     id,
                     display_name: "u".into(),
+                    operator: !multi_user,
                 };
                 let req = serde_json::from_value(req).expect("request");
                 create(

@@ -160,6 +160,8 @@ seccompiler = "0.5"
 # SHA-256 for the stored hash.
 getrandom = "0.4"
 sha2 = "0.11"
+# The passwords of the dashboard's login (issue #453).
+argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
 
 # Testing
 tempfile = "3"

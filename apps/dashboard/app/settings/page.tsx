@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useTranslations } from "use-intl";
+import { LoginSetting } from "@/components/LoginSetting";
 import {
   DREAMING_EVERY,
   api,
@@ -44,6 +45,7 @@ export default function SettingsPage() {
           {error}
         </p>
       )}
+      <LoginSetting />
       {browse && (
         <section className="card px-4 py-4" aria-labelledby="browse-title">
           <h2 id="browse-title" className="display-h3 mb-2">

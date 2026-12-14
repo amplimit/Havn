@@ -177,7 +177,7 @@ pub struct GatewayConfig {
     /// TOML form:
     /// ```toml
     /// [mcp]
-    /// remote = "on"                       # or "off"; left out, "off" with trust_header
+    /// remote = "on"                       # or "off"; left out, on for the operator's agents only, and off with trust_header
     /// remote_hosts = ["mcp.notion.com"]   # empty: any host
     /// ```
     #[serde(default)]
@@ -437,9 +437,10 @@ pub struct NetworkConfig {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct McpConfig {
-    /// `on` or `off`. Left out, `on` on a single-user gateway and `off` with
-    /// `trust_header`, where every member could have the gateway send OAuth
-    /// requests to hosts of their choosing.
+    /// `on` or `off`. Left out, `on` for the agents of the gateway's operator
+    /// and `off` for everyone else's, and all with `trust_header`: every
+    /// member could have the gateway send OAuth requests to hosts of their
+    /// choosing.
     pub remote: Option<String>,
     /// When not empty, the only hosts remote servers may be at; an entry
     /// covers its subdomains, as `allowed_domains` do.
@@ -447,23 +448,25 @@ pub struct McpConfig {
 }
 
 impl McpConfig {
-    /// Whether agents may use remote servers at all.
-    pub fn remote_on(&self) -> bool {
-        self.remote.as_deref() != Some("off")
+    /// Whether agents, an `operator`'s or not, may use remote servers at all.
+    pub fn remote_on(&self, operator: bool) -> bool {
+        self.remote
+            .as_deref()
+            .map_or(operator, |remote| remote != "off")
     }
 
     /// Whether a remote server at `host` may be used.
-    pub fn allows(&self, host: &str) -> bool {
-        self.remote_on()
+    pub fn allows(&self, host: &str, operator: bool) -> bool {
+        self.remote_on(operator)
             && (self.remote_hosts.is_empty()
                 || havn_core::policy::domain_listed(&self.remote_hosts, host))
     }
 
     /// Why a remote server at `host` may not be used, when it may not.
-    pub fn refusal(&self, host: &str) -> Option<String> {
-        if !self.remote_on() {
+    pub fn refusal(&self, host: &str, operator: bool) -> Option<String> {
+        if !self.remote_on(operator) {
             Some("this gateway's operator does not allow remote MCP servers ([mcp] remote)".into())
-        } else if !self.allows(host) {
+        } else if !self.allows(host, operator) {
             Some(format!(
                 "this gateway's operator does not allow MCP servers at {host} ([mcp] remote_hosts)"
             ))
@@ -1382,12 +1385,10 @@ impl GatewayConfig {
     }
 
     /// Defaults that depend on the config as it is in the end, environment
-    /// included: `[mcp] remote` left out is `off` with `trust_header`, `on`
-    /// without.
+    /// included: `[mcp] remote` left out is `off` with `trust_header`.
     pub fn settle_defaults(&mut self, multi_user: bool) {
-        if self.mcp.remote.is_none() {
-            let default = if multi_user { "off" } else { "on" };
-            self.mcp.remote = Some(default.into());
+        if self.mcp.remote.is_none() && multi_user {
+            self.mcp.remote = Some("off".into());
         }
     }
 
@@ -2447,35 +2448,35 @@ metrics_listen = \"{value}\"
     #[test]
     fn the_operator_allows_remote_mcp_servers_or_some_hosts() {
         let any = GatewayConfig::from_toml("").expect("default");
-        assert!(any.mcp.allows("mcp.notion.com"));
+        assert!(any.mcp.allows("mcp.notion.com", true));
         // With trust_header every member could send the gateway's own OAuth
         // requests anywhere: off unless the operator turns it on.
         let mut multi =
             GatewayConfig::from_toml("[trust_header]\nenabled = true\n").expect("multi");
         multi.settle_defaults(multi.trust_header.enabled);
-        assert!(!multi.mcp.allows("mcp.notion.com"));
+        assert!(!multi.mcp.allows("mcp.notion.com", true));
         // HAVN_TRUST_HEADER turns it on after the file, or without one.
         let mut env = GatewayConfig::default();
         env.trust_header.enabled = true;
         env.settle_defaults(true);
-        assert!(!env.mcp.allows("mcp.notion.com"));
+        assert!(!env.mcp.allows("mcp.notion.com", true));
         let mut single = GatewayConfig::default();
         single.settle_defaults(false);
-        assert!(single.mcp.allows("mcp.notion.com"));
+        assert!(single.mcp.allows("mcp.notion.com", true));
         let multi_on =
             GatewayConfig::from_toml("[trust_header]\nenabled = true\n[mcp]\nremote = \"on\"\n")
                 .expect("multi on");
-        assert!(multi_on.mcp.allows("mcp.notion.com"));
+        assert!(multi_on.mcp.allows("mcp.notion.com", true));
         let off = GatewayConfig::from_toml("[mcp]\nremote = \"off\"\n").expect("off");
-        assert!(!off.mcp.allows("mcp.notion.com"));
-        assert!(off.mcp.refusal("mcp.notion.com").is_some());
+        assert!(!off.mcp.allows("mcp.notion.com", true));
+        assert!(off.mcp.refusal("mcp.notion.com", true).is_some());
         let some =
             GatewayConfig::from_toml("[mcp]\nremote_hosts = [\"notion.com\"]\n").expect("hosts");
-        assert!(some.mcp.allows("mcp.notion.com"));
-        assert!(!some.mcp.allows("mcp.linear.app"));
+        assert!(some.mcp.allows("mcp.notion.com", true));
+        assert!(!some.mcp.allows("mcp.linear.app", true));
         assert!(
             some.mcp
-                .refusal("mcp.linear.app")
+                .refusal("mcp.linear.app", true)
                 .is_some_and(|w| w.contains("remote_hosts"))
         );
         assert!(GatewayConfig::from_toml("[mcp]\nremote = \"yes\"\n").is_err());

@@ -495,16 +495,14 @@ mod tests {
     use super::*;
     use crate::connect_in_memory;
     use crate::repo::agents::{NewAgent, create as create_agent};
-    use crate::repo::users::{NewUser, create as create_user};
+    use crate::repo::users;
 
     async fn agent(pool: &SqlitePool) -> AgentId {
-        let owner = create_user(pool, NewUser { display_name: "o" })
-            .await
-            .expect("user");
+        let owner_id = users::of_any_release(pool).await;
         create_agent(
             pool,
             NewAgent {
-                owner_id: owner.id,
+                owner_id,
                 team_id: None,
                 name: "a",
                 config: serde_json::json!({}),

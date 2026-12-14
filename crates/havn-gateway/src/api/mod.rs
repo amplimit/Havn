@@ -25,6 +25,7 @@ pub mod credentials;
 pub mod cron;
 pub mod files;
 pub mod llm;
+pub mod login;
 pub mod mcp;
 pub mod me;
 pub mod media;

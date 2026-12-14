@@ -190,7 +190,7 @@ const agentSettings = {
     thoseLetIn: "those let in",
     anyone: "anyone",
     anyGroup: "any group it is added to",
-    setInConfig: "set in config.toml (trust_header is on)",
+    setInConfig: "set by the gateway's operator",
     open: "Open: anyone can write to this bot.",
     inviteLastsLabel: "how long the invite lasts",
     makeInvite: "make an invite code",

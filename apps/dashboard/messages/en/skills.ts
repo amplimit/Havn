@@ -2,7 +2,7 @@
 const skills = {
   title: "skills",
   intro: "Skills every agent is given, and the rules on which skills agents may use. A change holds from each agent's next message on.",
-  readOnly: "This gateway is shared, so these are changed on the host only, in {dir}.",
+  readOnly: "Only the gateway's operator changes these; with trust_header on, on the host, in {dir}.",
   closed: "Agents that run as other users cannot read {path}, and then use none of the skills in it; without the rules, none of their own either. On the host: chmod -R a+rX.",
   given: {
     heading: "for every agent <muted>({count})</muted>",

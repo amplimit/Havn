@@ -6,7 +6,7 @@ const models = {
     "Agent 可使用的模型，格式为 provider:model。没有自己指定模型的 Agent 使用默认模型：下方标记的那个，或第一个。该列表保存在网关 config.toml 的 <code>[[llm.models]]</code> 中；在这里的修改会写入那里。在其中的 <code>[llm.endpoints]</code> 里设置的本地或其他兼容服务器也是一个提供商，除非它要求，否则无需 API 密钥。模型的价格以每百万 token 的美元计，用于在用量页面计算其调用的费用。",
   defaultSet: "默认模型已设为 {model}。<button>改用第一个条目</button>",
   noDefault: "尚未设置默认模型，因此把其他条目移到最前面，会改变所有未自行选择模型的 Agent 所用的模型。",
-  readOnly: "启用 trust_header 时，只能在 config.toml 中修改该列表。",
+  readOnly: "只有网关的运维者可以修改该列表；启用 trust_header 时，在 config.toml 中修改。",
   titleModel: {
     label: "聊天标题由<choice></choice>撰写",
     aria: "标题模型",

@@ -1,16 +1,19 @@
 //! Identity resolution for incoming HTTP requests (spec §1.7).
 //!
-//! havn does no authentication. This module resolves the *authorisation
-//! subject* of each request using two sources, in order:
+//! This module resolves the *authorisation subject* of each request, from one
+//! of three sources:
 //!
-//! 1. **Identity header** (`trust_header.header`, default `X-User-ID`)
+//! 1. **The dashboard's login** ([`crate::login`]), when it is on: whoever
+//!    signed in on the browser that calls the dashboard's port.
+//! 2. **Identity header** (`trust_header.header`, default `X-User-ID`)
 //!    — when `gateway.trust_header.enabled` is true (configured for
 //!    deployments behind a reverse proxy that handles login). The header
 //!    value is looked up in the `users` table, as an internal user id
 //!    (when `match_user_id`, canonical form only) and then as an
 //!    `external_id`; unknown subjects get `403` and are never
 //!    provisioned on the fly.
-//! 2. **Single-user loopback fallback** — when `trust_header` is off,
+//! 3. **Single-user loopback fallback** — when both are off, and for `listen`
+//!    while the login is on,
 //!    the gateway is bound to loopback only and every request is
 //!    attributed to the bootstrap user (`users::ensure_default`). This
 //!    is the dev / single-operator default; if the gateway is bound
@@ -95,9 +98,18 @@ impl IdentityHeader {
 
 /// `GET /auth/info`: the identity header name, so the dashboard proxy can
 /// forward exactly that header, and the gateway version, so the dashboard
-/// can show a mismatch. Not a secret, served without identity.
-pub async fn info(State(app): State<AppState>) -> Json<serde_json::Value> {
+/// can show a mismatch. Not a secret, served without identity; but a browser
+/// that is to sign in first is told that alone.
+pub async fn info(
+    State(app): State<AppState>,
+    caller: Option<axum::Extension<crate::login::Caller>>,
+) -> Json<serde_json::Value> {
+    if let Some(axum::Extension(crate::login::Caller::Nobody)) = caller {
+        return Json(serde_json::json!({ "login": true }));
+    }
     Json(serde_json::json!({
+        // The dashboard asks for a login of its own.
+        "login": caller.is_some(),
         "identity_header": app.identity.name.as_str(),
         "trust_header": app.trusted_proxies.is_some(),
         "version": env!("CARGO_PKG_VERSION"),
@@ -222,14 +234,32 @@ pub fn reject_agent_pool_overlap(proxies: &[IpCidr], agent_pool_cidr: &str) -> R
 pub struct AuthedUser {
     pub id: UserId,
     pub display_name: String,
+    /// May change what is the whole gateway's. With `trust_header` nobody:
+    /// that is done in config.toml, on the host.
+    pub operator: bool,
 }
 
-impl From<User> for AuthedUser {
-    fn from(u: User) -> Self {
+impl AuthedUser {
+    pub fn of(u: User, operator: bool) -> Self {
         Self {
             id: u.id,
             display_name: u.display_name,
+            operator,
         }
+    }
+
+    /// Refuses whoever may not change `what`, which is the whole gateway's.
+    ///
+    /// # Errors
+    ///
+    /// [`ApiError::Forbidden`].
+    pub fn must_operate(&self, what: &str) -> Result<(), ApiError> {
+        if self.operator {
+            return Ok(());
+        }
+        Err(ApiError::Forbidden(format!(
+            "{what}: only the gateway's operator changes this (with trust_header, in config.toml)"
+        )))
     }
 }
 
@@ -250,6 +280,14 @@ where
 /// use `FromRequestParts` because it owns its own parameter shape) can
 /// share the same logic.
 pub async fn resolve(parts: &Parts, app: &AppState) -> Result<AuthedUser, ApiError> {
+    // The dashboard's port, while it asks for a login. A route open to
+    // anyone gets nobody's identity either.
+    match parts.extensions.get::<crate::login::Caller>() {
+        Some(crate::login::Caller::SignedIn(user, _)) => return Ok(user.clone()),
+        Some(crate::login::Caller::Nobody) => return Err(ApiError::Unauthorized),
+        None => {}
+    }
+
     // Pass 1: trusted header.
     if let Some(proxies) = app.trusted_proxies.as_deref() {
         let peer = parts
@@ -307,7 +345,10 @@ pub async fn resolve(parts: &Parts, app: &AppState) -> Result<AuthedUser, ApiErr
                      before it is accepted"
                 ))
             })?;
-            return Ok(user.into());
+            if user.disabled {
+                return Err(ApiError::Forbidden("this account is disabled".into()));
+            }
+            return Ok(AuthedUser::of(user, false));
         }
         // trust_header on but no header present: refuse rather than
         // silently fall back to bootstrap. A misconfigured proxy
@@ -345,7 +386,7 @@ pub async fn resolve(parts: &Parts, app: &AppState) -> Result<AuthedUser, ApiErr
                 "single-user bootstrap row missing; database may be corrupted".into(),
             )
         })?;
-    Ok(user.into())
+    Ok(AuthedUser::of(user, true))
 }
 
 async fn lookup(app: &AppState, raw: &str) -> Result<Option<User>, ApiError> {
@@ -411,6 +452,7 @@ pub(crate) mod tests {
         let app = AppState {
             db: pool,
             bootstrap_user_id: bootstrap,
+            passwords: crate::login::Passwords::default(),
             trusted_proxies: trust.then(|| Arc::new(trusted_proxies(&[]).expect("loopback"))),
             identity: IdentityHeader::from_config(&TrustHeaderConfig::default()).expect("default"),
             http: reqwest::Client::new(),
@@ -619,10 +661,24 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn someone_who_left_is_not_let_in_by_the_proxy_s_word() {
+        let (mut app, _bs) = state_with(true).await;
+        with_header(&mut app, "X-Forwarded-User", None);
+        let alice = add_external(&app, "alice").await;
+        let parts = parts_with_header("X-Forwarded-User", "alice");
+        assert!(!resolve(&parts, &app).await.expect("in").operator);
+        havn_db::repo::logins::set_disabled(&app.db, alice, true, true)
+            .await
+            .expect("disable");
+        let err = resolve(&parts, &app).await.expect_err("left");
+        assert!(matches!(err, ApiError::Forbidden(_)), "{err:?}");
+    }
+
+    #[tokio::test]
     async fn info_reports_the_identity_header() {
         let (mut app, _bs) = state_with(true).await;
         with_header(&mut app, "Remote-User", None);
-        let Json(body) = info(State(app)).await;
+        let Json(body) = info(State(app), None).await;
         assert_eq!(body["identity_header"], "remote-user");
         assert_eq!(body["trust_header"], true);
         assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));

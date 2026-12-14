@@ -148,7 +148,8 @@ fn tidy_domains(list: &[String]) -> Vec<String> {
 }
 
 async fn view(state: &AppState, agent: &Agent) -> Result<AgentWebView, ApiError> {
-    let multi_user = state.trusted_proxies.is_some();
+    let multi_user =
+        policy_resolver::clamps(&state.db, agent.owner_id, state.trusted_proxies.is_some()).await;
     let policy = policy_resolver::for_session(&state.db, agent, multi_user).await;
     let owner = policy_resolver::for_owner(&state.db, agent).await;
     // Shown for information only: a failed lookup must not fail a PATCH

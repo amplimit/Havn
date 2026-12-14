@@ -4,7 +4,7 @@ import type { Dictionary } from "@/messages";
 const skills = {
   title: "技能",
   intro: "管理员给所有 Agent 的技能，以及哪些技能允许使用的规则。改动从每个 Agent 的下一条消息起生效。",
-  readOnly: "这个网关由多人共用，所以只能在主机上修改，位置是 {dir}。",
+  readOnly: "只有网关的运维者可以更改这些；启用 trust_header 时，在主机上修改，位置是 {dir}。",
   closed: "以其他用户身份运行的 Agent 读不了 {path}，其中的技能对它们不起作用；如果读不到规则，它们自己的技能也不会启用。请在主机上对它执行 chmod -R a+rX。",
   given: {
     heading: "给所有 Agent 的技能 <muted>（{count}）</muted>",

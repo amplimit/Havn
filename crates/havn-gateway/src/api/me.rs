@@ -1,8 +1,7 @@
 //! `GET /me` — info about the caller.
 //!
-//! Identity comes from the upstream reverse proxy (spec §1.7) — havn
-//! does not authenticate. Single-user-mode loopback returns the
-//! bootstrap user.
+//! Who that is comes from the dashboard's login or the upstream reverse proxy
+//! (spec §1.7). Single-user-mode loopback returns the bootstrap user.
 
 use axum::Json;
 use axum::extract::State;
@@ -25,6 +24,13 @@ pub struct MeView {
     /// The language the caller reads the dashboard in (`en`, `zh`); `None`
     /// until they choose, when the browser's decides.
     pub language: Option<String>,
+    /// May change what is the whole gateway's.
+    pub operator: bool,
+    /// Signed in with the dashboard's own login, and can sign out.
+    pub signed_in: bool,
+    /// The dashboard asks for no login though it is opened under a name that
+    /// is not this host's own: whoever opens it can do everything.
+    pub open_to_all: bool,
     /// Reserved for symmetry with future SystemTimeProtocol-style
     /// fields. Currently always now() because the AuthedUser resolver
     /// doesn't lift created_at out of the row — `created_at` viewing
@@ -36,7 +42,12 @@ pub struct MeView {
 pub async fn get(
     State(state): State<AppState>,
     user: AuthedUser,
+    caller: Option<axum::Extension<crate::login::Caller>>,
+    headers: axum::http::HeaderMap,
 ) -> Result<Json<MeView>, ApiError> {
+    let signed_in = caller.is_some();
+    let open_to_all =
+        !signed_in && state.trusted_proxies.is_none() && !crate::dashboard::named_locally(&headers);
     let language = havn_db::repo::users::language(&state.db, user.id).await?;
     let id = user.id.to_string();
     Ok(Json(MeView {
@@ -44,6 +55,9 @@ pub async fn get(
         id,
         display_name: user.display_name,
         language,
+        operator: user.operator,
+        signed_in,
+        open_to_all,
         _phantom: None,
     }))
 }
@@ -143,8 +157,11 @@ mod tests {
         let me = || AuthedUser {
             id,
             display_name: "havn".into(),
+            operator: true,
         };
-        let Json(view) = get(State(state.clone()), me()).await.expect("me");
+        let Json(view) = get(State(state.clone()), me(), None, Default::default())
+            .await
+            .expect("me");
         assert_eq!(view.language, None, "the browser's until chosen");
         let put = |language: Option<&str>| {
             Json(LanguagePut {
@@ -157,13 +174,17 @@ mod tests {
             .await
             .expect("set");
         assert_eq!(set.language.as_deref(), Some("zh"));
-        let Json(view) = get(State(state.clone()), me()).await.expect("me");
+        let Json(view) = get(State(state.clone()), me(), None, Default::default())
+            .await
+            .expect("me");
         assert_eq!(view.language.as_deref(), Some("zh"));
         let Json(cleared) = language_put(State(state.clone()), me(), put(None))
             .await
             .expect("clear");
         assert_eq!(cleared.language, None);
-        let Json(view) = get(State(state), me()).await.expect("me");
+        let Json(view) = get(State(state), me(), None, Default::default())
+            .await
+            .expect("me");
         assert_eq!(view.language, None);
     }
 }

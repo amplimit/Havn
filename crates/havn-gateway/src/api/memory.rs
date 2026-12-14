@@ -388,13 +388,13 @@ pub struct DreamingDefaultsView {
 /// set none (issue #336).
 pub async fn dreaming_defaults_get(
     State(state): State<AppState>,
-    _user: AuthedUser,
+    user: AuthedUser,
 ) -> Json<DreamingDefaultsView> {
     let defaults = **state.dreaming.load();
     Json(DreamingDefaultsView {
         every_hours: defaults.every_hours,
         idle_minutes: defaults.idle_minutes,
-        editable: state.trusted_proxies.is_none(),
+        editable: user.operator,
     })
 }
 
@@ -405,11 +405,7 @@ pub async fn dreaming_defaults_put(
     user: AuthedUser,
     Json(req): Json<crate::dreaming::Defaults>,
 ) -> Result<Json<DreamingDefaultsView>, ApiError> {
-    if state.trusted_proxies.is_some() {
-        return Err(ApiError::Forbidden(
-            "with trust_header enabled, the dreaming defaults are set in config.toml".into(),
-        ));
-    }
+    user.must_operate("the dreaming defaults")?;
     req.check().map_err(ApiError::BadRequest)?;
     {
         let _writing = state.models_write.lock().await;
@@ -794,6 +790,7 @@ mod tests {
             AuthedUser {
                 id: someone,
                 display_name: "someone".into(),
+                operator: true,
             },
             path(),
             request("public"),
@@ -805,6 +802,7 @@ mod tests {
             AuthedUser {
                 id: owner,
                 display_name: "owner".into(),
+                operator: true,
             },
             path(),
             request("everyone"),
@@ -817,6 +815,7 @@ mod tests {
             AuthedUser {
                 id: owner,
                 display_name: "owner".into(),
+                operator: true,
             },
             path(),
             request("public"),
@@ -854,6 +853,7 @@ mod tests {
             AuthedUser {
                 id: owner,
                 display_name: "owner".into(),
+                operator: true,
             },
             Path((agent.to_string(), "user.name".to_string())),
             request("private"),

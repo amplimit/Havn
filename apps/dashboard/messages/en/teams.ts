@@ -2,7 +2,7 @@
 const teams = {
   title: "teams",
   intro:
-    "Group users for shared agents, shared credentials, and a single audit log. In multi-user deployments the operator creates teams with <code>havn team add</code>; this form only works in single-user mode.",
+    "Group users for shared agents, shared credentials, and a single audit log. The gateway's operator creates teams, here or with <code>havn team add</code>; with trust_header on, on the host only.",
   newName: "new team name",
   newNamePlaceholder: "e.g. engineering",
   creating: "creating…",

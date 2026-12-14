@@ -124,7 +124,7 @@ pub async fn usage(
 ) -> Result<Json<UsageView>, ApiError> {
     // With trust_header there is no one owner of the gateway: each sees
     // their own, as the gateway's settings are config.toml's there.
-    let owner = user.id == state.bootstrap_user_id && state.trusted_proxies.is_none();
+    let owner = user.operator;
     let refused = || ApiError::Forbidden("only the gateway's owner sees others' usage".into());
     let whose: Option<UserId> = match q.user.as_deref() {
         None => Some(user.id),
@@ -302,13 +302,23 @@ mod tests {
         AuthedUser {
             id,
             display_name: "u".into(),
+            operator: true,
+        }
+    }
+
+    /// As the gateway tells `who` on this state.
+    async fn caller(state: &AppState, who: UserId) -> AuthedUser {
+        let shared = state.trusted_proxies.is_some();
+        AuthedUser {
+            operator: !crate::policy_resolver::clamps(&state.db, who, shared).await,
+            ..authed(who)
         }
     }
 
     async fn ask(state: &AppState, who: UserId, user: Option<&str>) -> Result<UsageView, ApiError> {
         usage(
             State(state.clone()),
-            authed(who),
+            caller(state, who).await,
             Query(UsageQuery {
                 days: None,
                 user: user.map(str::to_string),

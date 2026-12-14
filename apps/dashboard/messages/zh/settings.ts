@@ -2,8 +2,8 @@ import type { Dictionary } from "@/messages";
 
 const settings = {
   title: "网关设置",
-  intro: "整个网关的设置，保存在它的 config.toml 中。",
-  setInConfig: "启用 trust_header 时，此项在 config.toml 中设置。",
+  intro: "整个网关的设置。除登录外，都保存在它的 config.toml 中。",
+  setInConfig: "只有网关的运维者可以更改此项；启用 trust_header 时，在 config.toml 中设置。",
   browse: {
     title: "浏览工作区",
     body: "开启时，每个 Agent 的所有者都可以在 Dashboard 中以只读方式浏览它的工作区，除非所有者为该 Agent 关闭此功能。关闭时，任何 Agent 的工作区都无法浏览。写入 <code>[workspace] browse</code>。",

@@ -34,7 +34,7 @@ pub struct EndpointView {
     pub api: &'static str,
 }
 
-fn view(state: &AppState) -> ModelsView {
+fn view(state: &AppState, operator: bool) -> ModelsView {
     let catalog = state.models.load();
     ModelsView {
         version: catalog.version(),
@@ -42,7 +42,7 @@ fn view(state: &AppState) -> ModelsView {
         effective_default: catalog.default_entry().map(|m| m.id.clone()),
         title_model: catalog.title_model.clone(),
         models: catalog.models.clone(),
-        editable: state.trusted_proxies.is_none(),
+        editable: operator,
         endpoints: state
             .llm
             .endpoints
@@ -56,8 +56,8 @@ fn view(state: &AppState) -> ModelsView {
     }
 }
 
-pub async fn get(State(state): State<AppState>, _user: AuthedUser) -> Json<ModelsView> {
-    Json(view(&state))
+pub async fn get(State(state): State<AppState>, user: AuthedUser) -> Json<ModelsView> {
+    Json(view(&state, user.operator))
 }
 
 #[derive(Debug, Deserialize)]
@@ -86,13 +86,7 @@ pub async fn put(
     user: AuthedUser,
     Json(req): Json<ModelsPut>,
 ) -> Result<Json<ModelsView>, ApiError> {
-    if state.trusted_proxies.is_some() {
-        return Err(ApiError::Forbidden(
-            "the model list is gateway-wide; with trust_header enabled it can only be \
-             changed in config.toml"
-                .into(),
-        ));
-    }
+    user.must_operate("the model list")?;
     let title_model = match req.title_model {
         Some(sent) => sent,
         None => state
@@ -167,7 +161,7 @@ pub async fn put(
     )
     .await;
     info!(models = ?ids, default = ?default_model, by = %user.id, "model list written to config.toml");
-    Ok(Json(view(&state)))
+    Ok(Json(view(&state, user.operator)))
 }
 
 /// The models an agent may use, for a chat's model menu (issue #190).
@@ -239,13 +233,11 @@ pub async fn check(
     Json(req): Json<ModelCheck>,
 ) -> Result<Json<ModelCheckView>, ApiError> {
     let entry = req.entry;
-    // With trust_header, the list is the operator's, in config.toml: only
-    // a listed model, as listed, is checked.
-    if state.trusted_proxies.is_some() && state.models.load().get(&entry.id) != Some(&entry) {
+    // The list is the operator's: for anyone else only a listed model, as
+    // listed, is checked.
+    if !user.operator && state.models.load().get(&entry.id) != Some(&entry) {
         return Err(ApiError::Forbidden(
-            "with trust_header enabled only a model listed in config.toml, as listed, can be \
-             checked"
-                .into(),
+            "only the gateway's operator checks a model that is not listed as it is".into(),
         ));
     }
     ModelCatalog {
@@ -373,6 +365,7 @@ mod tests {
         AuthedUser {
             id,
             display_name: "operator".into(),
+            operator: true,
         }
     }
 
@@ -603,6 +596,10 @@ mod tests {
     #[tokio::test]
     async fn put_is_refused_in_multi_user_mode() {
         let (state, user_id) = state_with(true).await;
+        let user = |id| AuthedUser {
+            operator: false,
+            ..user(id)
+        };
         let err = put(
             State(state.clone()),
             user(user_id),

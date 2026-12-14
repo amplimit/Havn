@@ -426,7 +426,6 @@ mod tests {
     use crate::connect_in_memory;
     use crate::repo::agents::{NewAgent, create as create_agent};
     use crate::repo::credentials::{CredentialScope, NewCredential, create as create_cred};
-    use crate::repo::users::{NewUser, create as create_user};
 
     const DAY: &str = "2000-01-01T00:00:00.000Z";
     const MINUTE: &str = "2000-01-01T00:00:00.000Z";
@@ -438,10 +437,7 @@ mod tests {
     }
 
     async fn fixture(pool: &SqlitePool) -> Fixture {
-        let user_id = create_user(pool, NewUser { display_name: "u" })
-            .await
-            .expect("user")
-            .id;
+        let user_id = crate::repo::users::of_any_release(pool).await;
         let agent_id = create_agent(
             pool,
             NewAgent {

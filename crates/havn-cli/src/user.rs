@@ -167,6 +167,17 @@ pub fn lock_db() -> anyhow::Result<Result<Option<std::fs::File>, crate::gateway:
 pub async fn delete(id: &str) -> anyhow::Result<()> {
     let user_id = parse_user_id(id)?;
     let pool = open_db().await?;
+    // Whoever came next would become the operator.
+    if havn_db::repo::logins::is_on(&pool).await?
+        && havn_db::repo::logins::host_user(&pool).await?.as_deref()
+            == Some(user_id.to_string().as_str())
+    {
+        anyhow::bail!(
+            "user {user_id} is the gateway's operator, which its host acts as, and its dashboard \
+             asks for a login: turn that off first (`havn login off`), and the next user becomes \
+             the operator"
+        );
+    }
     // Held until the delete is committed, so no gateway starts the user's
     // agents in between.
     let lock = lock_db()?;

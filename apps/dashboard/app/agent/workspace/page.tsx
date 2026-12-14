@@ -12,6 +12,7 @@ import {
   type WorkspaceEntry,
   type WorkspaceListing,
 } from "@/lib/api";
+import { signedOut } from "@/lib/login";
 
 /** Largest text file shown in the page. */
 const MAX_PREVIEW_BYTES = 512 * 1024;
@@ -111,7 +112,10 @@ function Workspace({ id, path }: { id: string; path: string }) {
     }
     try {
       const resp = await fetch(workspaceFileUrl(id, full), { credentials: "same-origin" });
-      if (!resp.ok) throw new Error(`${resp.status} ${resp.statusText}`);
+      if (!resp.ok) {
+        signedOut(resp);
+        throw new Error(`${resp.status} ${resp.statusText}`);
+      }
       const bytes = new Uint8Array(await resp.arrayBuffer());
       // It may have grown since it was listed.
       if (bytes.length > MAX_PREVIEW_BYTES) {

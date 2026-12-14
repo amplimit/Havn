@@ -229,12 +229,14 @@ chatting. It is served on `dashboard_listen` in config.toml
 (`"127.0.0.1:3000"` by default, `""` for none), with the management API under
 `/api` and the web chat under `/ws` on the same origin.
 
-It has no login of its own. Without `trust_header` it answers only requests
+It asks for no login until you turn it on: whoever can open it can do
+everything. Without `trust_header` it answers only requests
 addressed to `localhost`, `127.0.0.1` or `[::1]` (or to an origin listed in
 `allowed_origins`), so a web page whose host name leads to 127.0.0.1 cannot
 use it; the management API on `listen` checks the same. From another machine use an SSH tunnel
-(`ssh -L 3000:127.0.0.1:3000 <server>`) or an authenticating reverse proxy
-(see [Multi-user mode behind an SSO proxy](#multi-user-mode-behind-an-sso-proxy)).
+(`ssh -L 3000:127.0.0.1:3000 <server>`), or put a proxy in front and let
+people sign in, [with accounts of Havn's own](#accounts) or
+[with your single sign-on](#multi-user-mode-behind-an-sso-proxy).
 
 It is in English or 中文, as each user chooses at the foot of the sidebar,
 kept with the user on the gateway (`PUT /me/language` with
@@ -252,7 +254,7 @@ server (`npm run dev`).
 
 ### Usage
 
-The dashboard's **usage** page (`GET /usage?days=30`) shows what the caller's model calls used, for 7 days to a year: calls and tokens, and their cost in US dollars for the models whose `[[llm.models]]` entry has a `price` (see Configuration), in all and by day, agent and model. Days are whole UTC days. Each call is counted under the model asked for, as `[[llm.models]]` names it, and input tokens read from and written to a provider's prompt cache are priced apart; both are recorded from v0.2.9, so calls from before are counted under the name the provider answered with (often not a configured one, so unpriced) and their cache tokens at the input price. A call still running, or whose provider reported no usage, counts at what was reserved for it, its most, and the page says how many there are. Searches through a search backend (Brave, Tavily, Exa) are counted apart, not as model calls. Usage on a credential is kept when it is deleted, counted as made without one. Without `trust_header`, the gateway's owner (its first user, made when it first starts: you, on a single-user gateway) can look at any user's, or everyone's (`?user=<id>` or `?user=all`), with a total by user; with `trust_header`, everyone sees only their own. A team's admins keep the team's usage page.
+The dashboard's **usage** page (`GET /usage?days=30`) shows what the caller's model calls used, for 7 days to a year: calls and tokens, and their cost in US dollars for the models whose `[[llm.models]]` entry has a `price` (see Configuration), in all and by day, agent and model. Days are whole UTC days. Each call is counted under the model asked for, as `[[llm.models]]` names it, and input tokens read from and written to a provider's prompt cache are priced apart; both are recorded from v0.2.9, so calls from before are counted under the name the provider answered with (often not a configured one, so unpriced) and their cache tokens at the input price. A call still running, or whose provider reported no usage, counts at what was reserved for it, its most, and the page says how many there are. Searches through a search backend (Brave, Tavily, Exa) are counted apart, not as model calls. Usage on a credential is kept when it is deleted, counted as made without one. Without `trust_header`, the gateway's operator (its first user, made when it first starts: you, on a single-user gateway; see [Accounts](#accounts)) can look at any user's, or everyone's (`?user=<id>` or `?user=all`), with a total by user; with `trust_header`, everyone sees only their own. A team's admins keep the team's usage page.
 
 ### Metrics
 
@@ -289,7 +291,7 @@ havn is **infrastructure, not SaaS**. The test: does it require kernel primitive
 
 | Concern | Where it lives |
 |---------|----------------|
-| User authentication | Operator's reverse proxy (Authelia, Keycloak, Cloudflare Access, Tailscale, …) |
+| User authentication | Operator's reverse proxy (Authelia, Keycloak, Cloudflare Access, Tailscale, …), or Havn's own [accounts](#accounts) where there is none |
 | TLS termination | Reverse proxy |
 | Outbound delivery to Slack/Telegram | External channel adapter daemons |
 | Billing / cost in USD | Operator's analytics (havn logs token counts) |
@@ -298,7 +300,7 @@ havn is **infrastructure, not SaaS**. The test: does it require kernel primitive
 ## Target Deployment
 
 - **Individual** — one $5 VPS, gateway + agents co-located, managed via CLI or dashboard
-- **Small team (5–50)** — same single server, cgroup resource partitioning per agent, reverse proxy for auth
+- **Small team (5–50)** — same single server, cgroup resource partitioning per agent, accounts or a reverse proxy for auth
 - **Several customers per server** — one unprivileged LXD container per customer, each with its own gateway; see [docs/multi-tenant.md](docs/multi-tenant.md)
 
 ## Security Model
@@ -310,7 +312,7 @@ havn is **infrastructure, not SaaS**. The test: does it require kernel primitive
 - Agents do not start if Landlock is not available (kernel 5.13+ with `landlock` in the `lsm=` list; `havn doctor` checks it). To run agents without filesystem restriction on such a kernel anyway, start the gateway with `HAVN_ALLOW_NO_LANDLOCK=1`
 - Agents cannot create user namespaces (`unshare`/`clone` with `CLONE_NEWUSER` fail with `EPERM`; `clone3` reports `ENOSYS`, so callers fall back to `clone`), which keeps the kernel code a user namespace opens to an unprivileged process out of their reach. Capability packs whose workload nests them (Chromium's sandbox) need `[seccomp] allow_extra = ["user_namespaces"]`
 - Every process a tool starts (shell commands, and git for auto-commits) runs in a Landlock domain nested under the runtime's, so it cannot read the environment or memory of MCP servers, which stay in the runtime's domain, nor their `/proc/<pid>/fd` and `cwd`. It can still see their command lines (give an MCP server secrets through `env`, not `args`, best as `secret:<name>`; see [Secrets for tools](#secrets-for-tools)), and it can read and write the files under any MCP server's `extra_paths_rw`/`extra_paths_ro`, which every agent process may use. Code an MCP server runs on the agent's behalf (a git server running hooks from the agent's repository, a server that executes commands) stays in the runtime's domain, so do not give such servers to agents alongside servers that hold secrets. Each tool call gets a domain of its own: a command cannot read those `/proc` entries of a process an earlier call left running, though `ps`, `kill` and `pkill` still work
-- An agent's network access has three settings (`network_policy.egress_allowed` and `egress_proxy`, on the agent's settings page): off; allowed domains, through the gateway's egress proxy; or every public address. Through the proxy, the agent's namespace has no route past the gateway host, anything it sends to an address not of the host is dropped, and its tools get `HTTP_PROXY`/`HTTPS_PROXY` for `http://<its link's host address>:<[network] egress_proxy_port>` (913). The gateway binds that port before starting agents and does not start without it; a host firewall that filters input (ufw, firewalld) must let the agent pool reach it. The proxy tunnels HTTPS (`CONNECT`, port 443) and forwards plain HTTP (port 80, with `Content-Length` bodies only) to public addresses of allowed domains; a blocked domain is refused, and for a domain on neither list the owner is asked in the dashboard chat: allow for 10 minutes, always allow (added to the agent's allowed domains), or deny. A denial holds for 10 minutes, and an agent raises at most 5 new questions a minute. The listed hosts of common package sources (PyPI, npm, crates.io, the Go proxy, GitHub, Debian and Ubuntu archives) are asked about together, with the source named. Unanswered questions are refused after 5 minutes; answers are audited as `egress.domain`. The proxy checks the host name the tool asks for, not what a TLS tunnel carries (except in a tunnel it opens to put a protected secret in, see [Secrets for tools](#secrets-for-tools)): a service that routes requests by their inner `Host` (domain fronting on a shared CDN) can reach other sites behind it, so allow only domains you would allow everything behind. Agents created from now on get `[network] default_egress` (`allowlist` unless set to `off` or `all`) unless their config says otherwise; existing agents keep their setting, and a change takes effect at the agent's next start. Through the proxy, tools that do not honour the proxy variables (Node's built-in `fetch`, for one), or that use other protocols (git over SSH), have no network. The runtime's own connections to remote MCP servers go through the proxy too (see [Remote servers](#remote-servers)). The OAuth of a remote server does not: to connect and refresh it, the gateway itself sends https requests to the server and its authorization server, public addresses only, for servers the agent's network reaches. With `trust_header` that is off unless the operator sets `[mcp] remote = "on"`, since every member could choose those hosts.
+- An agent's network access has three settings (`network_policy.egress_allowed` and `egress_proxy`, on the agent's settings page): off; allowed domains, through the gateway's egress proxy; or every public address. Through the proxy, the agent's namespace has no route past the gateway host, anything it sends to an address not of the host is dropped, and its tools get `HTTP_PROXY`/`HTTPS_PROXY` for `http://<its link's host address>:<[network] egress_proxy_port>` (913). The gateway binds that port before starting agents and does not start without it; a host firewall that filters input (ufw, firewalld) must let the agent pool reach it. The proxy tunnels HTTPS (`CONNECT`, port 443) and forwards plain HTTP (port 80, with `Content-Length` bodies only) to public addresses of allowed domains; a blocked domain is refused, and for a domain on neither list the owner is asked in the dashboard chat: allow for 10 minutes, always allow (added to the agent's allowed domains), or deny. A denial holds for 10 minutes, and an agent raises at most 5 new questions a minute. The listed hosts of common package sources (PyPI, npm, crates.io, the Go proxy, GitHub, Debian and Ubuntu archives) are asked about together, with the source named. Unanswered questions are refused after 5 minutes; answers are audited as `egress.domain`. The proxy checks the host name the tool asks for, not what a TLS tunnel carries (except in a tunnel it opens to put a protected secret in, see [Secrets for tools](#secrets-for-tools)): a service that routes requests by their inner `Host` (domain fronting on a shared CDN) can reach other sites behind it, so allow only domains you would allow everything behind. Agents created from now on get `[network] default_egress` (`allowlist` unless set to `off` or `all`) unless their config says otherwise; existing agents keep their setting, and a change takes effect at the agent's next start. Through the proxy, tools that do not honour the proxy variables (Node's built-in `fetch`, for one), or that use other protocols (git over SSH), have no network. The runtime's own connections to remote MCP servers go through the proxy too (see [Remote servers](#remote-servers)). The OAuth of a remote server does not: to connect and refresh it, the gateway itself sends https requests to the server and its authorization server, public addresses only, for servers the agent's network reaches. With `trust_header`, and for everyone but the operator with [accounts](#accounts), that is off unless the operator sets `[mcp] remote = "on"`, since every member could choose those hosts.
 - Agents with network egress reach the public internet only: traffic to the gateway host (including Docker-published ports), other agents, private, link-local (including cloud metadata), CGNAT and reserved addresses is dropped in `mangle PREROUTING` before any other firewall rule, and the host end of the agent link has no IPv6. The configured `agent_dns` servers stay reachable on port 53, also when they run on the gateway host; list other internal addresses agents may use under `[network] agent_private_access = ["10.0.5.20", "192.168.1.0/24"]`. If these rules cannot be installed (no `iptables`), agents get no network access at all. A `firewall-cmd --reload` or similar flush removes them; agents started afterwards get no network until the gateway restarts. A host-wide rule that redirects port 53 to a local resolver also breaks agent DNS, since the redirected destination is no longer an `agent_dns` server
 - Search queries leave the host even for agents without network egress: `web_search` sends them to the search backend, so an agent could put data from its workspace into a query. Turn off `can_search_web` for agents whose data must not leave
 - `web_fetch` requests also leave the host. An agent reads only URLs users sent it, search results and links on pages it read, or its allowed domains, so it cannot put workspace data into a URL it makes up. A page it was sent to still sees the request, and a malicious page can lead it on: a site that serves pages of links can read data out of an agent that follows them, one link choice at a time, within the per-user rate. Only allow domains whose pages you trust not to echo URLs or redirect anywhere. Turn off `can_fetch_web` for agents that must not reach the web at all. Without egress, the sandbox itself still has no network: `web_fetch` is not a way for shell commands to download
@@ -344,7 +346,7 @@ Policies are set in two places:
 - **Team roles.** Each team member holds a role whose policy governs their agents. The operator sets it with `havn role add <team-id> <name> --policy <file>` and `havn role set-policy <role-id> <file>`, which replaces the whole policy with the file's (keys left out take the defaults above; `havn role show <role-id>` prints the current one). Team admins edit it as JSON on the dashboard's team roles page (`PATCH /teams/{id}/roles/{role_id}`). A policy is validated when it is saved. An agent created in a team gets the owner's role in that team; for their other agents, a user in several roles gets the widest of them (every role's hook rules and blocked domains still apply). A user in no team gets the defaults.
 - **The agent's override**, `config.policy`. It is laid over the owner's policy key by key, so it changes only the keys it sets; `mcp_servers` and `context_toolsets` it replaces as a whole. The agent settings page writes parts of it (network and web access, MCP servers, tools that need approval, chat titles); `PATCH /agents/{id}` with `config.policy` replaces the stored override as a whole.
 
-On a single-user gateway the override applies as it is, except that it cannot remove the owner's hook rules or domain lists, and subagents are on unless the override turns them off. In multi-user mode (`trust_header`) it is clamped to the owner's policy: a switch is on only where both have it on, a limit is the lower of the two (a 0, no limit, gives way to the other), `on_exhaust` is the stricter, `allowed_models` keeps only what both allow, domain lists and hook rules add up, egress stays on the proxy when the owner's policy has it there, `admin_visibility` is the owner's, and only MCP servers the owner's policy lists are kept, with the owner's settings.
+On a single-user gateway the override applies as it is, except that it cannot remove the owner's hook rules or domain lists, and subagents are on unless the override turns them off. In multi-user mode (`trust_header`), and always for the agents of anyone but the gateway's [operator](#accounts), it is clamped to the owner's policy: a switch is on only where both have it on, a limit is the lower of the two (a 0, no limit, gives way to the other), `on_exhaust` is the stricter, `allowed_models` keeps only what both allow, domain lists and hook rules add up, egress stays on the proxy when the owner's policy has it there, `admin_visibility` is the owner's, and only MCP servers the owner's policy lists are kept, with the owner's settings.
 
 The policy an agent's tools and sandbox get is resolved when the agent starts, so changes apply on its next start. The gateway's own checks (model calls, budgets, `web_fetch`, queries to other agents) resolve it on every request and see a change at once.
 
@@ -453,7 +455,7 @@ remote = "on"                                   # "off": no agent uses remote se
 remote_hosts = ["mcp.notion.com", "linear.app"] # when not empty, the only hosts, with their subdomains
 ```
 
-Left out, `remote` is `on` on a single-user gateway and `off` with `trust_header`: there every member could have the gateway itself send https requests (OAuth discovery, registration, tokens) to public hosts of their choosing, outside the egress proxy, so the operator turns remote servers on, best with `remote_hosts`. When on, any host is allowed unless `remote_hosts` lists some, within each agent's network policy, which is what keeps an agent from a host: an agent created with the default `[network] default_egress` asks its owner about every new domain. A remote server the operator does not allow is left out of every agent's policy, whoever set it, and cannot be added to an agent's MCP settings or changed there; one already there is kept as it is, and does not run. In multi-user mode an agent's servers are also only those its owner's role lists, as above, so team admins decide which remote servers members may use.
+Left out, `remote` is `on` for the agents of the gateway's [operator](#accounts) (you, on a single-user gateway) and `off` for everyone else's, and with `trust_header` for all: there every member could have the gateway itself send https requests (OAuth discovery, registration, tokens) to public hosts of their choosing, outside the egress proxy, so the operator turns remote servers on, best with `remote_hosts`. When on, any host is allowed unless `remote_hosts` lists some, within each agent's network policy, which is what keeps an agent from a host: an agent created with the default `[network] default_egress` asks its owner about every new domain. A remote server the operator does not allow is left out of every agent's policy, whoever set it, and cannot be added to an agent's MCP settings or changed there; one already there is kept as it is, and does not run. In multi-user mode an agent's servers are also only those its owner's role lists, as above, so team admins decide which remote servers members may use.
 
 ### Settings page
 
@@ -785,13 +787,13 @@ allowed_proxies = ["192.0.2.10/32"]
 header = "X-Forwarded-Email"
 ```
 
-In trust-header (multi-user) mode:
+In trust-header (multi-user) mode, and for everyone but the operator with [accounts](#accounts):
 
-- The operator creates teams (`havn team add --name <name> --admin <user-id>`). Team roles define what each member's agents may do.
+- The operator creates teams (`havn team add --name <name> --admin <user-id>`; with accounts also on the dashboard). Team roles define what each member's agents may do.
 - Team admins can set any policy on their team's roles, but for `can_run_wake_checks`, which is the operator's to turn on. Appoint them with care.
 - A per-agent policy override can only narrow the member's role policy.
 
-Cron jobs may carry a `wake_check` script. It runs on the host as the dedicated `havn-wakecheck` user (created by `install.sh`; the gateway must run as root to switch to it) with a minimal environment. Without that user the script is skipped and the job always wakes. As it runs on the host, it takes the permission `can_run_wake_checks`: on for a single-user gateway, unless the agent's own policy turns it off, and otherwise off until the operator turns it on in a role (`havn role set-policy`), for people trusted with the host, the team's admins among them, as they choose who holds the role. It is asked when a job is made and each time it runs; without it the job runs as one that has no script.
+Cron jobs may carry a `wake_check` script. It runs on the host as the dedicated `havn-wakecheck` user (created by `install.sh`; the gateway must run as root to switch to it) with a minimal environment. Without that user the script is skipped and the job always wakes. As it runs on the host, it takes the permission `can_run_wake_checks`: on for the [operator's](#accounts) own agents (yours, on a single-user gateway), unless the agent's policy turns it off, and otherwise off until the operator turns it on in a role (`havn role set-policy`), for people trusted with the host, the team's admins among them, as they choose who holds the role. It is asked when a job is made and each time it runs; without it the job runs as one that has no script.
 
 ### Browsing an agent's workspace
 
@@ -803,6 +805,54 @@ browse = true   # default false
 ```
 
 The dashboard's **settings** page turns it on or off and writes it to config.toml (with `trust_header` on, only the file can); it applies at once. With it on, every agent's page is there unless its owner turns it off on the agent's settings page (`PUT /agents/{id}/workspace/access`); with it off, no agent's is, and an agent's settings cannot turn it on. Only the owner can browse, and not from another site's page. Links in the workspace are listed with where they point and never followed; the agent's database and `.havn` are never listed or sent (by name: a copy the agent makes elsewhere is shown like any file, as the agent can read them anyway); files over 50 MB are not sent; images are shown in place and everything else is sent as a download. Changes are audited as `workspace.browse.changed` and `agent.workspace_browse.changed`.
+
+### Accounts
+
+Off by default. Turned on, the dashboard asks everyone to sign in with a name and a password, at one address: each person sees their own agents, with their chats, memory, skills and settings, and nobody else's. A company with single sign-on uses [that](#multi-user-mode-behind-an-sso-proxy) instead, where whoever leaves loses access with their company account and a second factor is that system's. A gateway uses one of the two: it does not start with both.
+
+```sh
+havn login on ada                    # on the gateway's host; or on the dashboard's settings page
+havn user invite bob                 # or on its people page
+```
+
+Each prints a link, good once and for 24 hours, by which the person chooses their own password (at least 12 characters). Nobody signs up by themselves, and nobody sees or sets another's password. Whoever forgot theirs gets another link, from the **people** page or with `havn login link bob`; that is also the way back in for the operator. `havn login off` turns it off, signs everyone out and keeps the accounts. All of it holds at once, without a restart.
+
+**Who may do what.** The gateway's first user, whose agents were there before, is its *operator*: they change on the dashboard what is the whole gateway's (models, media, skills for every agent and the rules on skills, dreaming's defaults, protecting secrets, browsing workspaces, bots' policies), make teams, and add people. `havn user operator bob` names another, `--remove` takes it back. Everyone else has what members have [with `trust_header`](#multi-user-mode-behind-an-sso-proxy): their role's policy holds, which their agents' settings can only narrow, and the gateway's pages are there to read. Where this README says that with `trust_header` only config.toml changes something, the dashboard refuses it to everyone but the operator. Nobody reads another's chats, memory, files or secrets, and the dashboard gives the operator no way to; but who can give someone a link can also use it themselves, so an operator is someone to trust. A link used shows: the person's own password stops working, and the audit log has it. Put people in a [team](#policy) to share credentials and give them a policy; a team's administrator adds them by the name they sign in with.
+
+**Someone who leaves** is disabled, on the people page or with `havn user disable bob`: they are signed out at once, cannot sign in, and their agents stop and do not start. Their scheduled tasks and webhooks do nothing meanwhile. Nothing is deleted, and `havn user enable bob` lets them in again; their agents start when they are next used.
+
+**In front of it** there is still a proxy with a certificate, as a password must not cross a network in the clear, an office's neither; the gateway refuses to listen beyond loopback itself. Forward `dashboard_listen` only: `listen`, the port of the CLI, the agents and the channel adapters, asks for no login, so whoever has a shell on the gateway's host can do everything. Add the public address to `allowed_origins` in config.toml, in the line `havn setup` wrote (a key is there once), and pass the `Host` header on:
+
+```toml
+allowed_origins = ["http://localhost:3000", "http://127.0.0.1:3000", "https://havn.example.com"]
+```
+
+```
+# Caddy
+havn.example.com {
+    reverse_proxy 127.0.0.1:3000
+}
+```
+
+```nginx
+map $http_upgrade $connection_upgrade { default upgrade; '' close; }
+server {
+    listen 443 ssl;
+    server_name havn.example.com;
+    # ssl_certificate …
+    client_max_body_size 50m;
+    location / {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_read_timeout 1h;
+    }
+}
+```
+
+Passwords are kept as Argon2id hashes in the gateway's database. A browser holds a random token in a cookie (`HttpOnly`, `SameSite=Lax`, `Secure` over https) of which the database has a hash; it is signed out after 30 days unused, when its person signs it out (the **account** page lists them), or changes their password on another. After five wrong passwords for a name each further try waits, up to 30 seconds, except on browsers the person signed in on before (a second cookie, `havn_browser`, tells them): someone who keeps guessing keeps no one out of theirs. On a new browser in such a case, a link lets them in. Sign-ins, failed ones, links and changes are in the audit log (`login.*`, `user.*`), those made on the host too, with `on_host`; a try with a name nobody has is in the gateway's log. A [backup](#backup-and-restore) has the accounts with the hashes of their passwords, but no browser's sign-in and no link.
 
 ### Multi-user mode behind an SSO proxy
 

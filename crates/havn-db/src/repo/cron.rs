@@ -202,13 +202,17 @@ fn readable(rows: Vec<CronJobRow>) -> Vec<CronJob> {
 }
 
 /// Jobs whose `next_run_at <= now` and that are still enabled. Bounded result
-/// set to keep one busy tenant from monopolising a tick.
+/// set to keep one busy tenant from monopolising a tick. Not those of someone
+/// whose account is disabled: their agents do not run, and neither do their
+/// scripts on the host.
 pub async fn list_due(pool: &SqlitePool, now: DateTime<Utc>, limit: u32) -> Result<Vec<CronJob>> {
     let rows: Vec<CronJobRow> = sqlx::query_as::<_, CronJobRow>(
         "SELECT id, agent_id, name, prompt, schedule, next_run_at, wake_check, deliver, \
                 enabled_toolsets, enabled, created_at, chat \
          FROM cron_jobs \
          WHERE enabled = 1 AND next_run_at <= ?1 \
+           AND NOT EXISTS (SELECT 1 FROM agents a JOIN users u ON u.id = a.owner_id \
+                           WHERE a.id = cron_jobs.agent_id AND u.disabled_at IS NOT NULL) \
          ORDER BY next_run_at LIMIT ?2",
     )
     .bind(now.to_rfc3339())
@@ -622,6 +626,53 @@ mod tests {
             .expect("find")
             .expect("some");
         assert_eq!(found.id, job.id);
+    }
+
+    #[tokio::test]
+    async fn nothing_is_due_of_someone_who_left() {
+        let (pool, _) = fixture().await;
+        let left = create_user(
+            &pool,
+            NewUser {
+                display_name: "left",
+            },
+        )
+        .await
+        .expect("user")
+        .id;
+        let agent_id = create_agent(
+            &pool,
+            NewAgent {
+                owner_id: left,
+                team_id: None,
+                name: "theirs",
+                config: serde_json::json!({}),
+            },
+        )
+        .await
+        .expect("agent")
+        .id;
+        create(
+            &pool,
+            NewCronJob {
+                chat: None,
+                agent_id,
+                name: "theirs",
+                prompt: "p",
+                schedule: &Schedule::Interval { seconds: 60 },
+                next_run_at: Utc::now() - ChronoDuration::seconds(60),
+                wake_check: Some("curl example.com"),
+                deliver: "broadcast",
+                enabled_toolsets: &[],
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(list_due(&pool, Utc::now(), 10).await.unwrap().len(), 1);
+        crate::repo::logins::set_disabled(&pool, left, true, false)
+            .await
+            .unwrap();
+        assert!(list_due(&pool, Utc::now(), 10).await.unwrap().is_empty());
     }
 
     #[tokio::test]
