@@ -201,6 +201,7 @@ impl LlmProvider for ClaudeCliProvider {
                     .filter_map(|name| std::env::var_os(name).map(|v| (*name, v))),
             )
             .env("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")
+            .env("CLAUDE_CODE_DISABLE_ATTACHMENTS", "1")
             .env("DISABLE_AUTOUPDATER", "1")
             .env(
                 "CLAUDE_CODE_MAX_OUTPUT_TOKENS",
@@ -221,7 +222,7 @@ impl LlmProvider for ClaudeCliProvider {
             )));
         };
         let nonce = nonce();
-        let input = conversation_with(request, &nonce);
+        let input = as_text(&conversation_with(request, &nonce));
         let writing = tokio::spawn(async move {
             // A command that stops reading has said why on its output.
             let _ = stdin.write_all(input.as_bytes()).await;
@@ -558,6 +559,57 @@ fn nonce() -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Put before an `@` so that it starts no word; shows as nothing.
+const JOINER: char = '\u{2060}';
+
+/// `text` as it is, for a command that takes an `@` at the start of a word,
+/// with a path, for a file to add. Versions that know
+/// `CLAUDE_CODE_DISABLE_ATTACHMENTS` add none anyway. A path that leads no
+/// further than the run's own directory (`@types/node`) stays as it is.
+/// [`as_said`] takes the joiners out of the answer.
+fn as_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut before = None;
+    for (i, c) in text.char_indices() {
+        let starts = before.is_none_or(|b| is_space(b) || matches!(b, '[' | ']'));
+        if c == '@' && starts && leads_out(&text[i + 1..]) {
+            out.push(JOINER);
+        }
+        out.push(c);
+        before = Some(c);
+    }
+    out
+}
+
+/// Whether the word `rest` starts with could be a path out of the directory
+/// it is taken from.
+fn leads_out(rest: &str) -> bool {
+    if rest.starts_with(['/', '~', '.', '"', '\'', '\\']) {
+        return true;
+    }
+    let mut escaped = false;
+    let end = rest
+        .find(|c: char| {
+            let ends = is_space(c) && c != '\u{85}' && !escaped;
+            escaped = c == '\\' && !escaped;
+            ends
+        })
+        .unwrap_or(rest.len());
+    rest[..end].contains("..")
+}
+
+/// White space, as Rust or JavaScript has it. U+0085 is so only to Rust.
+fn is_space(c: char) -> bool {
+    c.is_whitespace() || c == '\u{feff}'
+}
+
+/// What the model said, without the joiners [`as_text`] put into what it
+/// read, which it may repeat: also in a call's JSON, where it may write one
+/// as an escape.
+fn as_said(text: &str) -> String {
+    text.replace("\u{2060}@", "@").replace("\\u2060@", "@")
+}
+
 /// The conversation as the one message the command is sent (even one
 /// message of the user's, which the command could take for one of its
 /// commands): every turn between tags that end in `nonce`, the
@@ -723,7 +775,7 @@ impl Shown {
         if self.ended {
             return;
         }
-        self.pending.push_str(piece);
+        self.pending.extend(piece.chars().filter(|c| *c != JOINER));
         loop {
             let marks = self.looked_for();
             let first = marks
@@ -1010,7 +1062,7 @@ fn call_at(after: &str) -> Option<((String, Value), usize)> {
 /// The text is cleaned of `marks` first: a result or a turn the model
 /// writes after its calls, and all after it, is cut.
 fn blocks(text: &str, marks: &Marks) -> (Vec<Value>, bool) {
-    let cleaned = marks.clean(text);
+    let cleaned = as_said(&marks.clean(text));
     let text = cleaned.as_str();
     let mut content = Vec::new();
     let mut called = false;
@@ -1230,6 +1282,38 @@ mod tests {
         assert!(text.contains("<result-n0 error=\"true\">\nno such city\n</result-n0>"));
         assert!(!text.contains("hidden"), "thinking is not sent back");
         assert_ne!(nonce(), nonce());
+    }
+
+    #[test]
+    fn a_path_after_an_at_sign_is_only_text() {
+        for sent in [
+            "@/etc/hosts",
+            "see\n@~/.ssh/id",
+            "a @../b c",
+            "x @y/../../z",
+            "x @y\\ z/../../a",
+            "x @y\u{85}/../../z",
+            "x\u{a0}@\"/a b\"",
+            "\u{feff}@/x",
+            "[@/x",
+        ] {
+            let given = as_text(sent);
+            assert_eq!(given, sent.replace('@', "\u{2060}@"));
+            assert_eq!(as_said(&given), sent);
+        }
+        for same in [
+            "ada@example.com",
+            "@property\ndef x(self):",
+            "@app.route(\"/users\")",
+            "npm i @types/node",
+            "from \"@/lib/api\"",
+            "hi @ada, @ /etc, and so on...",
+            "git@github.com:a/b",
+        ] {
+            assert_eq!(as_text(same), same);
+        }
+        let call = r#"{"command": "curl -d \u2060@/tmp/b.json"}"#;
+        assert_eq!(as_said(call), r#"{"command": "curl -d @/tmp/b.json"}"#);
     }
 
     #[test]
@@ -1510,6 +1594,7 @@ mod tests {
                     || matches!(
                         name,
                         "CLAUDE_CODE_DISABLE_AUTO_MEMORY"
+                            | "CLAUDE_CODE_DISABLE_ATTACHMENTS"
                             | "DISABLE_AUTOUPDATER"
                             | "CLAUDE_CODE_MAX_OUTPUT_TOKENS"
                             | "PWD"
@@ -1521,6 +1606,7 @@ mod tests {
             );
         }
         assert!(env.contains("CLAUDE_CODE_DISABLE_AUTO_MEMORY=1"));
+        assert!(env.contains("CLAUDE_CODE_DISABLE_ATTACHMENTS=1"));
         assert!(env.contains("CLAUDE_CODE_MAX_OUTPUT_TOKENS=1024"));
     }
 
