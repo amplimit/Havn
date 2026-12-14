@@ -1072,6 +1072,24 @@ mod tests {
         assert_eq!(bob.get("/api/llm/models").await.body["editable"], false);
         assert_eq!(ada.get("/api/llm/models").await.body["editable"], true);
 
+        // Nor a script that runs on the host, which reaches its own port.
+        let his = json!({ "name": "his", "config": {
+            "policy": { "permissions": { "can_run_wake_checks": true } }
+        } });
+        let made = bob.call(Method::POST, "/api/agents", his).await;
+        assert_eq!(made.status, StatusCode::CREATED, "{}", made.body);
+        let jobs = format!("/api/agents/{}/cron", made.body["id"].as_str().unwrap());
+        let job = |script: Value| {
+            json!({
+                "name": "j", "prompt": "p", "deliver": "broadcast",
+                "schedule": { "interval_seconds": 60 }, "wake_check": script,
+            })
+        };
+        let made = bob.call(Method::POST, &jobs, job(json!("true"))).await;
+        assert_eq!(made.status, StatusCode::FORBIDDEN, "{}", made.body);
+        let made = bob.call(Method::POST, &jobs, job(Value::Null)).await;
+        assert_eq!(made.status, StatusCode::CREATED, "{}", made.body);
+
         // An override cannot give his agents more than his policy does.
         let owner: UserId = me["id"].as_str().unwrap().parse().unwrap();
         assert!(crate::policy_resolver::clamps(&state.db, owner, false).await);
