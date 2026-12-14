@@ -23,6 +23,7 @@ mod heartbeat;
 mod images;
 mod keyring;
 mod llm_proxy;
+mod login;
 mod mcp_oauth;
 mod metrics;
 mod model_catalog;
@@ -81,6 +82,8 @@ struct AppState {
     /// `auth::AuthedUser` extractor returns this when `trust_header`
     /// is off (single-user loopback mode, spec §1.7).
     pub bootstrap_user_id: UserId,
+    /// Hashes the passwords of the dashboard's login and slows down guessing.
+    pub passwords: login::Passwords,
     /// `Some` when `trust_header` is enabled: the `auth::AuthedUser`
     /// extractor reads the identity header only from connections whose peer
     /// address is in this list (`allowed_proxies`, loopback when empty), then
@@ -412,7 +415,17 @@ async fn serve() -> anyhow::Result<()> {
     let user = havn_db::repo::users::ensure_default(&db)
         .await
         .context("bootstrapping default user")?;
-    info!(user_id = %user.id, name = %user.display_name, "single-user mode active");
+    // A proxy and Havn both saying who is calling could disagree.
+    let login = havn_db::repo::logins::is_on(&db)
+        .await
+        .context("reading whether the dashboard asks for a login")?;
+    if login && cfg.trust_header.enabled {
+        anyhow::bail!(
+            "the dashboard's own login is on, and so is trust_header, where a proxy signs people \
+             in: turn one of them off (`havn login off`, or [trust_header] enabled = false)"
+        );
+    }
+    info!(user_id = %user.id, name = %user.display_name, login, "the host acts as this user");
 
     // Credential encryption-at-rest boot guard (spec §13 Phase 3).
     // Resolution table:
@@ -605,6 +618,7 @@ async fn serve() -> anyhow::Result<()> {
     let state = AppState {
         db: db.clone(),
         bootstrap_user_id: user.id,
+        passwords: login::Passwords::default(),
         trusted_proxies,
         identity,
         http: http.clone(),
@@ -773,9 +787,167 @@ async fn serve() -> anyhow::Result<()> {
     // Background task: config watcher (spec §8.4).
     let reload_task = reload::spawn_watcher(config_path, cfg.clone(), reload_handles);
 
-    // The management API, served on `listen` and under the dashboard's `/api`.
     let metrics_state = state.clone();
-    let management = Router::new()
+    let management = management();
+    let dashboard = (!cfg.dashboard_listen.is_empty())
+        .then(|| dashboard::router(management.clone(), state.clone()));
+    let app = management
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            dashboard::named_host,
+        ))
+        .route("/ws/chat/{agent_id}", get(api::webchat_ws::handler))
+        .route("/api/v1/channel", get(api::channel::handler))
+        .route("/api/v1/channel/files", post(api::channel::upload))
+        .route(
+            "/api/v1/channel/files/{agent}/{file}",
+            get(api::channel::file),
+        )
+        .route("/v1/llm/anthropic", post(api::llm::anthropic))
+        // Called from outside, often through a proxy under another name:
+        // not limited to this host's names (issue #236).
+        .route(
+            "/hooks/{id}",
+            post(api::webhooks::call).layer(axum::extract::DefaultBodyLimit::max(
+                api::webhooks::MAX_BODY_BYTES,
+            )),
+        )
+        .with_state(state)
+        .layer(TraceLayer::new_for_http().make_span_with(
+            dashboard::request_span as fn(&axum::extract::Request) -> tracing::Span,
+        ));
+
+    let addr: SocketAddr = cfg.listen.parse().context("parsing listen address")?;
+    let listener = TcpListener::bind(addr).await.context("binding listener")?;
+    let signals = count_stop_signals();
+    let dashboard_task = match dashboard {
+        Some(dashboard) => {
+            let addr: SocketAddr = cfg
+                .dashboard_listen
+                .parse()
+                .context("parsing dashboard_listen")?;
+            match TcpListener::bind(addr).await {
+                Ok(listener) => {
+                    info!(%addr, "serving the dashboard");
+                    let service = dashboard.into_make_service_with_connect_info::<SocketAddr>();
+                    let stop = stop_signals(signals.clone(), 1);
+                    Some(tokio::spawn(async move {
+                        if let Err(e) = axum::serve(listener, service)
+                            .with_graceful_shutdown(stop)
+                            .await
+                        {
+                            warn!(error = %e, "the dashboard stopped serving");
+                        }
+                    }))
+                }
+                // The API matters more; a dashboard from an older release may
+                // still hold the port until its process is stopped.
+                Err(e) => {
+                    warn!(
+                        %addr,
+                        error = %e,
+                        "cannot serve the dashboard on dashboard_listen (is an older dashboard \
+                         process still running there?); serving the API without it"
+                    );
+                    None
+                }
+            }
+        }
+        None => None,
+    };
+    let metrics_task = if cfg.metrics_listen.is_empty() {
+        None
+    } else {
+        let addr: SocketAddr = cfg
+            .metrics_listen
+            .parse()
+            .context("parsing metrics_listen")?;
+        // Metrics are not worth stopping the gateway for: a port taken
+        // (by another exporter, say) is said, and the rest runs.
+        match TcpListener::bind(addr).await {
+            Ok(listener) => {
+                if !addr.ip().is_loopback() {
+                    warn!(
+                        %addr,
+                        "serving metrics beyond this host: anyone who can reach metrics_listen \
+                         reads them"
+                    );
+                }
+                info!(%addr, "serving metrics at /metrics");
+                let service = Router::new()
+                    .route("/metrics", get(metrics::handler))
+                    .with_state(metrics_state);
+                let stop = stop_signals(signals.clone(), 1);
+                Some(tokio::spawn(async move {
+                    if let Err(e) = axum::serve(listener, service)
+                        .with_graceful_shutdown(stop)
+                        .await
+                    {
+                        warn!(error = %e, "metrics stopped being served");
+                    }
+                }))
+            }
+            Err(e) => {
+                warn!(%addr, error = %e, "cannot serve metrics on metrics_listen; running without them");
+                None
+            }
+        }
+    };
+    let serve = axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(stop_signals(signals.clone(), 1));
+    // A second signal stops waiting for open HTTP requests as well.
+    tokio::select! {
+        served = std::future::IntoFuture::into_future(serve) => served.context("serving HTTP")?,
+        () = stop_signals(signals.clone(), 2) => {
+            warn!("signalled again; not waiting for open HTTP requests");
+        }
+    }
+
+    if let Some(task) = metrics_task {
+        task.abort();
+    }
+    if let Some(task) = update_task {
+        task.abort();
+    }
+    if let Some(mut task) = dashboard_task {
+        tokio::select! {
+            _ = &mut task => {}
+            () = stop_signals(signals.clone(), 2) => task.abort(),
+        }
+    }
+    // No new ticks, and no liveness verdicts on agents that are leaving.
+    for task in [
+        liveness_task,
+        heartbeat_task,
+        dreaming_task,
+        cron_task,
+        oauth_task,
+    ] {
+        task.abort();
+        let _ = task.await;
+    }
+    // The agent socket stays up while agents finish their turns. A second
+    // stop signal stops waiting for them.
+    supervisor::drain(
+        &shutdown_state,
+        supervisor::DRAIN_LIMIT,
+        stop_signals(signals, 2),
+    )
+    .await;
+    supervisor::shut_down(&shutdown_state).await;
+    socket_task.abort();
+    let _ = socket_task.await;
+    reload_task.abort();
+    let _ = reload_task.await;
+    Ok(())
+}
+
+/// The management API, served on `listen` and under the dashboard's `/api`.
+fn management() -> Router<AppState> {
+    Router::new()
         .route("/healthz", get(healthz))
         .route("/auth/info", get(auth::info))
         .route("/me", get(api::me::get))
@@ -785,6 +957,28 @@ async fn serve() -> anyhow::Result<()> {
             get(api::me::timezone_get).put(api::me::timezone_put),
         )
         .route("/me/audit-log", get(api::audit::list_for_self))
+        .route("/me/password", put(api::login::change_password))
+        .route(
+            "/me/sessions",
+            get(api::login::sessions).delete(api::login::end_other_sessions),
+        )
+        .route(
+            "/me/sessions/{id}",
+            axum::routing::delete(api::login::end_session),
+        )
+        .route("/login", post(api::login::sign_in))
+        .route("/login/out", post(api::login::sign_out))
+        .route("/login/link", post(api::login::link))
+        .route("/login/link/password", post(api::login::link_password))
+        .route("/settings/login", get(api::login::settings))
+        .route("/settings/login/on", post(api::login::turn_on))
+        .route("/settings/login/off", post(api::login::turn_off))
+        .route(
+            "/people",
+            get(api::login::people).post(api::login::add_person),
+        )
+        .route("/people/{id}/link", post(api::login::person_link))
+        .route("/people/{id}/disabled", put(api::login::disable_person))
         .route(
             "/me/domains",
             get(api::search::me_get).put(api::search::me_put),
@@ -1080,161 +1274,7 @@ async fn serve() -> anyhow::Result<()> {
         .route(
             "/teams/{id}/credentials/{cred_id}",
             patch(api::team_credentials::update).delete(api::team_credentials::delete),
-        );
-    let dashboard = (!cfg.dashboard_listen.is_empty())
-        .then(|| dashboard::router(management.clone(), state.clone()));
-    let app = management
-        .layer(axum::middleware::from_fn_with_state(
-            state.clone(),
-            dashboard::named_host,
-        ))
-        .route("/ws/chat/{agent_id}", get(api::webchat_ws::handler))
-        .route("/api/v1/channel", get(api::channel::handler))
-        .route("/api/v1/channel/files", post(api::channel::upload))
-        .route(
-            "/api/v1/channel/files/{agent}/{file}",
-            get(api::channel::file),
         )
-        .route("/v1/llm/anthropic", post(api::llm::anthropic))
-        // Called from outside, often through a proxy under another name:
-        // not limited to this host's names (issue #236).
-        .route(
-            "/hooks/{id}",
-            post(api::webhooks::call).layer(axum::extract::DefaultBodyLimit::max(
-                api::webhooks::MAX_BODY_BYTES,
-            )),
-        )
-        .with_state(state)
-        .layer(TraceLayer::new_for_http().make_span_with(
-            dashboard::request_span as fn(&axum::extract::Request) -> tracing::Span,
-        ));
-
-    let addr: SocketAddr = cfg.listen.parse().context("parsing listen address")?;
-    let listener = TcpListener::bind(addr).await.context("binding listener")?;
-    let signals = count_stop_signals();
-    let dashboard_task = match dashboard {
-        Some(dashboard) => {
-            let addr: SocketAddr = cfg
-                .dashboard_listen
-                .parse()
-                .context("parsing dashboard_listen")?;
-            match TcpListener::bind(addr).await {
-                Ok(listener) => {
-                    info!(%addr, "serving the dashboard");
-                    let service = dashboard.into_make_service_with_connect_info::<SocketAddr>();
-                    let stop = stop_signals(signals.clone(), 1);
-                    Some(tokio::spawn(async move {
-                        if let Err(e) = axum::serve(listener, service)
-                            .with_graceful_shutdown(stop)
-                            .await
-                        {
-                            warn!(error = %e, "the dashboard stopped serving");
-                        }
-                    }))
-                }
-                // The API matters more; a dashboard from an older release may
-                // still hold the port until its process is stopped.
-                Err(e) => {
-                    warn!(
-                        %addr,
-                        error = %e,
-                        "cannot serve the dashboard on dashboard_listen (is an older dashboard \
-                         process still running there?); serving the API without it"
-                    );
-                    None
-                }
-            }
-        }
-        None => None,
-    };
-    let metrics_task = if cfg.metrics_listen.is_empty() {
-        None
-    } else {
-        let addr: SocketAddr = cfg
-            .metrics_listen
-            .parse()
-            .context("parsing metrics_listen")?;
-        // Metrics are not worth stopping the gateway for: a port taken
-        // (by another exporter, say) is said, and the rest runs.
-        match TcpListener::bind(addr).await {
-            Ok(listener) => {
-                if !addr.ip().is_loopback() {
-                    warn!(
-                        %addr,
-                        "serving metrics beyond this host: anyone who can reach metrics_listen \
-                         reads them"
-                    );
-                }
-                info!(%addr, "serving metrics at /metrics");
-                let service = Router::new()
-                    .route("/metrics", get(metrics::handler))
-                    .with_state(metrics_state);
-                let stop = stop_signals(signals.clone(), 1);
-                Some(tokio::spawn(async move {
-                    if let Err(e) = axum::serve(listener, service)
-                        .with_graceful_shutdown(stop)
-                        .await
-                    {
-                        warn!(error = %e, "metrics stopped being served");
-                    }
-                }))
-            }
-            Err(e) => {
-                warn!(%addr, error = %e, "cannot serve metrics on metrics_listen; running without them");
-                None
-            }
-        }
-    };
-    let serve = axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(stop_signals(signals.clone(), 1));
-    // A second signal stops waiting for open HTTP requests as well.
-    tokio::select! {
-        served = std::future::IntoFuture::into_future(serve) => served.context("serving HTTP")?,
-        () = stop_signals(signals.clone(), 2) => {
-            warn!("signalled again; not waiting for open HTTP requests");
-        }
-    }
-
-    if let Some(task) = metrics_task {
-        task.abort();
-    }
-    if let Some(task) = update_task {
-        task.abort();
-    }
-    if let Some(mut task) = dashboard_task {
-        tokio::select! {
-            _ = &mut task => {}
-            () = stop_signals(signals.clone(), 2) => task.abort(),
-        }
-    }
-    // No new ticks, and no liveness verdicts on agents that are leaving.
-    for task in [
-        liveness_task,
-        heartbeat_task,
-        dreaming_task,
-        cron_task,
-        oauth_task,
-    ] {
-        task.abort();
-        let _ = task.await;
-    }
-    // The agent socket stays up while agents finish their turns. A second
-    // stop signal stops waiting for them.
-    supervisor::drain(
-        &shutdown_state,
-        supervisor::DRAIN_LIMIT,
-        stop_signals(signals, 2),
-    )
-    .await;
-    supervisor::shut_down(&shutdown_state).await;
-    socket_task.abort();
-    let _ = socket_task.await;
-    reload_task.abort();
-    let _ = reload_task.await;
-    Ok(())
 }
 
 /// Where an isolated gateway marks that it owns this host's agent cgroup
@@ -1623,9 +1663,11 @@ fn enforce_listen_safety(listen: &str, trust_header_enabled: bool) -> anyhow::Re
     }
     anyhow::bail!(
         "gateway is configured to listen on {listen} (not loopback) but \
-         trust_header is disabled. havn does no auth on its own — exposing \
-         it without an upstream proxy + trust_header would let any caller \
-         act as the bootstrap user.\n\
+         trust_header is disabled. Exposing it without an upstream proxy + \
+         trust_header would let any caller act as the bootstrap user, and a \
+         password of the dashboard's own login (`havn login on`) cross the \
+         network in the clear: that one also wants a proxy on this host in \
+         front.\n\
          \n\
          Fix: set [trust_header] enabled = true in config.toml \
          (or HAVN_TRUST_HEADER=1 in the env), put a reverse proxy that \

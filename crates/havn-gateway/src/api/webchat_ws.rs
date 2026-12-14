@@ -1,8 +1,8 @@
 //! `/ws/chat/{agent_id}` — `WebSocket` `WebChat` endpoint.
 //!
-//! Auth (Phase 1, single-user mode). The connect URL must include a
-//! `?token=<user_id>` query param matching the gateway's current user;
-//! Phase 2 replaces this with a signed short-lived token from real auth.
+//! Who connects is told as for every other request, by the dashboard's login
+//! or the proxy in front. The connect URL must include a `?token=<user_id>`
+//! query param matching them. A connection that a login let in ends with it.
 //! The `Origin` header must be present and match the configured allowlist,
 //! or, on the dashboard's listener, be that page's own origin —
 //! direct mitigation of `OpenClaw`'s "`ClawJacked`" CVE class so that
@@ -49,6 +49,7 @@ pub async fn handler(
     Path(agent_id): Path<String>,
     Query(query): Query<WsQuery>,
     dashboard: Option<Extension<crate::dashboard::SameOrigin>>,
+    caller: Option<Extension<crate::login::Caller>>,
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
@@ -90,7 +91,22 @@ pub async fn handler(
     crate::api::agents::ensure_running(&state, user.id, agent_id).await?;
 
     let sender_id = user.id.to_string();
-    Ok(ws.on_upgrade(move |socket| handle_session(socket, state, agent_id, sender_id)))
+    let session = match caller {
+        Some(Extension(crate::login::Caller::SignedIn(_, session))) => Some(session),
+        _ => None,
+    };
+    let guarded = dashboard.is_some() && state.trusted_proxies.is_none();
+    Ok(ws.on_upgrade(move |socket| async move {
+        let db = state.db.clone();
+        let over = async move {
+            if guarded {
+                crate::login::until_signed_out(db, session).await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        };
+        handle_session(socket, state, agent_id, sender_id, over).await;
+    }))
 }
 
 /// Files one message carries at most.
@@ -115,7 +131,14 @@ fn chat_id(conversation: Option<String>) -> Option<String> {
     conversation.filter(|c| !c.is_empty() && c.len() <= crate::webchat::MAX_CONVERSATION_ID)
 }
 
-async fn handle_session(socket: WebSocket, state: AppState, agent_id: AgentId, sender_id: String) {
+/// Serve `socket` until it closes, or `over` comes.
+async fn handle_session(
+    socket: WebSocket,
+    state: AppState,
+    agent_id: AgentId,
+    sender_id: String,
+    over: impl Future<Output = ()> + Send,
+) {
     // Stable session_id per (user, agent) pair, derived deterministically
     // via UUIDv5 over a fixed namespace. Reasoning: each WS reconnect (page
     // reload, navigate-away-and-back, network blip) reuses the same id, so
@@ -132,6 +155,7 @@ async fn handle_session(socket: WebSocket, state: AppState, agent_id: AgentId, s
     // Who the chat commands take the user for.
     let asker = web_asker(&state, agent_id, session_id, &sender_id).await;
     let (ws_sink, ws_stream) = socket.split();
+    let ws_stream = std::pin::pin!(ws_stream.take_until(over));
     serve_session(
         ws_sink,
         ws_stream,

@@ -3775,6 +3775,7 @@ fn reaching_account(
 async fn channel_access_view(
     state: &AppState,
     agent: &agent_repo::Agent,
+    operator: bool,
 ) -> Result<ChannelAccessView, crate::api::ApiError> {
     let internal = |e: havn_db::DbError| crate::api::ApiError::Internal(e.to_string());
     let now = chrono::Utc::now();
@@ -3897,7 +3898,7 @@ async fn channel_access_view(
     }
     Ok(ChannelAccessView {
         accounts,
-        editable: state.trusted_proxies.is_none(),
+        editable: operator,
         notify_unpaired: agent
             .config
             .get("notify_unpaired")
@@ -3914,7 +3915,9 @@ pub async fn channel_access_get(
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Result<axum::Json<ChannelAccessView>, crate::api::ApiError> {
     let agent = crate::api::agents::resolve_agent(&id, &user, &state).await?;
-    Ok(axum::Json(channel_access_view(&state, &agent).await?))
+    Ok(axum::Json(
+        channel_access_view(&state, &agent, user.operator).await?,
+    ))
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -4015,7 +4018,9 @@ pub async fn channel_invite_revoke(
         serde_json::json!({ "invite": invite_id.to_string() }),
     )
     .await;
-    Ok(axum::Json(channel_access_view(&state, &agent).await?))
+    Ok(axum::Json(
+        channel_access_view(&state, &agent, user.operator).await?,
+    ))
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -4076,7 +4081,9 @@ pub async fn channel_sender_allow(
         .await
     }
     .map_err(|e| crate::api::ApiError::Internal(e.to_string()))?;
-    Ok(axum::Json(channel_access_view(&state, &agent).await?))
+    Ok(axum::Json(
+        channel_access_view(&state, &agent, user.operator).await?,
+    ))
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -4101,11 +4108,7 @@ pub async fn channel_policy_set(
 ) -> Result<axum::Json<ChannelAccessView>, crate::api::ApiError> {
     let agent = crate::api::agents::resolve_agent(&id, &user, &state).await?;
     reaching_account(&state, &agent.id, &req.channel, &req.account_id)?;
-    if state.trusted_proxies.is_some() {
-        return Err(crate::api::ApiError::Forbidden(
-            "with trust_header enabled, a bot's policies are set in config.toml".into(),
-        ));
-    }
+    user.must_operate("a bot's policies")?;
     if req.dm_policy.is_none() && req.group_policy.is_none() {
         return Err(crate::api::ApiError::BadRequest(
             "give dm_policy, group_policy or both".into(),
@@ -4131,7 +4134,9 @@ pub async fn channel_policy_set(
         )
         .await;
     }
-    Ok(axum::Json(channel_access_view(&state, &agent).await?))
+    Ok(axum::Json(
+        channel_access_view(&state, &agent, user.operator).await?,
+    ))
 }
 
 /// Write `change` to config.toml and apply what loads from it, without
@@ -4230,7 +4235,9 @@ pub async fn channel_sender_remove(
         }),
     )
     .await;
-    Ok(axum::Json(channel_access_view(&state, &agent).await?))
+    Ok(axum::Json(
+        channel_access_view(&state, &agent, user.operator).await?,
+    ))
 }
 
 /// `DELETE /agents/{id}/channel-access/refused`: forget a sender the bot
@@ -4246,7 +4253,9 @@ pub async fn channel_refusal_forget(
     channel_access::forget_refusal(&state.db, &req.channel, &req.account_id, &req.sender_id)
         .await
         .map_err(|e| crate::api::ApiError::Internal(e.to_string()))?;
-    Ok(axum::Json(channel_access_view(&state, &agent).await?))
+    Ok(axum::Json(
+        channel_access_view(&state, &agent, user.operator).await?,
+    ))
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -5336,6 +5345,7 @@ mod tests {
             let user = || crate::auth::AuthedUser {
                 id: owner,
                 display_name: "owner".into(),
+                operator: true,
             };
             let id = || Path(agent.id.to_string());
             let who = |account: &str, sender: &str| SenderChange {
@@ -5766,7 +5776,9 @@ mod tests {
                 .await
                 .expect("agent")
                 .expect("agent");
-            let view = channel_access_view(&f.state, &agent).await.expect("view");
+            let view = channel_access_view(&f.state, &agent, true)
+                .await
+                .expect("view");
             let seen = |id: &str| {
                 view.accounts[0]
                     .groups
@@ -6060,6 +6072,7 @@ mod tests {
             let user = || crate::auth::AuthedUser {
                 id: owner,
                 display_name: "owner".into(),
+                operator: true,
             };
             let id = || Path(agent.id.to_string());
             let st = || State(state.clone());
@@ -6200,6 +6213,7 @@ mod tests {
                         crate::auth::AuthedUser {
                             id: owner,
                             display_name: "owner".into(),
+                            operator: true,
                         },
                         Path(id),
                         Json(SenderChange {
@@ -6248,6 +6262,7 @@ mod tests {
                         crate::auth::AuthedUser {
                             id: owner,
                             display_name: "owner".into(),
+                            operator: true,
                         },
                         Path(id),
                     )
@@ -6729,6 +6744,7 @@ mod tests {
             crate::auth::AuthedUser {
                 id,
                 display_name: "someone".into(),
+                operator: true,
             }
         }
 

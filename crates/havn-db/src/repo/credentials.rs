@@ -334,14 +334,9 @@ mod tests {
 
     use super::*;
     use crate::connect_in_memory;
-    use crate::repo::users::{NewUser, create as create_user};
 
     async fn user_id(pool: &SqlitePool, _disambiguator: &str) -> String {
-        create_user(pool, NewUser { display_name: "t" })
-            .await
-            .expect("create user")
-            .id
-            .to_string()
+        crate::repo::users::of_any_release(pool).await.to_string()
     }
 
     #[tokio::test]

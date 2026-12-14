@@ -532,6 +532,15 @@ pub(crate) async fn start_agent(
             .await
             .map_err(|e| not_spawned(e.into()))?
             .ok_or_else(|| not_spawned(ApiError::NotFound))?;
+        if havn_db::repo::users::find_by_id(&state.db, agent_row.owner_id)
+            .await
+            .map_err(|e| not_spawned(e.into()))?
+            .is_some_and(|owner| owner.disabled)
+        {
+            return Err(not_spawned(ApiError::Forbidden(format!(
+                "agent {id} does not start: its owner's account is disabled"
+            ))));
+        }
         if let Some(team_id) = agent_row.team_id
             && !havn_db::repo::team_memberships::is_member(&state.db, agent_row.owner_id, team_id)
                 .await
@@ -963,7 +972,8 @@ pub struct TitlesView {
 }
 
 async fn titles_view(state: &AppState, agent: &Agent) -> TitlesView {
-    let multi_user = state.trusted_proxies.is_some();
+    let multi_user =
+        policy_resolver::clamps(&state.db, agent.owner_id, state.trusted_proxies.is_some()).await;
     let policy = policy_resolver::for_session(&state.db, agent, multi_user).await;
     let owner = policy_resolver::for_owner(&state.db, agent).await;
     TitlesView {
@@ -1050,7 +1060,8 @@ pub struct CapabilitiesView {
 }
 
 async fn capabilities_view(state: &AppState, agent: &Agent) -> CapabilitiesView {
-    let multi_user = state.trusted_proxies.is_some();
+    let multi_user =
+        policy_resolver::clamps(&state.db, agent.owner_id, state.trusted_proxies.is_some()).await;
     let policy = policy_resolver::for_session(&state.db, agent, multi_user).await;
     let owner = policy_resolver::for_owner(&state.db, agent).await;
     CapabilitiesView {
@@ -1350,6 +1361,7 @@ mod tests {
         let user = crate::auth::AuthedUser {
             id: owner,
             display_name: "owner".into(),
+            operator: true,
         };
         super::delete(
             axum::extract::State(state.clone()),

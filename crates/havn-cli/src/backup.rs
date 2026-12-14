@@ -213,6 +213,30 @@ async fn snapshot(db: &Path, into: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Take the browsers signed in to the dashboard, and the links to choose a
+/// password by, out of `copy` of the gateway's database: who holds one is not
+/// let in by restoring it.
+async fn forget_browsers(copy: &Path) -> anyhow::Result<()> {
+    let opts = SqliteConnectOptions::new().filename(copy);
+    let mut conn = SqliteConnection::connect_with(&opts).await?;
+    for table in ["login_sessions", "login_links"] {
+        // Not in a database this havn has not migrated yet.
+        let there: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+        )
+        .bind(table)
+        .fetch_one(&mut conn)
+        .await?;
+        if there {
+            sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM {table}")))
+                .execute(&mut conn)
+                .await?;
+        }
+    }
+    conn.close().await.ok();
+    Ok(())
+}
+
 /// What a regular file of open directory `base` is now: inode, size and
 /// change time; `None` when it is not there or not a regular file.
 type Stamp = Option<(u64, u64, i64, i64)>;
@@ -344,6 +368,7 @@ pub async fn backup(install: &Install, output: &Path) -> anyhow::Result<Manifest
     let scratch = Scratch::new(&parent)?;
     let gateway_copy = scratch.0.join(GATEWAY_DB);
     snapshot(&install.db, &gateway_copy).await?;
+    forget_browsers(&gateway_copy).await?;
     let gateway_schema = schema(&gateway_copy).await?;
 
     // Each agent's database, copied as it is now; the archive takes the

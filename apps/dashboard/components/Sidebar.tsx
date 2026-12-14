@@ -16,8 +16,11 @@ import {
   BookOpen,
   Bot,
   Boxes,
+  CircleUser,
+  Contact,
   Image as ImageIcon,
   KeyRound,
+  LogOut,
   Menu,
   PanelLeftClose,
   PanelLeftOpen,
@@ -29,7 +32,9 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { useTranslations } from "use-intl";
-import { ApiError, api, type AgentView, type TeamView } from "@/lib/api";
+import { OpenToAll } from "@/components/OpenToAll";
+import { ApiError, api, type AgentView, type MeView, type TeamView } from "@/lib/api";
+import { isOutside } from "@/lib/login";
 import { useLanguage } from "@/lib/i18n";
 import { browserLanguage } from "@/lib/language";
 import { LANGUAGES, type Language } from "@/messages";
@@ -88,7 +93,12 @@ export function SkipLink() {
   );
 }
 
+/** Beside every page but those of someone who did not sign in yet. */
 export function Sidebar() {
+  return isOutside(usePathname()) ? null : <Bar />;
+}
+
+function Bar() {
   const t = useTranslations("sidebar");
   const pathname = usePathname();
   const current = useSearchParams().get("id");
@@ -99,6 +109,7 @@ export function Sidebar() {
   const [error, setError] = useState<string | null>(null);
   const [gatewayVersion, setGatewayVersion] = useState<string | null>(null);
   const [newerRelease, setNewerRelease] = useState<string | null>(null);
+  const [me, setMe] = useState<MeView | null>(null);
   // Below the md breakpoint the sidebar is a drawer behind a menu button.
   const [open, setOpen] = useState(false);
   // From md up it can be narrowed to its icons, as this browser remembers.
@@ -153,10 +164,11 @@ export function Sidebar() {
     let cancelled = false;
     async function tick() {
       try {
-        const [a, t] = await Promise.all([api.agents.list(), api.teams.list()]);
+        const [a, t, m] = await Promise.all([api.agents.list(), api.teams.list(), api.me()]);
         if (!cancelled) {
           setAgents(a);
           setTeams(t);
+          setMe(m);
           setError(null);
         }
       } catch (e) {
@@ -380,9 +392,25 @@ export function Sidebar() {
           <SidebarLink href="/credentials" pathname={pathname} icon={KeyRound} label={t("credentials")} narrow={narrow} />
           <SidebarLink href="/usage" pathname={pathname} icon={BarChart3} label={t("usage")} narrow={narrow} />
           <SidebarLink href="/teams" pathname={pathname} icon={Users} label={t("teamsLink")} narrow={narrow} />
+          {me?.signed_in && me.operator && (
+            <SidebarLink href="/people" pathname={pathname} icon={Contact} label={t("people")} narrow={narrow} />
+          )}
           <SidebarLink href="/settings" pathname={pathname} icon={SlidersHorizontal} label={t("settings")} narrow={narrow} />
+          {me?.signed_in && (
+            <>
+              <SidebarLink
+                href="/account"
+                pathname={pathname}
+                icon={CircleUser}
+                label={me.display_name}
+                narrow={narrow}
+              />
+              <SignOut narrow={narrow} />
+            </>
+          )}
         </nav>
         <div className={narrow ? "md:hidden" : ""}>
+          {me?.open_to_all && <OpenToAll />}
           <LanguageSelect />
           <VersionLine gateway={gatewayVersion} newer={newerRelease} />
         </div>
@@ -429,6 +457,27 @@ function Initial({ name, live }: { name: string; live?: boolean }) {
         />
       )}
     </span>
+  );
+}
+
+function SignOut({ narrow }: { narrow: boolean }) {
+  const t = useTranslations("sidebar");
+  async function signOut() {
+    // Signed out elsewhere already: the same to whoever asks.
+    await api.login.signOut().catch(() => {});
+    location.replace("/login");
+  }
+  return (
+    <button
+      type="button"
+      onClick={() => void signOut()}
+      title={narrow ? t("signOut") : undefined}
+      className={`flex items-center gap-2 rounded px-2 py-1.5 text-left text-sm transition-colors hover:bg-[rgba(83,58,253,0.05)] ${narrow ? "md:justify-center md:py-2" : ""}`}
+      style={{ color: "var(--color-deep-navy)", borderRadius: "var(--radius-tight)" }}
+    >
+      <LogOut size={16} className="shrink-0" aria-hidden="true" />
+      <span className={narrow ? "md:sr-only" : ""}>{t("signOut")}</span>
+    </button>
   );
 }
 

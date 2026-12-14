@@ -199,13 +199,12 @@ impl Place {
     }
 }
 
-/// The skills for every agent, when `user` may change them: no one but the
-/// host's operator is above the teams of a gateway behind a proxy.
-fn for_all(state: &AppState) -> Result<Place, ApiError> {
-    if state.trusted_proxies.is_some() {
+/// The skills for every agent, when `user` may change them.
+fn for_all(state: &AppState, user: &AuthedUser) -> Result<Place, ApiError> {
+    if !user.operator {
         return Err(ApiError::Forbidden(format!(
-            "skills for every agent, and the rules on skills, are gateway-wide; with trust_header \
-             enabled they can only be changed on the host, in {}",
+            "skills for every agent, and the rules on skills, are gateway-wide: only its \
+             operator changes them (with trust_header, on the host, in {})",
             state.shared_skills.display()
         )));
     }
@@ -341,7 +340,7 @@ pub async fn shared_upload(
     headers: HeaderMap,
     body: Body,
 ) -> Result<Json<skill_install::StagedView>, ApiError> {
-    upload(&user, for_all(&state)?, q, &headers, body).await
+    upload(&user, for_all(&state, &user)?, q, &headers, body).await
 }
 
 async fn upload(
@@ -400,7 +399,7 @@ pub async fn shared_fetch(
     user: AuthedUser,
     Json(from): Json<PackageUrl>,
 ) -> Result<Json<skill_install::StagedView>, ApiError> {
-    fetch(&user, for_all(&state)?, from).await
+    fetch(&user, for_all(&state, &user)?, from).await
 }
 
 async fn fetch(
@@ -454,7 +453,7 @@ pub async fn shared_install(
     Path(package): Path<String>,
     Json(wanted): Json<InstallRequest>,
 ) -> Result<Json<Vec<skill_install::Outcome>>, ApiError> {
-    let place = for_all(&state)?;
+    let place = for_all(&state, &user)?;
     install(state, user.id, place, package, wanted).await
 }
 
@@ -538,7 +537,7 @@ pub async fn shared_remove(
     user: AuthedUser,
     Path(dir): Path<String>,
 ) -> Result<StatusCode, ApiError> {
-    let place = for_all(&state)?;
+    let place = for_all(&state, &user)?;
     take_out(state, user.id, place, dir).await
 }
 
@@ -590,9 +589,9 @@ pub struct SharedView {
 /// (issue #447), for anyone signed in: each has them in their agents.
 pub async fn shared(
     State(state): State<AppState>,
-    _user: AuthedUser,
+    user: AuthedUser,
 ) -> Result<Json<SharedView>, ApiError> {
-    let editable = state.trusted_proxies.is_none();
+    let editable = user.operator;
     let dir = std::sync::Arc::clone(&state.shared_skills);
     let view = tokio::task::spawn_blocking(move || {
         let (rules, problem) = match shared_skills::rules(&dir) {
@@ -628,7 +627,7 @@ pub async fn set_rules(
     user: AuthedUser,
     Json(put): Json<RulesPut>,
 ) -> Result<Json<SharedView>, ApiError> {
-    let place = for_all(&state)?;
+    let place = for_all(&state, &user)?;
     let details = serde_json::json!({
         "only_allowed": put.rules.only_allowed,
         "blocked": put.rules.blocked,

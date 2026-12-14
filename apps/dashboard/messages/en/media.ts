@@ -2,7 +2,7 @@
 const media = {
   title: "media",
   intro: "The models and services that make pictures, transcribe speech and watch videos for agents. The gateway calls them, so agents hold no key. A change holds at once; an agent gets a tool it did not have at its next start.",
-  readOnly: "This gateway is shared, so these are set in its config.toml only.",
+  readOnly: "Only the gateway's operator changes these; with trust_header on, in config.toml.",
   off: "off",
   on: "on",
   save: "save",

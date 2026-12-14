@@ -97,14 +97,14 @@ pub fn operator_mcp() -> crate::config::McpConfig {
 }
 
 /// Why the operator does not let agents use the remote MCP server `server`,
-/// when it is one they do not.
+/// when it is one they do not. `operator`: the agent is an operator's own.
 #[must_use]
-pub fn operator_refuses(server: &havn_core::McpServerConfig) -> Option<String> {
+pub fn operator_refuses(server: &havn_core::McpServerConfig, operator: bool) -> Option<String> {
     if !server.is_remote() {
         return None;
     }
     match server.remote_host() {
-        Some(host) => operator_mcp().refusal(&host),
+        Some(host) => operator_mcp().refusal(&host, operator),
         None => Some("its URL does not parse".into()),
     }
 }
@@ -370,9 +370,22 @@ fn unguarded(policy: &mut Policy) {
     policy.network_policy.egress_allowed = false;
 }
 
+/// Whether the agents of `owner` are held to their policy: where a proxy says
+/// who is calling, everyone's are, and otherwise those of everyone but the
+/// gateway's operators (issue #453). When this cannot be told, they are.
+pub async fn clamps(db: &SqlitePool, owner: UserId, multi_user: bool) -> bool {
+    multi_user
+        || !havn_db::repo::logins::is_operator(db, owner)
+            .await
+            .unwrap_or_else(|e| {
+                warn!(%owner, error = %e, "could not tell whether a user is an operator");
+                false
+            })
+}
+
 /// Full per-session resolution chain (spec §6.3): the owner's policy
 /// ([`for_owner`]), with the per-agent override applied on top (clamped
-/// to the owner's policy when `multi_user`). In both modes the owner's
+/// to the owner's policy when [`clamps`] says so). In both modes the owner's
 /// hook rules are kept, so an override can add hooks but not remove them.
 ///
 /// This is what *both* the spawn-time path (cgroup limits) and the
@@ -384,6 +397,7 @@ fn unguarded(policy: &mut Policy) {
 /// registry but their cgroup was still capped at the system default
 /// 512 MiB. Drift fix.
 pub async fn for_session(db: &SqlitePool, agent: &Agent, multi_user: bool) -> Policy {
+    let multi_user = clamps(db, agent.owner_id, multi_user).await;
     let (mut owner, lists_read) = owner_policy(db, agent).await;
     // On a single-user gateway the agents may hand tasks to subagents
     // unless their own policy turns it off (issue #222): what they cost is
@@ -411,7 +425,7 @@ pub async fn for_session(db: &SqlitePool, agent: &Agent, multi_user: bool) -> Po
     // whoever set them.
     policy
         .mcp_servers
-        .retain(|_, server| operator_refuses(server).is_none());
+        .retain(|_, server| operator_refuses(server, !multi_user).is_none());
     // Protected secrets reach their hosts only through the egress proxy,
     // which puts their values in (issue #233).
     if crate::secrets::protected(&agent.config) && policy.network_policy.egress_allowed {
@@ -626,23 +640,51 @@ mod tests {
         }))
     }
 
+    /// `agent`, of the only user there is in `db`.
+    async fn of_the_operator(db: &SqlitePool, mut agent: Agent) -> Agent {
+        let user = havn_db::repo::users::ensure_default(db).await;
+        agent.owner_id = user.expect("user").id;
+        agent
+    }
+
     #[tokio::test]
     async fn single_user_agents_may_spawn_subagents_unless_turned_off() {
         let db = havn_db::connect_in_memory().await.expect("db");
-        let p = for_session(&db, &agent_with(json!({})), false).await;
+        let theirs = of_the_operator(&db, agent_with(json!({}))).await;
+        let p = for_session(&db, &theirs, false).await;
         assert!(p.permissions.can_spawn_subagents);
         assert!(!p.permissions.can_query_other_agents);
         let off = agent_with(json!({
             "policy": { "permissions": { "can_spawn_subagents": false } }
         }));
+        let off = of_the_operator(&db, off).await;
         assert!(
             !for_session(&db, &off, false)
                 .await
                 .permissions
                 .can_spawn_subagents
         );
-        let p = for_session(&db, &agent_with(json!({})), true).await;
+        let p = for_session(&db, &theirs, true).await;
         assert!(!p.permissions.can_spawn_subagents, "a team's role decides");
+    }
+
+    #[tokio::test]
+    async fn anyone_but_the_operator_is_held_to_their_policy_without_a_proxy_too() {
+        let db = havn_db::connect_in_memory().await.expect("db");
+        let mut agent = of_the_operator(&db, widening_override()).await;
+        let other = havn_core::UserId::new();
+        havn_db::repo::users::create_with_id(&db, other, "Bob", Some("bob"))
+            .await
+            .expect("bob");
+        agent.owner_id = other;
+        let p = for_session(&db, &agent, false).await;
+        assert!(!p.permissions.can_spawn_subagents && !p.permissions.can_use_mcp);
+        assert!(p.resource_limits.memory_mb < 4096);
+        havn_db::repo::logins::set_operator(&db, other, true)
+            .await
+            .expect("operator");
+        let p = for_session(&db, &agent, false).await;
+        assert_eq!(p.resource_limits.memory_mb, 4096);
     }
 
     #[tokio::test]
@@ -858,7 +900,7 @@ mod tests {
     #[tokio::test]
     async fn single_user_override_applies_as_written() {
         let db = havn_db::connect_in_memory().await.expect("db");
-        let p = for_session(&db, &widening_override(), false).await;
+        let p = for_session(&db, &of_the_operator(&db, widening_override()).await, false).await;
         assert!(p.permissions.can_spawn_subagents);
         assert!(p.permissions.can_use_mcp);
         assert_eq!(p.resource_limits.memory_mb, 4096);

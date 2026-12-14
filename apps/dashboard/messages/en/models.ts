@@ -6,7 +6,7 @@ const models = {
   defaultSet: "The default is set to {model}. <button>Use the first entry instead</button>",
   noDefault:
     "No default is set, so moving another entry to the top changes the model of every agent that does not choose its own.",
-  readOnly: "With trust_header on, the list can only be changed in config.toml.",
+  readOnly: "Only the gateway's operator changes the list; with trust_header on, in config.toml.",
   titleModel: {
     label: "Chat titles are written by <choice></choice>",
     aria: "title model",

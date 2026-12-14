@@ -96,11 +96,11 @@ pub async fn create(
 ) -> Result<(StatusCode, Json<TeamView>), ApiError> {
     // The creator becomes the team's admin and admins set role policies,
     // so letting any user create a team would let any user grant
-    // themselves any policy. In multi-user mode teams are provisioned by
-    // the operator with `havn team add`.
-    if state.trusted_proxies.is_some() {
+    // themselves any policy.
+    if !user.operator {
         return Err(ApiError::Forbidden(
-            "teams are created by the operator with `havn team add --name <name> --admin <user-id>`"
+            "teams are created by the gateway's operator, on the dashboard or with \
+             `havn team add --name <name> --admin <user-id>`"
                 .into(),
         ));
     }
@@ -467,6 +467,7 @@ mod tests {
         let user = AuthedUser {
             id: user_id,
             display_name: "member".into(),
+            operator: false,
         };
         let err = create(State(state.clone()), user, request())
             .await
@@ -482,6 +483,7 @@ mod tests {
         let user = AuthedUser {
             id: user_id,
             display_name: "operator".into(),
+            operator: true,
         };
         let (status, Json(team)) = create(State(state.clone()), user, request())
             .await
@@ -537,12 +539,14 @@ mod tests {
                 AuthedUser {
                     id: u.id,
                     display_name: name.into(),
+                    operator: true,
                 }
             }
         };
         let admin = AuthedUser {
             id: admin_id,
             display_name: "admin".into(),
+            operator: true,
         };
         let member = user("member").await;
         let viewer = user("viewer").await;

@@ -1098,12 +1098,12 @@ pub struct BrowseView {
 }
 
 /// `GET /settings/workspace`.
-pub async fn browse_get(State(state): State<AppState>, _user: AuthedUser) -> Json<BrowseView> {
+pub async fn browse_get(State(state): State<AppState>, user: AuthedUser) -> Json<BrowseView> {
     Json(BrowseView {
         browse: state
             .workspace_browse
             .load(std::sync::atomic::Ordering::Relaxed),
-        editable: state.trusted_proxies.is_none(),
+        editable: user.operator,
     })
 }
 
@@ -1120,11 +1120,7 @@ pub async fn browse_put(
     user: AuthedUser,
     Json(req): Json<BrowsePut>,
 ) -> Result<Json<BrowseView>, ApiError> {
-    if state.trusted_proxies.is_some() {
-        return Err(ApiError::Forbidden(
-            "with trust_header enabled, workspace browsing is set in config.toml".into(),
-        ));
-    }
+    user.must_operate("browsing workspaces")?;
     {
         let _writing = state.models_write.lock().await;
         let path = state.config_path.clone();
@@ -1392,6 +1388,7 @@ mod tests {
         let user = || AuthedUser {
             id: user_id,
             display_name: "owner".into(),
+            operator: true,
         };
         let list = |state: &AppState, path: &str| {
             workspace_list(
@@ -1550,6 +1547,7 @@ mod tests {
         let user = AuthedUser {
             id: user_id,
             display_name: "operator".into(),
+            operator: false,
         };
         let refused =
             browse_put(State(state.clone()), user, Json(BrowsePut { browse: true })).await;
@@ -1563,6 +1561,7 @@ mod tests {
         let user = AuthedUser {
             id: user_id,
             display_name: "operator".into(),
+            operator: true,
         };
         let view = browse_put(State(state.clone()), user, Json(BrowsePut { browse: true }))
             .await
@@ -1774,6 +1773,7 @@ mod tests {
                 AuthedUser {
                     id: user_id,
                     display_name: "owner".into(),
+                    operator: true,
                 },
                 Path((agent.id.to_string(), file)),
                 Query(DownloadQuery { shown }),

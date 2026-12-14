@@ -139,8 +139,8 @@ workspaces.
   keeps a tenant created without them from being left open. A tenant created
   with the `lxc config device add ... eth0` line above has its own `eth0`,
   which overrides the profile's, so it needs the option on that line.
-- **Dashboard access.** The dashboard has no login of its own. To give a
-  tenant access to it, add a proxy device that listens on the host's loopback
+- **Dashboard access.** The dashboard asks for no login unless the tenant's
+  [accounts](../README.md#accounts) are on. To give a tenant access to it, add a proxy device that listens on the host's loopback
   only, for example
   `lxc config device add acme dash proxy listen=tcp:127.0.0.1:3101 connect=tcp:127.0.0.1:3000`,
   and point an authenticating reverse proxy on the host at that port (see the

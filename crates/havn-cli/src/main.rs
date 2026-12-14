@@ -17,6 +17,7 @@ mod channel_access;
 mod credential;
 mod doctor;
 mod gateway;
+mod login;
 mod logs;
 mod model;
 #[cfg(target_os = "linux")]
@@ -136,6 +137,13 @@ enum Command {
         #[command(subcommand)]
         action: UserAction,
     },
+    /// The dashboard's own login: a name and a password for each user
+    /// (`havn user invite` adds one). Off by default, and not with
+    /// `trust_header`. Same direct-DB approach as `user`.
+    Login {
+        #[command(subcommand)]
+        action: LoginAction,
+    },
     /// Manage teams (spec §10.3). Same direct-DB approach as `user`.
     Team {
         #[command(subcommand)]
@@ -244,7 +252,57 @@ enum GatewayAction {
 }
 
 #[derive(Debug, Subcommand)]
+enum LoginAction {
+    /// Have the dashboard ask for a login, and print the link by which its
+    /// first user chooses a password.
+    On {
+        /// What the gateway's first user, whose the agents so far are, signs
+        /// in with.
+        name: String,
+    },
+    /// Have it ask for none, and sign everyone out. The accounts stay.
+    Off,
+    /// Print a link, good once and for 24 hours, by which someone chooses a
+    /// new password.
+    Link {
+        /// The name they sign in with, or their user id.
+        user: String,
+    },
+    /// Whether the dashboard asks for a login, and who has an account.
+    Status,
+}
+
+#[derive(Debug, Subcommand)]
 enum UserAction {
+    /// An account on a dashboard that asks for a login: prints the link by
+    /// which they choose a password.
+    Invite {
+        /// What they sign in with.
+        name: String,
+        /// Friendly name; the same without it.
+        #[arg(long)]
+        display_name: Option<String>,
+    },
+    /// Someone left: sign them out, let them in no more and stop their
+    /// agents. Nothing is deleted.
+    Disable {
+        /// The name they sign in with (their external id), or their user id.
+        user: String,
+    },
+    /// Someone disabled is back.
+    Enable {
+        /// The name they sign in with (their external id), or their user id.
+        user: String,
+    },
+    /// Let someone change the gateway's own settings (models, media, skills
+    /// for everyone, accounts) on the dashboard. Not with `trust_header`.
+    Operator {
+        /// The name they sign in with (their external id), or their user id.
+        user: String,
+        /// No longer let them.
+        #[arg(long)]
+        remove: bool,
+    },
     /// Add a user identified by an internal UUID, an external id, or both.
     Add {
         /// Internal user id (UUID v7) the upstream proxy will emit.
@@ -525,6 +583,7 @@ fn main() -> anyhow::Result<()> {
         Command::Credential { action } => async_runtime()?.block_on(run_credential(action)),
         Command::Model { action } => async_runtime()?.block_on(run_model(action)),
         Command::User { action } => async_runtime()?.block_on(run_user(action)),
+        Command::Login { action } => async_runtime()?.block_on(run_login(action)),
         Command::Team { action } => async_runtime()?.block_on(run_team(action)),
         Command::Role { action } => async_runtime()?.block_on(run_role(action)),
         Command::Invite { action } => async_runtime()?.block_on(run_invite(action)),
@@ -611,8 +670,23 @@ async fn run_role(action: RoleAction) -> anyhow::Result<()> {
     }
 }
 
+async fn run_login(action: LoginAction) -> anyhow::Result<()> {
+    match action {
+        LoginAction::On { name } => login::on(&name).await,
+        LoginAction::Off => login::off().await,
+        LoginAction::Link { user } => login::link(&user).await,
+        LoginAction::Status => login::status().await,
+    }
+}
+
 async fn run_user(action: UserAction) -> anyhow::Result<()> {
     match action {
+        UserAction::Invite { name, display_name } => {
+            login::invite(&name, display_name.as_deref()).await
+        }
+        UserAction::Disable { user } => login::set_disabled(&user, true).await,
+        UserAction::Enable { user } => login::set_disabled(&user, false).await,
+        UserAction::Operator { user, remove } => login::set_operator(&user, !remove).await,
         UserAction::Add {
             id,
             external_id,

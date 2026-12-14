@@ -372,11 +372,11 @@ pub struct SecretsSettingsView {
 /// `GET /settings/secrets`: whether every agent's secrets are protected.
 pub async fn settings_get(
     State(state): State<AppState>,
-    _user: AuthedUser,
+    user: AuthedUser,
 ) -> Json<SecretsSettingsView> {
     Json(SecretsSettingsView {
         protect: secrets::protect_all(),
-        editable: state.trusted_proxies.is_none(),
+        editable: user.operator,
         available: state.secrets.can_protect(),
     })
 }
@@ -397,12 +397,7 @@ pub async fn settings_put(
     let req = crate::config::SecretsConfig {
         protect: body.protect,
     };
-    if state.trusted_proxies.is_some() {
-        return Err(ApiError::Forbidden(
-            "with trust_header enabled, protecting every agent's secrets is set in config.toml"
-                .into(),
-        ));
-    }
+    user.must_operate("protecting every agent's secrets")?;
     {
         let _writing = state.models_write.lock().await;
         let path = state.config_path.clone();
@@ -482,7 +477,12 @@ mod tests {
         )
         .await
         .expect("agent");
-        (state, owner.into(), other.into(), agent)
+        (
+            state,
+            AuthedUser::of(owner, true),
+            AuthedUser::of(other, true),
+            agent,
+        )
     }
 
     fn body(value: &str, env: Option<&str>) -> Json<SetRequest> {

@@ -40,12 +40,7 @@ pub struct MediaView {
     pub image_providers: Vec<String>,
 }
 
-fn refused() -> ApiError {
-    ApiError::Forbidden(
-        "with trust_header enabled, pictures, transcription and video are set in config.toml"
-            .into(),
-    )
-}
+const WHAT: &str = "pictures, transcription and video";
 
 /// The three sections of `images`, `transcription` and `video`.
 fn sections(
@@ -65,13 +60,13 @@ fn sections(
 }
 
 /// What config.toml holds now, and the version of it.
-async fn read(state: &AppState) -> Result<(GatewayConfig, String), ApiError> {
+async fn read(state: &AppState, user: &AuthedUser) -> Result<(GatewayConfig, String), ApiError> {
     let path = state.config_path.clone();
     // What is shown and its version are of one reading of the file.
     tokio::task::spawn_blocking(move || crate::config::read_media(&path))
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
-        .map_err(|e| unloadable(&e, state.trusted_proxies.is_some()))
+        .map_err(|e| unloadable(&e, !user.operator))
 }
 
 /// That config.toml does not load: why, with the lines of it that this
@@ -103,12 +98,12 @@ fn waiting(state: &AppState, config: &GatewayConfig) -> Result<Vec<&'static str>
 /// `GET /settings/media`.
 pub async fn get(
     State(state): State<AppState>,
-    _user: AuthedUser,
+    user: AuthedUser,
 ) -> Result<Json<MediaView>, ApiError> {
-    let (config, version) = read(&state).await?;
+    let (config, version) = read(&state, &user).await?;
     let mut shown = sections(&config.images, &config.transcription, &config.video)?;
     let waiting = waiting(&state, &config)?;
-    let editable = state.trusted_proxies.is_none();
+    let editable = user.operator;
     if !editable && let Some(Value::Object(transcription)) = shown.get_mut("transcription") {
         // Where the operator's service is, for the operator alone.
         transcription.remove("base_url");
@@ -215,9 +210,7 @@ pub async fn put(
     Path(what): Path<String>,
     Json(req): Json<MediaPut>,
 ) -> Result<Json<MediaView>, ApiError> {
-    if state.trusted_proxies.is_some() {
-        return Err(refused());
-    }
+    user.must_operate(WHAT)?;
     let name = section(&what)?;
     let set = match req.set {
         Value::Null => None,
@@ -300,11 +293,9 @@ pub async fn check(
     Path(what): Path<String>,
     Json(req): Json<CheckRequest>,
 ) -> Result<Json<MediaCheck>, ApiError> {
-    if state.trusted_proxies.is_some() {
-        return Err(refused());
-    }
+    user.must_operate(WHAT)?;
     let name = section(&what)?;
-    let (config, version) = read(&state).await?;
+    let (config, version) = read(&state, &user).await?;
     if version != req.version {
         return Err(ApiError::Conflict(
             "these settings changed since they were read; load them again and retry".into(),

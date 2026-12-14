@@ -1,3 +1,4 @@
+import { toLogin } from "@/lib/login";
 import { createTranslator, type Messages } from "use-intl";
 import { current } from "./language";
 import { messages } from "@/messages";
@@ -63,6 +64,53 @@ export type MeView = {
   ws_token: string;
   /** The language the user reads the dashboard in; null until they choose. */
   language: "en" | "zh" | null;
+  /** May change what is the whole gateway's. Absent before 0.3.5. */
+  operator?: boolean;
+  /** Signed in with the dashboard's own login, and can sign out. */
+  signed_in?: boolean;
+  /** No login is asked for though the page is opened under a public name. */
+  open_to_all?: boolean;
+};
+
+/** Whether the dashboard asks for a login (issue #453). */
+export type LoginSettings = {
+  on: boolean;
+  /** The caller may turn it on and off. */
+  editable: boolean;
+  /** A proxy signs people in, so Havn does not. */
+  trust_header: boolean;
+  /** What the caller signs in with, when they have a name. */
+  name: string | null;
+  min_password: number;
+};
+
+/** Whose link it is, to choose a password by. */
+export type LinkView = { name: string; display_name: string; min_password: number };
+
+/** A link, shown once: `/join#<token>`. */
+export type NewLink = { id: string; token: string };
+
+/** A browser signed in; times in Unix seconds. */
+export type LoginSession = {
+  id: string;
+  browser: string;
+  created_at: number;
+  last_used_at: number;
+  this: boolean;
+};
+
+/** Someone with an account; times in Unix seconds. */
+export type PersonView = {
+  id: string;
+  name: string | null;
+  display_name: string;
+  operator: boolean;
+  disabled: boolean;
+  has_password: boolean;
+  link_until: number | null;
+  agents: number;
+  last_seen_at: number | null;
+  this: boolean;
 };
 
 export type CredentialView = {
@@ -895,6 +943,8 @@ export class ApiError extends Error {
 }
 
 export type AuthInfo = {
+  /** The dashboard asks for a login; to a browser that has none, all it is told. */
+  login?: boolean;
   identity_header: string;
   trust_header: boolean;
   /** Absent on gateways that do not report their version. */
@@ -916,6 +966,8 @@ async function request<T>(
     cache: "no-store",
   });
   if (!res.ok) {
+    // Signed out, or never in. Not what a proxy in front answers.
+    if (res.status === 401 && res.headers.has("x-havn-login")) toLogin();
     throw new ApiError(res.status, await res.text(), res.headers.get("content-type") ?? "");
   }
   // 204 No Content has no body.
@@ -1153,6 +1205,34 @@ export const api = {
   /** What model calls used (issue #235): the caller's, or `user`'s (`all`) for the gateway's owner. */
   usage: (days = 30, user?: string) => request<UsageView>(`/usage${qs({ days, user })}`),
   me: () => request<MeView>("/me"),
+  /** The dashboard's login (issue #453). */
+  login: {
+    signIn: (name: string, password: string) =>
+      request<void>("/login", { method: "POST", body: JSON.stringify({ name, password }) }),
+    signOut: () => request<void>("/login/out", { method: "POST" }),
+    /** Whose a link is; 409 when it is not good (any more). */
+    link: (token: string) =>
+      request<LinkView>("/login/link", { method: "POST", body: JSON.stringify({ token }) }),
+    usePassword: (token: string, password: string) =>
+      request<void>("/login/link/password", { method: "POST", body: JSON.stringify({ token, password }) }),
+    settings: () => request<LoginSettings>("/settings/login"),
+    turnOn: (name: string, password: string) =>
+      request<void>("/settings/login/on", { method: "POST", body: JSON.stringify({ name, password }) }),
+    turnOff: (password: string) =>
+      request<void>("/settings/login/off", { method: "POST", body: JSON.stringify({ password }) }),
+    changePassword: (present: string, password: string) =>
+      request<void>("/me/password", { method: "PUT", body: JSON.stringify({ present, password }) }),
+    sessions: () => request<LoginSession[]>("/me/sessions"),
+    /** Sign out the browser `id`, or with `null` all but this one. */
+    endSession: (id: string | null) =>
+      request<void>(id === null ? "/me/sessions" : `/me/sessions/${id}`, { method: "DELETE" }),
+    people: () => request<PersonView[]>("/people"),
+    add: (name: string, displayName: string) =>
+      request<NewLink>("/people", { method: "POST", body: JSON.stringify({ name, display_name: displayName }) }),
+    newLink: (id: string) => request<NewLink>(`/people/${id}/link`, { method: "POST" }),
+    setDisabled: (id: string, disabled: boolean) =>
+      request<void>(`/people/${id}/disabled`, { method: "PUT", body: JSON.stringify({ disabled }) }),
+  },
   timezone: () => request<TimezoneView>("/me/timezone"),
   channels: {
     pair: (agentId: string) =>

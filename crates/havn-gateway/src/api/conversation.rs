@@ -1034,6 +1034,7 @@ mod scope_tests {
         let me = AuthedUser {
             id: owner,
             display_name: "owner".into(),
+            operator: true,
         };
         let scopes = linked_scopes(&state.db, &state.bindings, me.id, agent)
             .await

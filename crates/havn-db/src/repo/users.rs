@@ -1,12 +1,11 @@
 //! Users repository — the root of every ownership chain.
 //!
-//! Spec §1.6 / §1.7 v0.6: havn does no authentication. The User row
-//! is just an authorisation key — the upstream reverse proxy
-//! authenticates the human and forwards the resolved subject as the
-//! identity header (`X-User-ID` by default); the gateway looks it up
-//! here, by internal id or by `external_id` (migration 0008). No password
-//! hash, no email-verification state, no recovery token. Email and
-//! auth_provider columns were dropped in migration 0003.
+//! The User row is an authorisation key. Who a caller is comes from the
+//! upstream reverse proxy, which authenticates the human and forwards the
+//! resolved subject as the identity header (`X-User-ID` by default); the
+//! gateway looks it up here, by internal id or by `external_id` (migration
+//! 0008). Or from the dashboard's own login, where `external_id` is the name
+//! they sign in with ([`super::logins`]).
 
 use std::str::FromStr as _;
 
@@ -24,6 +23,8 @@ pub struct User {
     /// Subject the upstream proxy emits for this user (username or
     /// email), matched exactly and case-sensitively.
     pub external_id: Option<String>,
+    /// They left: they are not let in and their agents do not run.
+    pub disabled: bool,
     pub created_at: DateTime<Utc>,
 }
 
@@ -34,13 +35,28 @@ pub struct NewUser<'a> {
 
 pub async fn create(pool: &SqlitePool, new: NewUser<'_>) -> Result<User> {
     let id = UserId::new();
-    sqlx::query("INSERT INTO users (id, display_name) VALUES (?1, ?2)")
-        .bind(id.to_string())
-        .bind(new.display_name)
-        .execute(pool)
-        .await?;
+    sqlx::query(
+        "INSERT INTO users (id, display_name, operator) \
+         VALUES (?1, ?2, NOT EXISTS (SELECT 1 FROM users))",
+    )
+    .bind(id.to_string())
+    .bind(new.display_name)
+    .execute(pool)
+    .await?;
 
     find_by_id(pool, id).await?.ok_or(DbError::NotFound)
+}
+
+/// A user for the tests of migrations, as any release could store one.
+#[cfg(test)]
+pub(crate) async fn of_any_release(pool: &SqlitePool) -> UserId {
+    let id = UserId::new();
+    sqlx::query("INSERT INTO users (id, display_name) VALUES (?1, 'u')")
+        .bind(id.to_string())
+        .execute(pool)
+        .await
+        .map(|_| id)
+        .unwrap_or_else(|e| panic!("insert a user: {e}"))
 }
 
 /// Insert a user with a caller-supplied ID and optional external
@@ -54,13 +70,16 @@ pub async fn create_with_id(
     external_id: Option<&str>,
 ) -> Result<User> {
     check_external_id(external_id)?;
-    sqlx::query("INSERT INTO users (id, display_name, external_id) VALUES (?1, ?2, ?3)")
-        .bind(id.to_string())
-        .bind(display_name)
-        .bind(external_id)
-        .execute(pool)
-        .await
-        .map_err(unique_violation)?;
+    sqlx::query(
+        "INSERT INTO users (id, display_name, external_id, operator) \
+         VALUES (?1, ?2, ?3, NOT EXISTS (SELECT 1 FROM users))",
+    )
+    .bind(id.to_string())
+    .bind(display_name)
+    .bind(external_id)
+    .execute(pool)
+    .await
+    .map_err(unique_violation)?;
     find_by_id(pool, id).await?.ok_or(DbError::NotFound)
 }
 
@@ -92,7 +111,7 @@ pub async fn set_external_id(
 // The gateway sees a trimmed header value of visible ASCII; Node joins a
 // repeated header with ", "; and any UUID form could be confused with an
 // internal user id. Values outside these rules could never match safely.
-fn check_external_id(external_id: Option<&str>) -> Result<()> {
+pub(crate) fn check_external_id(external_id: Option<&str>) -> Result<()> {
     let Some(v) = external_id else {
         return Ok(());
     };
@@ -116,7 +135,7 @@ fn check_external_id(external_id: Option<&str>) -> Result<()> {
     }
 }
 
-fn unique_violation(e: sqlx::Error) -> DbError {
+pub(crate) fn unique_violation(e: sqlx::Error) -> DbError {
     match &e {
         sqlx::Error::Database(db) if db.is_unique_violation() => {
             if db.message().contains("external_id") {
@@ -131,7 +150,7 @@ fn unique_violation(e: sqlx::Error) -> DbError {
 
 pub async fn find_by_id(pool: &SqlitePool, id: UserId) -> Result<Option<User>> {
     let row: Option<UserRow> = sqlx::query_as::<_, UserRow>(
-        "SELECT id, display_name, external_id, created_at FROM users WHERE id = ?1",
+        "SELECT id, display_name, external_id, disabled_at, created_at FROM users WHERE id = ?1",
     )
     .bind(id.to_string())
     .fetch_optional(pool)
@@ -142,7 +161,7 @@ pub async fn find_by_id(pool: &SqlitePool, id: UserId) -> Result<Option<User>> {
 
 pub async fn find_by_external_id(pool: &SqlitePool, external_id: &str) -> Result<Option<User>> {
     let row: Option<UserRow> = sqlx::query_as::<_, UserRow>(
-        "SELECT id, display_name, external_id, created_at FROM users WHERE external_id = ?1",
+        "SELECT id, display_name, external_id, disabled_at, created_at FROM users WHERE external_id = ?1",
     )
     .bind(external_id)
     .fetch_optional(pool)
@@ -153,7 +172,7 @@ pub async fn find_by_external_id(pool: &SqlitePool, external_id: &str) -> Result
 
 pub async fn list(pool: &SqlitePool) -> Result<Vec<User>> {
     let rows: Vec<UserRow> = sqlx::query_as::<_, UserRow>(
-        "SELECT id, display_name, external_id, created_at FROM users ORDER BY created_at",
+        "SELECT id, display_name, external_id, disabled_at, created_at FROM users ORDER BY created_at",
     )
     .fetch_all(pool)
     .await?;
@@ -179,8 +198,8 @@ pub async fn ensure_default(pool: &SqlitePool) -> Result<User> {
 
 async fn find_first(pool: &SqlitePool) -> Result<Option<User>> {
     let row: Option<UserRow> = sqlx::query_as::<_, UserRow>(
-        "SELECT id, display_name, external_id, created_at FROM users \
-         ORDER BY created_at LIMIT 1",
+        "SELECT id, display_name, external_id, disabled_at, created_at FROM users \
+         ORDER BY created_at, id LIMIT 1",
     )
     .fetch_optional(pool)
     .await?;
@@ -192,6 +211,7 @@ struct UserRow {
     id: String,
     display_name: String,
     external_id: Option<String>,
+    disabled_at: Option<String>,
     created_at: DateTime<Utc>,
 }
 
@@ -202,6 +222,7 @@ impl TryFrom<UserRow> for User {
             id: UserId::from_uuid(parse_db_uuid(&r.id, "users.id")?),
             display_name: r.display_name,
             external_id: r.external_id,
+            disabled: r.disabled_at.is_some(),
             created_at: r.created_at,
         })
     }

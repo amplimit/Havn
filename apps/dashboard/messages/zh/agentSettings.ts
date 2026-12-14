@@ -188,7 +188,7 @@ const agentSettings = {
     thoseLetIn: "已放行的",
     anyone: "任何人",
     anyGroup: "它被加入的任何群组",
-    setInConfig: "在 config.toml 中设置（trust_header 已开启）",
+    setInConfig: "由网关的运维者设置",
     open: "开放：任何人都能给这个机器人发消息。",
     inviteLastsLabel: "邀请的有效期",
     makeInvite: "生成邀请码",

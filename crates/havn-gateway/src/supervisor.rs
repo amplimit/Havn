@@ -309,6 +309,7 @@ pub(crate) async fn run_liveness_checks(state: AppState) {
             continue;
         }
         check_liveness(&state, now, &mut suspects).await;
+        crate::api::login::stop_agents_of_the_disabled(&state).await;
     }
 }
 
@@ -960,6 +961,7 @@ mod tests {
         crate::auth::AuthedUser {
             id: user,
             display_name: "havn".into(),
+            operator: true,
         }
     }
 

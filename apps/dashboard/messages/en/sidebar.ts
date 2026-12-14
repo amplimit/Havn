@@ -21,6 +21,8 @@ const sidebar = {
   usage: "usage",
   teamsLink: "teams",
   settings: "settings",
+  people: "people",
+  signOut: "sign out",
   status: {
     live: "live",
     starting: "starting",

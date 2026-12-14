@@ -1,8 +1,8 @@
 // The dashboard's English words for app/settings/page.tsx: the keys every language has.
 const settings = {
   title: "gateway settings",
-  intro: "Settings of the whole gateway, kept in its config.toml.",
-  setInConfig: "With trust_header on, this is set in config.toml.",
+  intro: "Settings of the whole gateway. All but the login are kept in its config.toml.",
+  setInConfig: "Only the gateway's operator changes this; with trust_header on, in config.toml.",
   browse: {
     title: "workspace browsing",
     body: "On, each agent's owner can browse its workspace from the dashboard, read-only, unless they turn it off for that agent. Off, no agent's workspace can be browsed. Written to <code>[workspace] browse</code>.",

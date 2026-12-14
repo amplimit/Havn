@@ -26,9 +26,18 @@ const ENV_CONFIG: &str = "HAVN_CONFIG";
 #[serde(default)]
 pub struct CliConfig {
     pub listen: Option<String>,
+    pub dashboard_listen: Option<String>,
+    pub allowed_origins: Vec<String>,
+    pub trust_header: CliTrustHeader,
     pub db_path: Option<PathBuf>,
     pub workspace_root: Option<PathBuf>,
     pub channels: BTreeMap<String, CliChannel>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct CliTrustHeader {
+    pub enabled: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

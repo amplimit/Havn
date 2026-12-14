@@ -82,7 +82,12 @@ pub async fn add(
     let team = parse_team(&team)?;
     perm::require_admin(&state.db, user.id, team).await?;
 
-    let new_user = parse_user(&req.user_id)?;
+    // By id, or by the name they sign in with.
+    let named = havn_db::repo::logins::by_name(&state.db, req.user_id.trim()).await?;
+    let new_user = match named {
+        Some((user, _)) => user.id,
+        None => parse_user(&req.user_id)?,
+    };
     let role_id = parse_role(&req.role_id)?;
 
     // Validate the user exists and the role belongs to this team.

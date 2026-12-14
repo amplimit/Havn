@@ -92,9 +92,12 @@ async fn view(state: &AppState, agent: &havn_db::repo::agents::Agent) -> McpView
         crate::policy_resolver::for_session(&state.db, agent, state.trusted_proxies.is_some())
             .await;
     let own = crate::secrets::own_mcp_servers(&agent.config, &policy);
+    let operator =
+        !crate::policy_resolver::clamps(&state.db, agent.owner_id, state.trusted_proxies.is_some())
+            .await;
     let mut refused = BTreeMap::new();
     for (name, server) in &servers {
-        let why = if let Some(why) = crate::policy_resolver::operator_refuses(server) {
+        let why = if let Some(why) = crate::policy_resolver::operator_refuses(server, operator) {
             Some(why)
         } else if !server.enabled {
             None
@@ -141,14 +144,14 @@ async fn view(state: &AppState, agent: &havn_db::repo::agents::Agent) -> McpView
             Some((name.clone(), how.to_string()))
         })
         .collect();
-    let operator = crate::policy_resolver::operator_mcp();
+    let allowed = crate::policy_resolver::operator_mcp();
     McpView {
         can_use_mcp,
         servers,
         available_binaries: list_installed_binaries().await,
         remote: RemoteView {
-            allowed: operator.remote_on(),
-            hosts: operator.remote_hosts,
+            allowed: allowed.remote_on(operator),
+            hosts: allowed.remote_hosts,
         },
         status: state
             .registry
@@ -210,7 +213,7 @@ pub async fn patch(
             // one kept as it was stays, and does not run.
             let kept = before.get(name).is_some_and(|old| old.runs_as(cfg));
             if !kept {
-                if let Some(why) = crate::policy_resolver::operator_refuses(cfg) {
+                if let Some(why) = crate::policy_resolver::operator_refuses(cfg, user.operator) {
                     return Err(ApiError::BadRequest(format!("server {name:?}: {why}")));
                 }
             }
