@@ -281,7 +281,7 @@ impl Default for Tries {
 }
 
 impl Tries {
-    fn at<T>(&self, key: &(bool, String), change: impl FnOnce(&mut Option<Wrong>) -> T) -> T {
+    fn at<T>(&self, key: &str, change: impl FnOnce(&mut Option<Wrong>) -> T) -> T {
         let place = usize::try_from(self.seed.hash_one(key) % BUCKETS as u64).unwrap_or(0);
         let mut wrong = self.wrong.lock().unwrap_or_else(PoisonError::into_inner);
         change(wrong.get_mut(place).unwrap_or(&mut None))
@@ -292,7 +292,7 @@ impl Tries {
     /// # Errors
     ///
     /// How long until it may be tried again, when not now; it is not counted.
-    fn begin(&self, key: &(bool, String), now: Instant) -> Result<(), Duration> {
+    fn begin(&self, key: &str, now: Instant) -> Result<(), Duration> {
         self.at(key, |place| {
             let before = place
                 .filter(|w| now.saturating_duration_since(w.last) < FORGET)
@@ -315,12 +315,12 @@ impl Tries {
     }
 
     /// It was right.
-    fn clear(&self, key: &(bool, String)) {
+    fn clear(&self, key: &str) {
         self.at(key, |place| *place = None);
     }
 
     /// It was not compared after all.
-    fn take_back(&self, key: &(bool, String)) {
+    fn take_back(&self, key: &str) {
         self.at(key, |place| {
             if let Some(wrong) = place {
                 wrong.count = wrong.count.saturating_sub(1);
