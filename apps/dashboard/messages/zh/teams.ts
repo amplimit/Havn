@@ -3,7 +3,7 @@ import type { Dictionary } from "@/messages";
 const teams = {
   title: "团队",
   intro:
-    "把用户编成团队，共享 Agent、共享凭据，并共用一份审计日志。在多用户部署中，团队由运维者用 <code>havn team add</code> 创建；此表单只在单用户模式下可用。",
+    "把用户编成团队，共享 Agent、共享凭据，并共用一份审计日志。团队由网关的运维者在这里或用 <code>havn team add</code> 创建；启用 trust_header 时只能在主机上创建。",
   newName: "新团队名称",
   newNamePlaceholder: "例如 engineering",
   creating: "创建中…",

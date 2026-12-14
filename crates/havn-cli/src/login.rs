@@ -17,6 +17,13 @@ use havn_db::repo::users::{self, User};
 use crate::paths::{CliConfig, load_config};
 use crate::user::open_db_pub;
 
+/// Whether a proxy says who is calling; the gateway reads the variable too.
+fn proxied(cfg: &CliConfig) -> bool {
+    cfg.trust_header.enabled
+        || std::env::var("HAVN_TRUST_HEADER")
+            .is_ok_and(|v| ["1", "true", "TRUE"].contains(&v.as_str()))
+}
+
 /// The user `who` names: an id, or what they sign in with.
 async fn find(pool: &sqlx::SqlitePool, who: &str) -> anyhow::Result<User> {
     let found = match UserId::from_str(who) {
@@ -81,10 +88,7 @@ fn print_link(cfg: &CliConfig, user: &User, token: &str) {
 
 pub async fn on(name: &str) -> anyhow::Result<()> {
     let cfg = load_config()?;
-    // The gateway reads the variable too.
-    let by_env = std::env::var("HAVN_TRUST_HEADER")
-        .is_ok_and(|v| ["1", "true", "TRUE"].contains(&v.as_str()));
-    if cfg.trust_header.enabled || by_env {
+    if proxied(&cfg) {
         anyhow::bail!(
             "trust_header is enabled: a proxy signs people in. The gateway uses one of the two"
         );
@@ -92,6 +96,13 @@ pub async fn on(name: &str) -> anyhow::Result<()> {
     let pool = open_db_pub().await?;
     // The user this host acts as, whose the agents so far are.
     let user = users::ensure_default(&pool).await?;
+    if user.disabled {
+        let called = user.external_id.unwrap_or(user.display_name);
+        anyhow::bail!(
+            "the gateway's first user, {called}, is disabled, and would be its operator: \
+             `havn user enable {called}` first if that is right"
+        );
+    }
     logins::turn_on(&pool, user.id, name.trim(), None)
         .await
         .map_err(|e| match e {
@@ -212,7 +223,7 @@ pub async fn invite(name: &str, display_name: Option<&str>) -> anyhow::Result<()
 
 /// `havn user disable` and `enable`.
 pub async fn set_disabled(who: &str, disabled: bool) -> anyhow::Result<()> {
-    let proxied = load_config()?.trust_header.enabled;
+    let proxied = proxied(&load_config()?);
     let pool = open_db_pub().await?;
     let user = find(&pool, who).await?;
     logins::set_disabled(&pool, user.id, disabled, proxied)

@@ -87,6 +87,7 @@ const login = {
     tls: "A password is safe on its way only over https, or an SSH tunnel: put a proxy with a certificate in front before others use it.",
     origin: "Its public address has to be in <code>allowed_origins</code> of config.toml.",
     name: "your name to sign in with",
+    nameKept: "The name you have here; {command} on the host changes it.",
     password: "password",
     again: "the same again",
     turnOn: "turn on",

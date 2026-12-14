@@ -148,7 +148,17 @@ pub async fn password_hash(pool: &SqlitePool, user: UserId) -> Result<Option<Str
     hash.ok_or(DbError::NotFound)
 }
 
-/// Change `user`'s password, and sign out their browsers but `keep`.
+/// The browser something is done from: what it is not signed out of, nor
+/// forgotten.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Here<'a> {
+    /// Its session's id.
+    pub session: Option<&'a str>,
+    /// What it is known by.
+    pub browser: Option<&'a str>,
+}
+
+/// Change `user`'s password, and sign out their browsers but the one `here`.
 /// [`DbError::NotFound`] when it is not the one of hash `present` any more:
 /// whoever knew that one does not change it after it was changed.
 pub async fn set_password(
@@ -156,7 +166,7 @@ pub async fn set_password(
     user: UserId,
     present: &str,
     password_hash: &str,
-    keep: Option<&str>,
+    here: Here<'_>,
 ) -> Result<()> {
     let mut tx = pool.begin().await?;
     let done =
@@ -171,17 +181,18 @@ pub async fn set_password(
     }
     sqlx::query("DELETE FROM login_sessions WHERE user_id = ?1 AND id IS NOT ?2")
         .bind(user.to_string())
-        .bind(keep)
+        .bind(here.session)
         .execute(&mut *tx)
         .await?;
-    for table in ["login_links", "login_browsers"] {
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "DELETE FROM {table} WHERE user_id = ?1"
-        )))
+    sqlx::query("DELETE FROM login_links WHERE user_id = ?1")
         .bind(user.to_string())
         .execute(&mut *tx)
         .await?;
-    }
+    sqlx::query("DELETE FROM login_browsers WHERE user_id = ?1 AND token_hash IS NOT ?2")
+        .bind(user.to_string())
+        .bind(here.browser.map(hash))
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
     Ok(())
 }
@@ -242,16 +253,38 @@ pub async fn knows_browser(pool: &SqlitePool, user: UserId, token: &str) -> Resu
     .await?)
 }
 
-/// Remember a browser `user` signed in on: the token for its cookie.
-pub async fn remember_browser(pool: &SqlitePool, user: UserId) -> Result<String> {
+/// Remember the browser `user` signed in on by the password of hash
+/// `present`: the token for its cookie, unless it is known by `before`.
+pub async fn remember_browser(
+    pool: &SqlitePool,
+    user: UserId,
+    present: &str,
+    before: Option<&str>,
+) -> Result<Option<String>> {
+    if let Some(before) = before {
+        let used = sqlx::query(
+            "UPDATE login_browsers SET last_used_at = ?3 WHERE token_hash = ?1 AND user_id = ?2",
+        )
+        .bind(hash(before))
+        .bind(user.to_string())
+        .bind(now())
+        .execute(pool)
+        .await?;
+        if used.rows_affected() > 0 {
+            return Ok(None);
+        }
+    }
     let token = new_token()?;
     let mut tx = pool.begin().await?;
-    sqlx::query(
-        "INSERT INTO login_browsers (token_hash, user_id, last_used_at) VALUES (?1, ?2, ?3)",
+    // Not by a password that was changed meanwhile.
+    let done = sqlx::query(
+        "INSERT INTO login_browsers (token_hash, user_id, last_used_at) \
+         SELECT ?1, id, ?3 FROM users WHERE id = ?2 AND password_hash = ?4",
     )
     .bind(hash(&token))
     .bind(user.to_string())
     .bind(now())
+    .bind(present)
     .execute(&mut *tx)
     .await?;
     sqlx::query(
@@ -264,7 +297,7 @@ pub async fn remember_browser(pool: &SqlitePool, user: UserId) -> Result<String>
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
-    Ok(token)
+    Ok((done.rows_affected() > 0).then_some(token))
 }
 
 /// Whose browser holds `token`, and its session's id, unless it is signed
@@ -453,10 +486,10 @@ pub async fn is_operator(pool: &SqlitePool, user: UserId) -> Result<bool> {
 }
 
 /// The user the gateway's host acts as, and whoever opens a dashboard that
-/// asks for no login: the first.
-async fn host_user(pool: &SqlitePool) -> Result<Option<String>> {
+/// asks for no login: the first operator, as [`users::ensure_default`] tells.
+pub async fn host_user(pool: &SqlitePool) -> Result<Option<String>> {
     Ok(
-        sqlx::query_scalar("SELECT id FROM users ORDER BY created_at, id LIMIT 1")
+        sqlx::query_scalar("SELECT id FROM users ORDER BY operator DESC, created_at, id LIMIT 1")
             .fetch_optional(pool)
             .await?,
     )
@@ -659,9 +692,15 @@ mod tests {
         let (_, bob) = two(&pool).await;
         // Read and found right before the change, used after it.
         let old = password_hash(&pool, bob).await.unwrap().unwrap();
-        set_password(&pool, bob, &old, "h2", None).await.unwrap();
+        set_password(&pool, bob, &old, "h2", Here::default())
+            .await
+            .unwrap();
         assert!(sign_in(&pool, bob, &old, "A").await.is_err());
-        assert!(set_password(&pool, bob, &old, "h3", None).await.is_err());
+        assert!(
+            set_password(&pool, bob, &old, "h3", Here::default())
+                .await
+                .is_err()
+        );
         assert_eq!(
             password_hash(&pool, bob).await.unwrap().as_deref(),
             Some("h2")
@@ -673,16 +712,31 @@ mod tests {
     async fn browsers_are_known_until_the_password_changes() {
         let pool = crate::connect_in_memory().await.unwrap();
         let (first, bob) = two(&pool).await;
-        let token = remember_browser(&pool, bob).await.unwrap();
+        let remember = |before: Option<String>| {
+            let pool = pool.clone();
+            async move {
+                remember_browser(&pool, bob, "h", before.as_deref())
+                    .await
+                    .unwrap()
+            }
+        };
+        let token = remember(None).await.unwrap();
         assert!(knows_browser(&pool, bob, &token).await.unwrap());
         assert!(!knows_browser(&pool, first, &token).await.unwrap());
+        assert_eq!(remember(Some(token.clone())).await, None, "known already");
         for _ in 0..BROWSERS {
-            remember_browser(&pool, bob).await.unwrap();
+            remember(None).await.unwrap();
         }
         assert!(!knows_browser(&pool, bob, &token).await.unwrap(), "pruned");
-        let token = remember_browser(&pool, bob).await.unwrap();
-        set_password(&pool, bob, "h", "h2", None).await.unwrap();
-        assert!(!knows_browser(&pool, bob, &token).await.unwrap());
+        let (here, other) = (remember(None).await.unwrap(), remember(None).await.unwrap());
+        let at = Here {
+            session: None,
+            browser: Some(&here),
+        };
+        set_password(&pool, bob, "h", "h2", at).await.unwrap();
+        assert!(knows_browser(&pool, bob, &here).await.unwrap());
+        assert!(!knows_browser(&pool, bob, &other).await.unwrap());
+        assert_eq!(remember(None).await, None, "by the old password");
     }
 
     #[tokio::test]

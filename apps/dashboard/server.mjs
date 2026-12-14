@@ -5,8 +5,8 @@
  * (WebSocket) to the gateway at `HAVN_GATEWAY_URL`, filtering identity
  * headers as below.
  *
- * The dashboard has no login of its own, so it listens on 127.0.0.1 by
- * default. In multi-user mode an authenticating proxy in front of it
+ * It reaches the gateway's `listen`, which asks for no login, the dashboard's
+ * own neither, so it listens on 127.0.0.1 by default. In multi-user mode an authenticating proxy in front of it
  * sets the identity header. Its name comes from the gateway
  * (`GET /auth/info`, the gateway's `trust_header.header`), so the two can
  * never disagree; HAVN_DASHBOARD_IDENTITY_HEADER, when set, must match it.

@@ -88,6 +88,7 @@ const login = {
     tls: "只有经过 https 或 SSH 隧道，密码在传输中才是安全的：让其他人使用之前，请先在前面放一个带证书的代理。",
     origin: "它的公开地址必须列在 config.toml 的 <code>allowed_origins</code> 中。",
     name: "你登录用的用户名",
+    nameKept: "这是你在这里已有的用户名；在主机上用 {command} 可以修改。",
     password: "密码",
     again: "再输入一次",
     turnOn: "开启",

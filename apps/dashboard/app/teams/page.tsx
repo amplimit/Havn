@@ -93,30 +93,30 @@ export default function TeamsPage() {
       )}
 
       {makes && (
-      <form
-        onSubmit={onCreate}
-        className="card mb-8 flex items-end gap-3 px-4 py-3"
-      >
-        <div className="flex-1">
-          <label
-            className="block text-xs uppercase tracking-wider"
-            style={{ color: "var(--color-body)" }}
-          >
-            {t("newName")}
-          </label>
-          <input
-            type="text"
-            value={newName}
-            onChange={(e) => setNewName(e.target.value)}
-            placeholder={t("newNamePlaceholder")}
-            className="mt-1 w-full bg-transparent text-base"
-            style={{ borderBottom: "1px solid var(--color-border-default)" }}
-          />
-        </div>
-        <button type="submit" className="btn-primary" disabled={creating}>
-          {creating ? t("creating") : t("create")}
-        </button>
-      </form>
+        <form
+          onSubmit={onCreate}
+          className="card mb-8 flex items-end gap-3 px-4 py-3"
+        >
+          <div className="flex-1">
+            <label
+              className="block text-xs uppercase tracking-wider"
+              style={{ color: "var(--color-body)" }}
+            >
+              {t("newName")}
+            </label>
+            <input
+              type="text"
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+              placeholder={t("newNamePlaceholder")}
+              className="mt-1 w-full bg-transparent text-base"
+              style={{ borderBottom: "1px solid var(--color-border-default)" }}
+            />
+          </div>
+          <button type="submit" className="btn-primary" disabled={creating}>
+            {creating ? t("creating") : t("create")}
+          </button>
+        </form>
       )}
 
       {teams === null && !error && (

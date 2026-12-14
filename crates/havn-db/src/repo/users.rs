@@ -204,7 +204,7 @@ pub async fn ensure_default(pool: &SqlitePool) -> Result<User> {
 async fn find_first(pool: &SqlitePool) -> Result<Option<User>> {
     let row: Option<UserRow> = sqlx::query_as::<_, UserRow>(
         "SELECT id, display_name, external_id, disabled_at, created_at FROM users \
-         ORDER BY created_at, id LIMIT 1",
+         ORDER BY operator DESC, created_at, id LIMIT 1",
     )
     .fetch_optional(pool)
     .await?;

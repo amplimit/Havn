@@ -47,6 +47,11 @@ async fn let_in(
     present: &str,
     headers: &HeaderMap,
 ) -> Result<Response, ApiError> {
+    if crate::login::wants_https(headers, state) {
+        return Err(ApiError::BadRequest(
+            "this address is listed with https: open the page over https".into(),
+        ));
+    }
     let token = logins::sign_in(&state.db, user, present, &browser(headers))
         .await
         .map_err(|e| match e {
@@ -56,8 +61,8 @@ async fn let_in(
     let mut response = StatusCode::NO_CONTENT.into_response();
     let cookies = response.headers_mut();
     cookies.append(header::SET_COOKIE, cookie(Some(&token), headers));
-    if !known(state, user, headers).await? {
-        let token = logins::remember_browser(&state.db, user).await?;
+    let before = browser_token(headers);
+    if let Some(token) = logins::remember_browser(&state.db, user, present, before).await? {
         cookies.append(header::SET_COOKIE, browser_cookie(&token, headers));
     }
     Ok(response)
@@ -283,6 +288,12 @@ pub async fn turn_on(
     if let Some(why) = refused(&req.password, name) {
         return Err(ApiError::BadRequest(why));
     }
+    // Else nothing could be changed from here any more, this setting neither.
+    if crate::login::foreign(&headers, &state) {
+        return Err(ApiError::BadRequest(
+            "this page's address is not in allowed_origins of config.toml: add it first".into(),
+        ));
+    }
     let hash = state.passwords.hash(req.password).await?;
     logins::turn_on(&state.db, user.id, name, Some(&hash))
         .await
@@ -349,6 +360,7 @@ pub async fn change_password(
     State(state): State<AppState>,
     user: AuthedUser,
     caller: Option<Extension<Caller>>,
+    headers: HeaderMap,
     Json(req): Json<PasswordPut>,
 ) -> Result<StatusCode, ApiError> {
     must_be_on(&state).await?;
@@ -362,7 +374,11 @@ pub async fn change_password(
     let present = must_know(&state, &user, caller.as_ref(), req.present).await?;
     let hash = state.passwords.hash(req.password).await?;
     let keep = session(caller.as_ref());
-    logins::set_password(&state.db, user.id, &present, &hash, keep)
+    let here = logins::Here {
+        session: keep,
+        browser: browser_token(&headers),
+    };
+    logins::set_password(&state.db, user.id, &present, &hash, here)
         .await
         .map_err(|e| match e {
             DbError::NotFound => ApiError::Conflict("your password was changed meanwhile".into()),
@@ -512,7 +528,12 @@ pub struct NewLink {
     pub origin: Option<String>,
 }
 
-async fn new_link(state: &AppState, by: &AuthedUser, user: UserId) -> Result<NewLink, ApiError> {
+async fn new_link(
+    state: &AppState,
+    by: &AuthedUser,
+    user: UserId,
+    headers: &HeaderMap,
+) -> Result<NewLink, ApiError> {
     let token = logins::new_link(&state.db, user)
         .await
         .map_err(|e| match e {
@@ -528,14 +549,18 @@ async fn new_link(state: &AppState, by: &AuthedUser, user: UserId) -> Result<New
         json!({ "user_id": user.to_string() }),
     )
     .await;
+    let public = |origin: &str| !crate::dashboard::local_origin(origin);
     let origins = state.allowed_origins.load();
+    let here = headers
+        .get(header::ORIGIN)
+        .and_then(|origin| origin.to_str().ok());
     Ok(NewLink {
         id: user.to_string(),
         token,
-        origin: origins
-            .iter()
-            .map(|origin| origin.trim_end_matches('/'))
-            .find(|origin| !crate::dashboard::local_origin(origin))
+        origin: here
+            .into_iter()
+            .chain(origins.iter().map(|origin| origin.trim_end_matches('/')))
+            .find(|origin| public(origin))
             .map(str::to_string),
     })
 }
@@ -545,6 +570,7 @@ async fn new_link(state: &AppState, by: &AuthedUser, user: UserId) -> Result<New
 pub async fn add_person(
     State(state): State<AppState>,
     user: AuthedUser,
+    headers: HeaderMap,
     Json(req): Json<NewPerson>,
 ) -> Result<(StatusCode, Json<NewLink>), ApiError> {
     user.must_operate(PEOPLE)?;
@@ -572,7 +598,7 @@ pub async fn add_person(
         json!({ "user_id": id.to_string(), "name": name }),
     )
     .await;
-    let link = new_link(&state, &user, id).await?;
+    let link = new_link(&state, &user, id, &headers).await?;
     Ok((StatusCode::CREATED, Json(link)))
 }
 
@@ -586,6 +612,7 @@ pub async fn person_link(
     State(state): State<AppState>,
     user: AuthedUser,
     Path(id): Path<String>,
+    headers: HeaderMap,
 ) -> Result<Json<NewLink>, ApiError> {
     user.must_operate(PEOPLE)?;
     must_be_on(&state).await?;
@@ -593,7 +620,7 @@ pub async fn person_link(
     users::find_by_id(&state.db, id)
         .await?
         .ok_or(ApiError::NotFound)?;
-    Ok(Json(new_link(&state, &user, id).await?))
+    Ok(Json(new_link(&state, &user, id, &headers).await?))
 }
 
 #[derive(Debug, Deserialize)]
@@ -806,6 +833,11 @@ mod tests {
     async fn every_route_is_closed_to_whoever_did_not_sign_in() {
         let (_, anyone) = fresh().await;
         assert_eq!(anyone.get("/api/me").await.status, StatusCode::OK, "off");
+        let body = json!({ "name": "ada", "password": PASSWORD });
+        let unlisted = "https://havn.example.com";
+        let path = "/api/settings/login/on";
+        let answer = anyone.send(Method::POST, path, body, unlisted).await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST, "she would be out");
         let ada = on(&anyone).await;
         let open = [
             "/healthz",

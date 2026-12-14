@@ -27,9 +27,9 @@ use crate::api::ApiError;
 use crate::auth::AuthedUser;
 
 const COOKIE: &str = "havn_session";
-/// The same over https: a name that only this very host can set a cookie of,
-/// so another under the same domain cannot have someone act in its session.
-const HOST_COOKIE: &str = "__Host-havn_session";
+/// Over https a cookie's name starts so: only this very host can set it, and
+/// another under the same domain cannot have someone act in its session.
+const HOST: &str = "__Host-";
 /// What a browser someone signed in on is known by.
 const BROWSER_COOKIE: &str = "havn_browser";
 /// The longest browsers keep a cookie. The session in it ends sooner, when
@@ -133,20 +133,23 @@ pub enum Sender {
 }
 
 impl Sender {
-    fn key(&self) -> (bool, String) {
+    fn key(&self) -> String {
         match self {
-            Self::Named(name) => (false, name.to_ascii_lowercase()),
-            Self::Known(token) => (true, token.clone()),
+            Self::Named(name) => name.to_ascii_lowercase(),
+            Self::Known(token) => token.clone(),
         }
     }
 }
 
-/// Room to hash in: each takes 19 MiB and some 50 ms.
+/// Where senders of one kind are counted and compared, out of the way of the
+/// other kind's.
 #[derive(Debug)]
 struct Room {
+    /// Each hash takes 19 MiB and some 50 ms.
     hashing: Arc<Semaphore>,
     /// Those that hash and those that wait to.
     queue: Arc<Semaphore>,
+    tries: Tries,
 }
 
 impl Default for Room {
@@ -154,6 +157,7 @@ impl Default for Room {
         Self {
             hashing: Arc::new(Semaphore::new(2)),
             queue: Arc::new(Semaphore::new(32)),
+            tries: Tries::default(),
         }
     }
 }
@@ -161,10 +165,8 @@ impl Default for Room {
 /// Hashes passwords, few at a time, and slows down guessing.
 #[derive(Debug, Clone, Default)]
 pub struct Passwords {
-    /// Apart, so that a crowd of strangers leaves room for those known.
     strangers: Arc<Room>,
     known: Arc<Room>,
-    tries: Arc<Tries>,
 }
 
 /// What is compared when nobody has the name, or no password yet, so that it
@@ -214,22 +216,24 @@ impl Passwords {
         password: String,
         hash: Option<String>,
     ) -> Result<bool, ApiError> {
+        if password.len() > MAX_PASSWORD {
+            return Err(ApiError::BadRequest(format!(
+                "a password has at most {MAX_PASSWORD} bytes"
+            )));
+        }
         let key = sender.key();
+        let room = match sender {
+            Sender::Named(_) => &self.strangers,
+            Sender::Known(_) => &self.known,
+        };
         // Counted as wrong before it is compared: many sent at once would all
         // find that none was yet.
-        self.tries.begin(&key, Instant::now()).map_err(|wait| {
+        room.tries.begin(&key, Instant::now()).map_err(|wait| {
             ApiError::TooManyRequests(format!(
                 "too many wrong passwords; try again in {} s",
                 wait.as_secs().max(1)
             ))
         })?;
-        if password.len() > MAX_PASSWORD {
-            return Ok(false);
-        }
-        let room = match sender {
-            Sender::Named(_) => &self.strangers,
-            Sender::Known(_) => &self.known,
-        };
         let compared = Self::work(room, move || {
             let known = hash.is_some();
             let hash = hash.unwrap_or_else(|| NOBODYS.clone());
@@ -238,8 +242,8 @@ impl Passwords {
         .await;
         match &compared {
             Ok(false) => {}
-            Ok(true) => self.tries.clear(&key),
-            Err(_) => self.tries.take_back(&key),
+            Ok(true) => room.tries.clear(&key),
+            Err(_) => room.tries.take_back(&key),
         }
         compared
     }
@@ -250,7 +254,7 @@ const FREE_TRIES: u32 = 5;
 const LONGEST_WAIT: Duration = Duration::from_secs(30);
 /// Wrong ones are forgotten after this.
 const FORGET: Duration = Duration::from_secs(15 * 60);
-const BUCKETS: usize = 4096;
+const BUCKETS: usize = 1 << 16;
 
 #[derive(Debug, Clone, Copy)]
 struct Wrong {
@@ -328,32 +332,30 @@ impl Tries {
 /// The session's token in the request's cookies: over https (`secure`) only
 /// from the one that nobody but this host sets.
 fn token(headers: &HeaderMap, secure: bool) -> Option<&str> {
-    named(headers, HOST_COOKIE).or_else(|| named(headers, COOKIE).filter(|_| !secure))
+    named(headers, HOST, COOKIE).or_else(|| named(headers, "", COOKIE).filter(|_| !secure))
 }
 
 /// What the browser that sent `headers` is known by, when it is.
 pub fn browser_token(headers: &HeaderMap) -> Option<&str> {
-    named(headers, BROWSER_COOKIE)
+    named(headers, HOST, BROWSER_COOKIE).or_else(|| named(headers, "", BROWSER_COOKIE))
 }
 
-fn named<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+fn named<'a>(headers: &'a HeaderMap, prefix: &str, name: &str) -> Option<&'a str> {
     headers
         .get_all(header::COOKIE)
         .iter()
         .filter_map(|v| v.to_str().ok())
         .flat_map(|v| v.split(';'))
-        .find_map(|pair| pair.trim().strip_prefix(name)?.strip_prefix('='))
+        .find_map(|pair| {
+            let pair = pair.trim().strip_prefix(prefix)?;
+            pair.strip_prefix(name)?.strip_prefix('=')
+        })
 }
 
 /// The cookie that keeps `token`, or with `None` forgets it. Only sent over
 /// https when the page was reached over it, which its `Origin` tells.
 pub fn cookie(token: Option<&str>, headers: &HeaderMap) -> HeaderValue {
-    let name = if over_https(headers) {
-        HOST_COOKIE
-    } else {
-        COOKIE
-    };
-    set(name, token, headers)
+    set(COOKIE, token, headers)
 }
 
 /// The cookie by which the browser is known from now on.
@@ -368,10 +370,14 @@ fn over_https(headers: &HeaderMap) -> bool {
 }
 
 fn set(name: &str, token: Option<&str>, headers: &HeaderMap) -> HeaderValue {
-    let secure = if over_https(headers) { "; Secure" } else { "" };
+    let (prefix, secure) = if over_https(headers) {
+        (HOST, "; Secure")
+    } else {
+        ("", "")
+    };
     let (token, age) = token.map_or(("", 0), |token| (token, COOKIE_SECS));
     HeaderValue::from_str(&format!(
-        "{name}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={age}{secure}"
+        "{prefix}{name}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={age}{secure}"
     ))
     .unwrap_or(HeaderValue::from_static(""))
 }
@@ -402,6 +408,22 @@ fn open(path: &str) -> bool {
         })
 }
 
+/// Whether `allowed_origins` has this address with https: then no cookie that
+/// came without it is taken.
+fn listed_with_https(headers: &HeaderMap, state: &AppState) -> bool {
+    let origins = state.allowed_origins.load();
+    origins
+        .iter()
+        .map(|origin| origin.trim_end_matches('/'))
+        .any(|o| o.starts_with("https://") && crate::dashboard::same_origin(o, headers))
+}
+
+/// Whether the page is open over http at an address that is listed with
+/// https, where signing in would not last.
+pub fn wants_https(headers: &HeaderMap, state: &AppState) -> bool {
+    listed_with_https(headers, state) && !over_https(headers)
+}
+
 /// Whether another site's page sent this: one that shares the registrable
 /// domain is sent the cookie along.
 fn from_elsewhere(request: &Request, state: &AppState) -> bool {
@@ -411,7 +433,12 @@ fn from_elsewhere(request: &Request, state: &AppState) -> bool {
     ) {
         return false;
     }
-    let headers = request.headers();
+    foreign(request.headers(), state)
+}
+
+/// Whether the page that sent this is at an address that is neither the
+/// request's own nor in `allowed_origins`.
+pub fn foreign(headers: &HeaderMap, state: &AppState) -> bool {
     let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) else {
         return headers.contains_key(header::ORIGIN);
     };
@@ -437,10 +464,7 @@ pub async fn guard(State(state): State<AppState>, mut request: Request, next: Ne
     if from_elsewhere(&request, &state) {
         return ApiError::Forbidden("this was sent by another site's page".into()).into_response();
     }
-    let secure =
-        state.allowed_origins.load().iter().any(|o| {
-            o.starts_with("https://") && crate::dashboard::same_origin(o, request.headers())
-        });
+    let secure = listed_with_https(request.headers(), &state);
     let caller = match token(request.headers(), secure) {
         None => Caller::Nobody,
         Some(token) => match logins::signed_in(&state.db, token).await {
@@ -486,8 +510,13 @@ pub async fn guard(State(state): State<AppState>, mut request: Request, next: Ne
 /// Until what let a chat's connection in does not any more: its `session`
 /// was signed out, or the login was turned on or off since.
 pub async fn until_signed_out(db: sqlx::SqlitePool, session: Option<String>) {
+    let every = if cfg!(test) {
+        Duration::from_millis(20)
+    } else {
+        Duration::from_secs(5)
+    };
     loop {
-        tokio::time::sleep(Duration::from_secs(5)).await;
+        tokio::time::sleep(every).await;
         let still = match (logins::is_on(&db).await, &session) {
             (Ok(on), None) => !on,
             (Ok(true), Some(session)) => logins::is_signed_in(&db, session).await.unwrap_or(true),
@@ -549,8 +578,6 @@ mod tests {
             assert_eq!(tries.begin(&ada, now), Ok(()), "not for good");
         }
         assert_eq!(tries.begin(&ada, now), Err(LONGEST_WAIT));
-        let known = Sender::Known("ada".into()).key();
-        assert_eq!(tries.begin(&known, now), Ok(()), "counted apart");
         assert_eq!(tries.begin(&ada, now + FORGET), Ok(()));
         assert_eq!(tries.begin(&ada, now + FORGET), Ok(()), "from the start");
         tries.clear(&ada);
@@ -584,9 +611,42 @@ mod tests {
         }
         // One more when the first wait is over before the last is sent.
         assert!(compared <= FREE_TRIES + 1, "{compared}");
-        let known = Sender::Known("t0k".into());
-        let right = send(known, "correct horse battery").await.unwrap();
+        // Counted apart: not slowed down, nor does hers clear the others'.
+        let known = || Sender::Known("ada".into());
+        let right = send(known(), "correct horse battery").await.unwrap();
         assert!(right.unwrap(), "she is let in all the same");
+        let next = send(ada(), "a wrong one").await.unwrap();
+        assert!(matches!(next, Err(ApiError::TooManyRequests(_))));
+        // Costs no hash, so it is no try either.
+        let long = "x".repeat(MAX_PASSWORD + 1);
+        for _ in 0..FREE_TRIES * 2 {
+            let long = send(known(), &long).await.unwrap();
+            assert!(matches!(long, Err(ApiError::BadRequest(_))));
+        }
+        let right = send(known(), "correct horse battery").await.unwrap();
+        assert!(right.unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_chat_ends_with_what_let_it_in() {
+        let db = havn_db::connect_in_memory().await.unwrap();
+        let user = havn_db::repo::users::ensure_default(&db).await.unwrap().id;
+        let over = |session: Option<String>| {
+            let open = until_signed_out(db.clone(), session);
+            tokio::time::timeout(Duration::from_millis(400), open)
+        };
+        assert!(over(None).await.is_err(), "open while none is asked for");
+        logins::turn_on(&db, user, "ada", Some("h")).await.unwrap();
+        assert!(over(None).await.is_ok(), "nobody signed in on it");
+        let token = logins::sign_in(&db, user, "h", "b").await.unwrap();
+        let (session, _) = logins::signed_in(&db, &token).await.unwrap().unwrap();
+        assert!(over(Some(session.clone())).await.is_err());
+        logins::sign_out(&db, user, &session).await.unwrap();
+        assert!(over(Some(session)).await.is_ok(), "signed out");
+        let token = logins::sign_in(&db, user, "h", "b").await.unwrap();
+        let (session, _) = logins::signed_in(&db, &token).await.unwrap().unwrap();
+        logins::turn_off(&db).await.unwrap();
+        assert!(over(Some(session)).await.is_ok(), "its login is off");
     }
 
     #[test]
