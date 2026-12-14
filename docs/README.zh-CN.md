@@ -240,12 +240,12 @@ cargo build --release
 （默认 `"127.0.0.1:3000"`，设为 `""` 则不提供），管理 API 位于同源的
 `/api` 下，网页聊天位于 `/ws` 下。
 
-它没有自己的登录机制。未设置 `trust_header` 时，它只响应发往
+在你开启登录之前，它不要求登录：任何能打开它的人都可以做任何事。未设置 `trust_header` 时，它只响应发往
 `localhost`、`127.0.0.1` 或 `[::1]`（或 `allowed_origins` 中列出的 origin）的请求，
 因此主机名解析到 127.0.0.1 的网页无法使用它；`listen` 上的管理 API 也做同样的检查。
 从其他机器访问时，请使用 SSH 隧道
-（`ssh -L 3000:127.0.0.1:3000 <server>`）或带认证的反向代理
-（见 [在 SSO 代理后的多用户模式](#multi-user-mode-behind-an-sso-proxy)）。
+（`ssh -L 3000:127.0.0.1:3000 <server>`），或在前面放一个代理并让大家登录：
+使用 [Havn 自己的账号](#accounts)，或[你们的单点登录](#multi-user-mode-behind-an-sso-proxy)。
 
 它可以显示为 English 或中文，由每个用户在侧边栏底部选择，
 并随用户保存在网关上（`PUT /me/language`，加上
@@ -263,7 +263,7 @@ cargo build --release
 <a id="usage"></a>
 ### 用量
 
-Dashboard 的 **usage** 页面（`GET /usage?days=30`）显示调用者的模型调用用量，时间范围从 7 天到一年：调用次数和 token 数，以及对 `[[llm.models]]` 条目设有 `price` 的模型（见“配置”）以美元计的费用，包括总计以及按天、按 Agent 和按模型的细分。天数按完整的 UTC 日计算。每次调用都计入所请求的模型（以 `[[llm.models]]` 中的名称为准），从提供商提示词缓存读取和写入的输入 token 分开计价；这两点都从 v0.2.9 开始记录，因此此前的调用计入提供商返回的名称（通常不是已配置的名称，因此没有定价），其缓存 token 按输入价格计算。仍在进行中、或提供商未报告用量的调用，按为其预留的量（即上限）计算，页面会显示这类调用的数量。通过搜索后端（Brave、Tavily、Exa）进行的搜索单独统计，不算作模型调用。删除凭据时，其上的用量会保留，计为不经凭据的用量。未设置 `trust_header` 时，网关的所有者（其第一个用户，在网关首次启动时创建：在单用户网关上就是你）可以查看任意用户或所有人的用量（`?user=<id>` 或 `?user=all`），并附有按用户的合计；设置 `trust_header` 时，每个人只能看到自己的用量。团队管理员保留团队的用量页面。
+Dashboard 的 **usage** 页面（`GET /usage?days=30`）显示调用者的模型调用用量，时间范围从 7 天到一年：调用次数和 token 数，以及对 `[[llm.models]]` 条目设有 `price` 的模型（见“配置”）以美元计的费用，包括总计以及按天、按 Agent 和按模型的细分。天数按完整的 UTC 日计算。每次调用都计入所请求的模型（以 `[[llm.models]]` 中的名称为准），从提供商提示词缓存读取和写入的输入 token 分开计价；这两点都从 v0.2.9 开始记录，因此此前的调用计入提供商返回的名称（通常不是已配置的名称，因此没有定价），其缓存 token 按输入价格计算。仍在进行中、或提供商未报告用量的调用，按为其预留的量（即上限）计算，页面会显示这类调用的数量。通过搜索后端（Brave、Tavily、Exa）进行的搜索单独统计，不算作模型调用。删除凭据时，其上的用量会保留，计为不经凭据的用量。未设置 `trust_header` 时，网关的运维者（其第一个用户，在网关首次启动时创建：在单用户网关上就是你；见[账号](#accounts)）可以查看任意用户或所有人的用量（`?user=<id>` 或 `?user=all`），并附有按用户的合计；设置 `trust_header` 时，每个人只能看到自己的用量。团队管理员保留团队的用量页面。
 
 <a id="metrics"></a>
 ### 指标
@@ -303,7 +303,7 @@ havn 是**基础设施，而不是 SaaS**。判断标准：这件事是否需要
 
 | 关注点 | 由谁负责 |
 |---------|----------------|
-| 用户认证 | 运维者的反向代理（Authelia、Keycloak、Cloudflare Access、Tailscale 等） |
+| 用户认证 | 运维者的反向代理（Authelia、Keycloak、Cloudflare Access、Tailscale 等）；没有时使用 Havn 自己的[账号](#accounts) |
 | TLS 终止 | 反向代理 |
 | 向 Slack/Telegram 的出站投递 | 外部渠道适配器守护进程 |
 | 计费 / 美元成本 | 运维者的分析系统（havn 记录 token 数） |
@@ -313,7 +313,7 @@ havn 是**基础设施，而不是 SaaS**。判断标准：这件事是否需要
 ## 目标部署场景
 
 - **个人**：一台 5 美元的 VPS，网关与 Agent 部署在一起，通过 CLI 或 Dashboard 管理
-- **小团队（5–50 人）**：同样是单台服务器，按 Agent 划分 cgroup 资源，由反向代理负责认证
+- **小团队（5–50 人）**：同样是单台服务器，按 Agent 划分 cgroup 资源，用账号或反向代理负责认证
 - **单台服务器承载多个客户**：每个客户一个非特权 LXD 容器，各自运行独立的网关；参见 [docs/multi-tenant.md](multi-tenant.md)
 
 <a id="security-model"></a>
@@ -326,7 +326,7 @@ havn 是**基础设施，而不是 SaaS**。判断标准：这件事是否需要
 - 如果 Landlock 不可用（需要内核 5.13+，且 `lsm=` 列表中包含 `landlock`；`havn doctor` 会检查），Agent 不会启动。若仍要在这类内核上运行不受文件系统限制的 Agent，请以 `HAVN_ALLOW_NO_LANDLOCK=1` 启动网关
 - Agent 无法创建 user 命名空间（带 `CLONE_NEWUSER` 的 `unshare`/`clone` 会以 `EPERM` 失败；`clone3` 返回 `ENOSYS`，调用方因而回退到 `clone`），这样 user 命名空间向非特权进程开放的那部分内核代码就不在其可及范围内。工作负载需要嵌套 user 命名空间的能力包（如 Chromium 的沙箱）需要设置 `[seccomp] allow_extra = ["user_namespaces"]`
 - 工具启动的每个进程（Shell 命令，以及用于自动提交的 git）都运行在嵌套于运行时之下的 Landlock 域中，因此无法读取 MCP 服务器（它们留在运行时的域中）的环境变量或内存，也无法读取其 `/proc/<pid>/fd` 和 `cwd`。但它仍能看到这些进程的命令行（通过 `env` 而不是 `args` 向 MCP 服务器传递密钥，最好写成 `secret:<name>`；参见[工具密钥](#secrets-for-tools)），并且可以读写任一 MCP 服务器 `extra_paths_rw`/`extra_paths_ro` 下的文件——Agent 的每个进程都能使用这些路径。MCP 服务器代表 Agent 运行的代码（例如运行 Agent 仓库中钩子的 git 服务器、执行命令的服务器）留在运行时的域中，因此不要把这类服务器与持有密钥的服务器同时分配给同一个 Agent。每次工具调用都有独立的域：命令无法读取先前调用遗留运行的进程的上述 `/proc` 条目，不过 `ps`、`kill` 和 `pkill` 仍然可用
-- Agent 的网络访问有三种设置（`network_policy.egress_allowed` 和 `egress_proxy`，位于 Agent 设置页）：关闭；仅允许的域名，经由网关的出站代理；或所有公网地址。走代理时，Agent 的命名空间没有越过网关主机的路由，发往非本主机地址的流量一律丢弃，其工具会获得指向 `http://<其链路的主机地址>:<[network] egress_proxy_port>`（913）的 `HTTP_PROXY`/`HTTPS_PROXY`。网关在启动 Agent 前绑定该端口，绑定失败则不会启动；过滤入站流量的主机防火墙（ufw、firewalld）必须允许 Agent 地址池访问它。代理会隧道转发 HTTPS（`CONNECT`，端口 443），并将普通 HTTP（端口 80，仅支持带 `Content-Length` 的请求体）转发到允许域名的公网地址；被阻止的域名会被拒绝；对于既不在允许列表也不在阻止列表中的域名，会在 Dashboard 聊天中询问所有者：允许 10 分钟、始终允许（加入 Agent 的允许域名）或拒绝。拒绝的结果保持 10 分钟，且一个 Agent 每分钟最多发起 5 个新询问。常见软件包源（PyPI、npm、crates.io、Go proxy、GitHub、Debian 和 Ubuntu 软件源）的列出主机会合并在一起询问，并注明来源名称。无人回答的询问在 5 分钟后被拒绝；所有回答以 `egress.domain` 记入审计。代理检查的是工具请求的主机名，而不是 TLS 隧道中实际承载的内容（为放入受保护密钥而由它自己打开的隧道除外，参见[工具密钥](#secrets-for-tools)）：按内部 `Host` 路由请求的服务（共享 CDN 上的域前置）可以访问其背后的其他站点，因此只允许那些你愿意放行其背后一切的域名。今后新建的 Agent 默认采用 `[network] default_egress`（除非设为 `off` 或 `all`，否则为 `allowlist`），除非其配置另有指定；已有 Agent 保持原设置，修改在 Agent 下次启动时生效。走代理时，不遵循代理变量的工具（例如 Node 内置的 `fetch`）或使用其他协议的工具（基于 SSH 的 git）没有网络。运行时自身与远程 MCP 服务器的连接同样经由代理（参见[远程服务器](#remote-servers)）。远程服务器的 OAuth 则不经由代理：为了连接和刷新，网关自己向该服务器及其授权服务器发送 https 请求，只发往公网地址，且只针对 Agent 网络可达的服务器。启用 `trust_header` 时，除非运维者设置 `[mcp] remote = "on"`，否则远程服务器处于关闭状态，因为每个成员都能选择这些主机。
+- Agent 的网络访问有三种设置（`network_policy.egress_allowed` 和 `egress_proxy`，位于 Agent 设置页）：关闭；仅允许的域名，经由网关的出站代理；或所有公网地址。走代理时，Agent 的命名空间没有越过网关主机的路由，发往非本主机地址的流量一律丢弃，其工具会获得指向 `http://<其链路的主机地址>:<[network] egress_proxy_port>`（913）的 `HTTP_PROXY`/`HTTPS_PROXY`。网关在启动 Agent 前绑定该端口，绑定失败则不会启动；过滤入站流量的主机防火墙（ufw、firewalld）必须允许 Agent 地址池访问它。代理会隧道转发 HTTPS（`CONNECT`，端口 443），并将普通 HTTP（端口 80，仅支持带 `Content-Length` 的请求体）转发到允许域名的公网地址；被阻止的域名会被拒绝；对于既不在允许列表也不在阻止列表中的域名，会在 Dashboard 聊天中询问所有者：允许 10 分钟、始终允许（加入 Agent 的允许域名）或拒绝。拒绝的结果保持 10 分钟，且一个 Agent 每分钟最多发起 5 个新询问。常见软件包源（PyPI、npm、crates.io、Go proxy、GitHub、Debian 和 Ubuntu 软件源）的列出主机会合并在一起询问，并注明来源名称。无人回答的询问在 5 分钟后被拒绝；所有回答以 `egress.domain` 记入审计。代理检查的是工具请求的主机名，而不是 TLS 隧道中实际承载的内容（为放入受保护密钥而由它自己打开的隧道除外，参见[工具密钥](#secrets-for-tools)）：按内部 `Host` 路由请求的服务（共享 CDN 上的域前置）可以访问其背后的其他站点，因此只允许那些你愿意放行其背后一切的域名。今后新建的 Agent 默认采用 `[network] default_egress`（除非设为 `off` 或 `all`，否则为 `allowlist`），除非其配置另有指定；已有 Agent 保持原设置，修改在 Agent 下次启动时生效。走代理时，不遵循代理变量的工具（例如 Node 内置的 `fetch`）或使用其他协议的工具（基于 SSH 的 git）没有网络。运行时自身与远程 MCP 服务器的连接同样经由代理（参见[远程服务器](#remote-servers)）。远程服务器的 OAuth 则不经由代理：为了连接和刷新，网关自己向该服务器及其授权服务器发送 https 请求，只发往公网地址，且只针对 Agent 网络可达的服务器。启用 `trust_header` 时，以及对使用[账号](#accounts)时运维者以外的所有人，除非运维者设置 `[mcp] remote = "on"`，否则远程服务器处于关闭状态，因为每个成员都能选择这些主机。
 - 有出站网络的 Agent 只能访问公网：发往网关主机（包括 Docker 发布的端口）、其他 Agent、私有地址、链路本地地址（包括云元数据服务）、CGNAT 和保留地址的流量，会在 `mangle PREROUTING` 中先于任何其他防火墙规则被丢弃，且 Agent 链路的主机端没有 IPv6。配置的 `agent_dns` 服务器仍可通过 53 端口访问，即使它们运行在网关主机上；Agent 可以访问的其他内网地址请列在 `[network] agent_private_access = ["10.0.5.20", "192.168.1.0/24"]` 中。如果这些规则无法安装（没有 `iptables`），Agent 将完全没有网络。`firewall-cmd --reload` 或类似的清空操作会移除这些规则；此后启动的 Agent 在网关重启前都没有网络。将 53 端口重定向到本地解析器的全局规则也会破坏 Agent 的 DNS，因为重定向后的目标已不再是 `agent_dns` 服务器
 - 即使对没有出站网络的 Agent，搜索查询也会离开主机：`web_search` 会将其发送到搜索后端，因此 Agent 可能把工作区中的数据放进查询里。对数据不得外泄的 Agent，请关闭 `can_search_web`
 - `web_fetch` 请求同样会离开主机。Agent 只能读取用户发给它的 URL、搜索结果和已读页面上的链接，或其允许域名下的地址，因此无法把工作区数据塞进自己编造的 URL。但被访问的页面仍能看到请求，恶意页面也能诱导 Agent：一个提供大量链接页面的站点，可以通过 Agent 每次选择哪个链接，在每用户速率限制之内逐步套取其数据。只允许那些你信任不会回显 URL 或任意重定向的域名。对完全不应访问网络的 Agent，请关闭 `can_fetch_web`。没有出站网络时，沙箱本身仍然没有网络：`web_fetch` 不是 Shell 命令下载文件的途径
@@ -346,7 +346,7 @@ Agent 能做什么由一份 JSON 策略（`havn_core::Policy`）决定。其顶�
 - `allowed_models`：Agent 可使用的 `provider:model` id，或用 `*` 表示 `[[llm.models]]` 中的任意模型（`["*"]`）；参见[配置](#configuration)。
 - `resource_limits`：Agent 的 cgroup 限制，`memory_mb`（512）、`cpu_cores`（1.0）和 `pids_max`（64）。
 - `budget`：`max_tokens_per_day`（0，不设上限）和 `on_exhaust`（`warn_only`、`warn_and_pause` 或 `fail`；默认 `warn_and_pause`）；参见[安全模型](#security-model)。
-- `permissions`：工具和功能开关：`can_use_shell`、`can_access_network`、`can_install_skills`、`can_schedule_cron`、`can_search_web`、`can_fetch_web`、`can_transcribe`、`can_watch_video` 和 `can_generate_images`（默认开），`can_use_mcp`、`can_spawn_subagents` 和 `can_query_other_agents`（默认关）。`can_view_own_logs`、`can_export_memory` 和 `can_bind_channels` 属于 schema 的一部分，但 Havn 中没有任何地方检查它们。
+- `permissions`：工具和功能开关：`can_use_shell`、`can_access_network`、`can_install_skills`、`can_schedule_cron`、`can_search_web`、`can_fetch_web`、`can_transcribe`、`can_watch_video` 和 `can_generate_images`（默认开），`can_use_mcp`、`can_spawn_subagents`、`can_query_other_agents` 和 `can_run_wake_checks`（默认关）。`can_view_own_logs`、`can_export_memory` 和 `can_bind_channels` 属于 schema 的一部分，但 Havn 中没有任何地方检查它们。
 - `network_policy`：`egress_allowed`、`egress_proxy`、`allowed_domains` 和 `blocked_domains`；参见[安全模型](#security-model)和[读取网页](#reading-web-pages)。
 - `context_toolsets`：在某个上下文中关闭的工具名，形如 `{"cron": {"disabled": ["shell"]}}`。上下文包括 `webchat`（来自 Dashboard 或聊天应用的消息）、`heartbeat`、`cron`、`subagent` 和 `agent_query`。
 - `admin_visibility`：`can_view_audit_log` 允许持有该角色的团队管理员读取团队审计日志；`can_view_agent_status`、`can_view_agent_config` 和 `can_view_conversations` 属于 schema 的一部分，但 Havn 中没有任何地方检查它们。
@@ -361,7 +361,7 @@ Agent 能做什么由一份 JSON 策略（`havn_core::Policy`）决定。其顶�
 - **团队角色。**每个团队成员持有一个角色，其策略约束该成员的 Agent。运维者通过 `havn role add <team-id> <name> --policy <file>` 和 `havn role set-policy <role-id> <file>` 设置，后者会用文件内容整体替换策略（省略的键取上述默认值；`havn role show <role-id>` 打印当前策略）。团队管理员可在 Dashboard 的团队角色页面以 JSON 编辑（`PATCH /teams/{id}/roles/{role_id}`）。策略在保存时校验。在团队中创建的 Agent 采用所有者在该团队中的角色；对于所有者的其他 Agent，身兼多个角色的用户取其中最宽的权限（但每个角色的钩子规则和阻止域名仍然生效）。不属于任何团队的用户使用默认值。
 - **Agent 的覆盖配置**，即 `config.policy`。它按键叠加在所有者的策略之上，因此只改变它设置的键；`mcp_servers` 和 `context_toolsets` 则整体替换。Agent 设置页会写入其中的部分内容（网络与网页访问、MCP 服务器、需要审批的工具、聊天标题）；带 `config.policy` 的 `PATCH /agents/{id}` 会整体替换已存储的覆盖配置。
 
-在单用户网关上，覆盖配置原样生效，但它不能移除所有者的钩子规则或域名列表，并且除非覆盖配置将其关闭，子 Agent 默认开启。在多用户模式（`trust_header`）下，覆盖配置会被限制在所有者的策略之内：开关只有两边都开启时才开启；限制取两者中较低的值（0 表示不限，让位于另一方）；`on_exhaust` 取更严格的；`allowed_models` 只保留两边都允许的；域名列表和钩子规则累加；所有者策略要求出站走代理时保持走代理；`admin_visibility` 取所有者的；只保留所有者策略中列出的 MCP 服务器，并使用所有者的设置。
+在单用户网关上，覆盖配置原样生效，但它不能移除所有者的钩子规则或域名列表，并且除非覆盖配置将其关闭，子 Agent 默认开启。在多用户模式（`trust_header`）下，以及对网关[运维者](#accounts)以外所有人的 Agent，覆盖配置会被限制在所有者的策略之内：开关只有两边都开启时才开启；限制取两者中较低的值（0 表示不限，让位于另一方）；`on_exhaust` 取更严格的；`allowed_models` 只保留两边都允许的；域名列表和钩子规则累加；所有者策略要求出站走代理时保持走代理；`admin_visibility` 取所有者的；只保留所有者策略中列出的 MCP 服务器，并使用所有者的设置。
 
 Agent 的工具和沙箱所用的策略在 Agent 启动时解析，因此修改在其下次启动时生效。网关自身的检查（模型调用、预算、`web_fetch`、对其他 Agent 的查询）在每次请求时解析策略，修改会立即生效。
 
@@ -472,7 +472,7 @@ remote = "on"                                   # "off"：任何 Agent 都不使
 remote_hosts = ["mcp.notion.com", "linear.app"] # 非空时，仅允许这些主机及其子域名
 ```
 
-未设置时，单用户网关上 `remote` 为 `on`，启用 `trust_header` 时为 `off`：在后一种情况下，每个成员都可能让网关自己在出站代理之外，向其选择的公网主机发送 https 请求（OAuth 发现、注册、令牌），因此由运维者开启远程服务器，最好同时设置 `remote_hosts`。开启后，除非 `remote_hosts` 列出了部分主机，否则任何主机都被允许，但仍受每个 Agent 的网络策略约束，而让 Agent 无法访问某个主机的正是网络策略：以默认 `[network] default_egress` 创建的 Agent 会就每个新域名询问其所有者。运维者不允许的远程服务器会被排除在每个 Agent 的策略之外，无论由谁设置，也无法添加到 Agent 的 MCP 设置中或在那里修改；已存在的条目保持原样，但不会运行。在多用户模式下，Agent 的服务器还仅限于其所有者角色所列出的那些（如上所述），因此由团队管理员决定成员可以使用哪些远程服务器。
+未设置时，`remote` 对网关[运维者](#accounts)（单用户网关上就是你）的 Agent 为 `on`，对其他所有人的 Agent 为 `off`；启用 `trust_header` 时对所有人都为 `off`：否则每个成员都可能让网关自己在出站代理之外，向其选择的公网主机发送 https 请求（OAuth 发现、注册、令牌），因此由运维者开启远程服务器，最好同时设置 `remote_hosts`。开启后，除非 `remote_hosts` 列出了部分主机，否则任何主机都被允许，但仍受每个 Agent 的网络策略约束，而让 Agent 无法访问某个主机的正是网络策略：以默认 `[network] default_egress` 创建的 Agent 会就每个新域名询问其所有者。运维者不允许的远程服务器会被排除在每个 Agent 的策略之外，无论由谁设置，也无法添加到 Agent 的 MCP 设置中或在那里修改；已存在的条目保持原样，但不会运行。在多用户模式下，Agent 的服务器还仅限于其所有者角色所列出的那些（如上所述），因此由团队管理员决定成员可以使用哪些远程服务器。
 
 <a id="settings-page"></a>
 ### 设置页面
@@ -815,13 +815,13 @@ allowed_proxies = ["192.0.2.10/32"]
 header = "X-Forwarded-Email"
 ```
 
-在 trust-header（多用户）模式下：
+在 trust-header（多用户）模式下，以及对使用[账号](#accounts)时运维者以外的所有人：
 
-- 运维者创建团队（`havn team add --name <name> --admin <user-id>`）。团队角色定义每个成员的 Agent 能做什么。
-- 团队管理员可以为其团队的角色设置任何策略，包括挂载主机路径的 MCP 服务器。请像任命运维者一样任命他们。
+- 运维者创建团队（`havn team add --name <name> --admin <user-id>`；使用账号时也可以在 Dashboard 上创建）。团队角色定义每个成员的 Agent 能做什么。
+- 团队管理员可以为其团队的角色设置任何策略，但 `can_run_wake_checks` 除外，它只能由运维者开启。请谨慎任命。
 - 每个 Agent 的策略覆盖只能收窄成员的角色策略。
 
-Cron 任务可以带有 `wake_check` 脚本。它以专用的 `havn-wakecheck` 用户（由 `install.sh` 创建；网关须以 root 运行才能切换到该用户）在主机上运行，环境变量精简到最少。没有该用户时会跳过脚本，任务总是被唤醒。
+Cron 任务可以带有 `wake_check` 脚本。它以专用的 `havn-wakecheck` 用户（由 `install.sh` 创建；网关须以 root 运行才能切换到该用户）在主机上运行，环境变量精简到最少。没有该用户时会跳过脚本，任务总是被唤醒。由于它在主机上运行，需要权限 `can_run_wake_checks`：对[运维者](#accounts)自己的 Agent（单用户网关上就是你的）默认开启，除非该 Agent 的策略将其关闭；对其他人默认关闭，直到运维者在某个角色中开启它（`havn role set-policy`）。只应为可以把主机托付给他们的人开启，其中也包括该团队的管理员，因为由他们决定谁拥有这个角色。创建任务时以及每次运行脚本前都会检查该权限；没有权限时，任务按没有脚本的方式运行。
 
 <a id="browsing-an-agents-workspace"></a>
 ### 浏览 Agent 的工作区
@@ -834,6 +834,55 @@ browse = true   # 默认 false
 ```
 
 Dashboard 的 **settings** 页面可开启或关闭它并写入 config.toml（开启 `trust_header` 时只能通过文件修改）；修改立即生效。开启时，每个 Agent 都有该页面，除非其所有者在 Agent 设置页面关闭（`PUT /agents/{id}/workspace/access`）；关闭时，所有 Agent 都没有该页面，Agent 的设置也无法开启它。只有所有者可以浏览，且不能从其他站点的页面访问。工作区中的链接会列出其指向但从不跟随；Agent 的数据库和 `.havn` 从不列出或发送（按名称判断：Agent 复制到别处的副本会像普通文件一样显示，因为 Agent 本来就能读取它们）；超过 50 MB 的文件不会发送；图片就地显示，其他内容均作为下载发送。变更记入审计日志 `workspace.browse.changed` 和 `agent.workspace_browse.changed`。
+
+<a id="accounts"></a>
+### 账号
+
+默认关闭。开启后，所有人都在同一个地址用用户名和密码登录 Dashboard：每个人只看得到自己的 Agent 及其聊天、记忆、技能和设置，看不到别人的。已有单点登录的公司请改用[单点登录](#multi-user-mode-behind-an-sso-proxy)：离职者的公司账号停用后即失去访问权限，双重验证也由该系统负责。一个网关只使用其中一种：两者同时开启时它不会启动。
+
+```sh
+havn login on ada                    # 在网关的主机上；或在 Dashboard 的设置页面
+havn user invite bob                 # 或在它的“账号”页面
+```
+
+两条命令都会打印一个链接，只能用一次，24 小时内有效，对方通过它自己设置密码（至少 12 个字符）。没有人可以自行注册，也没有人能看到或设置别人的密码。忘记密码的人可以再要一个链接：在**账号**页面生成，或运行 `havn login link bob`；运维者自己进不去时也用这个办法。`havn login off` 会关闭登录，让所有人退出登录，并保留账号。以上操作都立即生效，无需重启。
+
+**谁能做什么。**网关的第一个用户，也就是原有 Agent 的所有者，是它的*运维者*：他们可以在 Dashboard 上更改属于整个网关的内容（模型、媒体、提供给每个 Agent 的技能和技能规则、记忆沉淀的默认值、保护密钥、浏览工作区、机器人的策略），创建团队，并添加账号。`havn user operator bob` 可以再指定一位运维者，加上 `--remove` 则收回。其他人的权限与[使用 `trust_header`](#multi-user-mode-behind-an-sso-proxy) 时的成员相同：受其角色策略约束，Agent 的设置只能收窄它；属于网关的页面只能查看。本文中凡是说启用 `trust_header` 时只能在 config.toml 中更改的内容，Dashboard 也会拒绝运维者以外的所有人更改。任何人都不能读取别人的聊天、记忆、文件或密钥，Dashboard 也不为运维者提供这样的途径；但能给别人生成链接的人自己也能使用该链接，因此运维者必须是值得信任的人。链接被使用会留下痕迹：本人原来的密码会失效，审计日志中也有记录。把大家加入[团队](#policy)，就能让他们共用凭据并遵守同一套策略；团队管理员按登录用的用户名添加他们。
+
+**有人离开时**，在“账号”页面或用 `havn user disable bob` 停用其账号：对方会立即退出登录，无法再登录，其 Agent 会停止且不再启动，其定时任务和 webhook 在此期间也不会执行任何操作。不会删除任何内容，`havn user enable bob` 可以重新启用；其 Agent 会在下次使用时启动。
+
+**在它前面**仍需要一个带证书的代理，因为密码不能以明文经过网络，办公室的网络也不例外；网关自己拒绝监听回环以外的地址。只转发 `dashboard_listen`：`listen` 是命令行、Agent 和渠道适配器使用的端口，不要求登录，因此任何能在网关主机上使用 shell 的人都可以做任何事。把公开地址加入 config.toml 的 `allowed_origins`，加在 `havn setup` 写好的那一行里（同一个键只能出现一次），并让代理传递 `Host` 请求头：
+
+```toml
+allowed_origins = ["http://localhost:3000", "http://127.0.0.1:3000", "https://havn.example.com"]
+```
+
+```
+# Caddy
+havn.example.com {
+    reverse_proxy 127.0.0.1:3000
+}
+```
+
+```nginx
+map $http_upgrade $connection_upgrade { default upgrade; '' close; }
+server {
+    listen 443 ssl;
+    server_name havn.example.com;
+    # ssl_certificate …
+    client_max_body_size 50m;
+    location / {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_read_timeout 1h;
+    }
+}
+```
+
+密码以 Argon2id 哈希的形式保存在网关的数据库中。浏览器在 cookie 中持有一个随机令牌（`HttpOnly`、`SameSite=Lax`，经 https 时为 `Secure`），数据库只保存它的哈希；30 天未使用、本人让它退出（**你的账号**页面会列出已登录的浏览器），或本人在另一个浏览器上修改了密码时，它就会退出登录。同一个用户名输错五次密码后，之后每次尝试都要等待，最长 30 秒；本人以前登录过的浏览器除外（由另一个 cookie `havn_browser` 识别），因此一直猜密码的人无法把别人挡在自己的浏览器之外。在这种情况下，新的浏览器可以用链接登录。登录、失败的登录、链接和各项更改都记录在审计日志中（`login.*`、`user.*`），在主机上进行的也会记录，并标注 `on_host`；用不存在的用户名进行的尝试记录在网关的日志中。[备份](#backup-and-restore)包含账号及其密码的哈希，但不包含任何浏览器的登录状态和链接。
 
 <a id="multi-user-mode-behind-an-sso-proxy"></a>
 ### 在 SSO 代理之后运行多用户模式
