@@ -486,7 +486,8 @@ async fn serve() -> anyhow::Result<()> {
         registry.clone(),
         webchat_router.clone(),
         cfg.workspace_root.clone(),
-    );
+    )
+    .with_multi_user(cfg.trust_header.enabled);
     let (spawner, isolated_agent_pool, egress_proxy_pool) = select_spawner(&cfg.network)?;
     if let Some(proxies) = trusted_proxies.as_deref() {
         match &isolated_agent_pool {

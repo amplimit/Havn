@@ -490,6 +490,52 @@ mod tests {
         assert_eq!(team.name, "self-made");
     }
 
+    #[tokio::test]
+    async fn scripts_on_the_host_are_the_operator_s_to_allow() {
+        use crate::api::roles::{CreateRoleRequest, PatchRoleRequest, create, patch};
+        let f = team_fixture().await;
+        let team = f.team.to_string();
+        let policy = |scripts: bool, max_agents: u32| {
+            let mut policy = Policy {
+                max_agents,
+                ..admin_default_policy()
+            };
+            policy.permissions.can_run_wake_checks = scripts;
+            policy
+        };
+        let make = |name: &str, policy: Policy| {
+            let body = CreateRoleRequest {
+                name: name.into(),
+                policy: Some(policy),
+            };
+            create(
+                State(f.state.clone()),
+                f.admin.clone(),
+                Path(team.clone()),
+                Json(body),
+            )
+        };
+        let refused = make("ops", policy(true, 1)).await;
+        assert!(matches!(refused, Err(ApiError::Forbidden(_))));
+        let (_, Json(role)) = make("ops", policy(false, 1)).await.expect("role");
+        let change = |policy: Policy| {
+            patch(
+                State(f.state.clone()),
+                f.admin.clone(),
+                Path((team.clone(), role.id.clone())),
+                Json(PatchRoleRequest { policy }),
+            )
+        };
+        let refused = change(policy(true, 1)).await;
+        assert!(matches!(refused, Err(ApiError::Forbidden(_))));
+        // Turned on on the host, it stays while the rest is changed.
+        let id = role.id.parse().expect("id");
+        havn_db::repo::roles::set_policy(&f.state.db, id, &policy(true, 1))
+            .await
+            .expect("set");
+        assert!(change(policy(true, 2)).await.is_ok());
+    }
+
     struct TeamFixture {
         state: AppState,
         team: TeamId,

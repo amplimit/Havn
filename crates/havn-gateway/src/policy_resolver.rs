@@ -390,6 +390,8 @@ pub async fn for_session(db: &SqlitePool, agent: &Agent, multi_user: bool) -> Po
     // the one user's. Asking other agents stays off.
     if !multi_user {
         owner.permissions.can_spawn_subagents = true;
+        // Their scripts run on a host that is theirs.
+        owner.permissions.can_run_wake_checks = true;
     }
     let mut policy = match override_for(agent, &owner) {
         Some(p) if multi_user => p.clamp_to(&owner),

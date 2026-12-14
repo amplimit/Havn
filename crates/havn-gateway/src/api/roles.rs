@@ -7,7 +7,7 @@
 //! "ops-readonly").
 //!
 //! All endpoints are admin-only. Policy bodies are validated by
-//! deserialising into [`havn_core::Policy`] before write — a malformed
+//! deserialising into [`Policy`] before write — a malformed
 //! policy yields 400 with the serde error rather than landing a row
 //! that future loads will reject.
 
@@ -71,6 +71,24 @@ pub async fn list(
     Ok(Json(rows.into_iter().map(RoleView::from).collect()))
 }
 
+/// Refuses a `policy` that newly lets its members' jobs run scripts on the
+/// gateway's host: that is its operator's to give, not a team's administrator's.
+fn no_new_host_scripts(
+    state: &AppState,
+    policy: &Policy,
+    before: Option<&Policy>,
+) -> Result<(), ApiError> {
+    let had = before.is_some_and(|p| p.permissions.can_run_wake_checks);
+    if policy.permissions.can_run_wake_checks && !had && state.trusted_proxies.is_some() {
+        return Err(ApiError::Forbidden(
+            "can_run_wake_checks is turned on by the gateway's operator, on its host \
+             (`havn role set-policy`)"
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
 pub async fn create(
     State(state): State<AppState>,
     user: AuthedUser,
@@ -86,6 +104,7 @@ pub async fn create(
     // Less surprising than copying the `admin` baseline.
     let policy = req.policy.unwrap_or_default();
     policy.validate()?;
+    no_new_host_scripts(&state, &policy, None)?;
 
     let role = repo::create(
         &state.db,
@@ -132,6 +151,7 @@ pub async fn patch(
     }
 
     req.policy.validate()?;
+    no_new_host_scripts(&state, &req.policy, Some(&existing.policy))?;
     let updated = repo::set_policy(&state.db, role_id, &req.policy).await?;
     audit::record(
         &state.db,

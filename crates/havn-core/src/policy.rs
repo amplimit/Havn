@@ -387,6 +387,11 @@ pub struct Permissions {
     pub can_bind_channels: ChannelAllowance,
     pub can_spawn_subagents: bool,
     pub can_schedule_cron: bool,
+    /// Cron jobs may carry a `wake_check`, a script the gateway runs on its
+    /// host, outside every sandbox. Default off: whoever may have one run
+    /// reaches what listens on the host's loopback. On a single-user gateway
+    /// it is on unless an agent's own policy turns it off.
+    pub can_run_wake_checks: bool,
     /// Master gate for the `mcp_servers` whitelist (spec §13 Phase 3).
     /// When false the runtime skips spawning every MCP server in
     /// `policy.mcp_servers` and the `mcp__*__*` tools never reach the
@@ -469,6 +474,7 @@ impl Default for Permissions {
             can_bind_channels: ChannelAllowance::All,
             can_spawn_subagents: false,
             can_schedule_cron: true,
+            can_run_wake_checks: false,
             can_use_mcp: false,
             can_query_other_agents: false,
             can_search_web: true,
@@ -965,6 +971,7 @@ impl Policy {
                 can_bind_channels: narrow_channels(&own.can_bind_channels, &cap.can_bind_channels),
                 can_spawn_subagents: own.can_spawn_subagents && cap.can_spawn_subagents,
                 can_schedule_cron: own.can_schedule_cron && cap.can_schedule_cron,
+                can_run_wake_checks: own.can_run_wake_checks && cap.can_run_wake_checks,
                 can_use_mcp: own.can_use_mcp && cap.can_use_mcp,
                 can_query_other_agents: own.can_query_other_agents && cap.can_query_other_agents,
                 can_search_web: own.can_search_web && cap.can_search_web,
@@ -1075,6 +1082,7 @@ impl Policy {
                 can_bind_channels: widen_channels(&a.can_bind_channels, &b.can_bind_channels),
                 can_spawn_subagents: a.can_spawn_subagents || b.can_spawn_subagents,
                 can_schedule_cron: a.can_schedule_cron || b.can_schedule_cron,
+                can_run_wake_checks: a.can_run_wake_checks || b.can_run_wake_checks,
                 can_use_mcp: a.can_use_mcp || b.can_use_mcp,
                 can_query_other_agents: a.can_query_other_agents || b.can_query_other_agents,
                 can_search_web: a.can_search_web || b.can_search_web,

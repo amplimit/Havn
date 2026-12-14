@@ -96,6 +96,8 @@ pub struct CronScheduler {
     /// gateway's UID; a warning was logged at startup either way.
     wakecheck_creds: Option<WakeCheckCreds>,
     allow_unisolated_wakecheck: bool,
+    /// A proxy says who is calling (`trust_header`).
+    multi_user: bool,
     /// Runs sent to an agent and not yet answered, keyed by `run_id`.
     pending: Arc<Mutex<HashMap<String, PendingRun>>>,
     /// The day each job last told its conversation that a run failed.
@@ -139,6 +141,7 @@ impl CronScheduler {
             wake_semaphore: Arc::new(Semaphore::new(WAKE_CHECK_CONCURRENCY)),
             wakecheck_creds,
             allow_unisolated_wakecheck,
+            multi_user: false,
             pending: Arc::new(Mutex::new(HashMap::new())),
             failure_notices: Arc::new(Mutex::new(HashMap::new())),
         }
@@ -292,7 +295,9 @@ impl CronScheduler {
         let job_id = job.id;
 
         // 1. Optional wake check.
-        if let Some(script) = &job.wake_check {
+        if let Some(script) = &job.wake_check
+            && self.may_run_wake_check(&job).await
+        {
             let wake = self.run_wake_check(script).await;
             if !wake {
                 debug!(%job_id, "wake_check returned skip; recording skipped run");
@@ -341,6 +346,37 @@ impl CronScheduler {
             warn!(%job_id, error = %e, "advance_after_run failed");
         }
         debug!(%job_id, %agent_id, "cron tick dispatched");
+    }
+
+    /// For whom the scheduler runs, where a proxy says who is calling.
+    #[must_use]
+    pub fn with_multi_user(mut self, multi_user: bool) -> Self {
+        self.multi_user = multi_user;
+        self
+    }
+
+    /// Whether the policy of the job's agent lets its script run, now: it may
+    /// not have when the job was made, or not any more. Without it the job
+    /// runs as one that has none.
+    async fn may_run_wake_check(&self, job: &CronJob) -> bool {
+        let agent = match havn_db::repo::agents::find_by_id(&self.db, job.agent_id).await {
+            Ok(Some(agent)) => agent,
+            Ok(None) => return false,
+            Err(e) => {
+                warn!(job_id = %job.id, error = %e, "could not read whose a wake-check is; not run");
+                return false;
+            }
+        };
+        let policy = crate::policy_resolver::for_session(&self.db, &agent, self.multi_user).await;
+        let may = policy.permissions.can_run_wake_checks;
+        if !may {
+            debug!(
+                job_id = %job.id,
+                agent_id = %job.agent_id,
+                "wake-check not run (can_run_wake_checks=false); waking"
+            );
+        }
+        may
     }
 
     /// Run a wake-check script gateway-side. Fails open: timeout, non-zero
@@ -805,6 +841,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_wake_check_runs_only_where_the_policy_lets_it() {
+        let db = havn_db::connect_in_memory().await.expect("db");
+        let owner = havn_db::repo::users::ensure_default(&db)
+            .await
+            .expect("owner");
+        let agent = havn_db::repo::agents::create(
+            &db,
+            havn_db::repo::agents::NewAgent {
+                owner_id: owner.id,
+                team_id: None,
+                name: "a",
+                config: serde_json::json!({}),
+            },
+        )
+        .await
+        .expect("agent");
+        let marker = std::env::temp_dir().join(format!("havn-wake-{}", uuid::Uuid::now_v7()));
+        let script = format!(
+            "touch {}; echo '{{\"wakeAgent\": false}}'",
+            marker.display()
+        );
+        let job = havn_db::repo::cron::create(
+            &db,
+            havn_db::repo::cron::NewCronJob {
+                chat: None,
+                agent_id: agent.id,
+                name: "j",
+                prompt: "p",
+                schedule: &havn_db::repo::cron::Schedule::Interval { seconds: 60 },
+                next_run_at: Utc::now(),
+                wake_check: Some(&script),
+                deliver: "broadcast",
+                enabled_toolsets: &[],
+            },
+        )
+        .await
+        .expect("job");
+        // Made before its owner was a member among others.
+        let s = make_scheduler(db.clone()).with_multi_user(true);
+        s.dispatch(job.clone(), Utc::now()).await;
+        assert!(!marker.exists(), "not run for a member");
+        let s = make_scheduler(db);
+        s.dispatch(job, Utc::now()).await;
+        assert!(marker.exists(), "run for who has the host");
+        let _ = std::fs::remove_file(&marker);
+    }
+
+    #[tokio::test]
     async fn wake_check_is_not_executed_without_isolation() {
         let pool = havn_db::connect_in_memory().await.expect("db");
         let mut s = make_scheduler(pool);
@@ -981,9 +1065,9 @@ mod tests {
         )
         .await
         .expect("agent");
-        let job = cron::create(
+        let job = havn_db::repo::cron::create(
             pool,
-            cron::NewCronJob {
+            havn_db::repo::cron::NewCronJob {
                 chat: None,
                 agent_id: agent.id,
                 name: "j",
@@ -1078,9 +1162,9 @@ mod tests {
 
         // A reminder run now is done: it does not run again at its time.
         let at = Utc::now() + chrono::Duration::hours(1);
-        let one = cron::create(
+        let one = havn_db::repo::cron::create(
             &pool,
-            cron::NewCronJob {
+            havn_db::repo::cron::NewCronJob {
                 chat: None,
                 agent_id,
                 name: "r",
