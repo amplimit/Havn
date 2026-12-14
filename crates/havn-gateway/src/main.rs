@@ -4,6 +4,7 @@
 mod admin_rpc;
 mod agent_files;
 mod agent_registry;
+mod agent_requests;
 mod agent_socket;
 mod api;
 mod audit;
@@ -31,7 +32,6 @@ mod office;
 mod outbox;
 mod perm;
 mod policy_resolver;
-mod query_broker;
 mod reload;
 mod schedule;
 mod secrets;
@@ -559,7 +559,6 @@ async fn serve() -> anyhow::Result<()> {
     );
 
     let admin_rpc = admin_rpc::AdminRpc::new();
-    let query_broker = query_broker::QueryBroker::new();
     let start_locks = Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new()));
     for (provider, url) in &cfg.llm.base_url {
         info!(provider = %provider, url = %url, "provider calls go to [llm.base_url]");
@@ -716,7 +715,18 @@ async fn serve() -> anyhow::Result<()> {
         channels: reload_handles.channels.clone(),
         cron_scheduler: cron_scheduler.clone(),
         admin_rpc,
-        query_broker,
+        agent_requests: agent_requests::Requests::default(),
+        start: {
+            let state = state.clone();
+            Arc::new(move |user, agent| {
+                let state = state.clone();
+                Box::pin(async move {
+                    api::agents::ensure_running(&state, user, agent)
+                        .await
+                        .map_err(|e| e.to_string())
+                })
+            })
+        },
         multi_user: cfg.trust_header.enabled,
         reply_streams: agent_socket::ReplyStreams::default(),
         chat_replies: agent_socket::ChatReplies::default(),

@@ -50,6 +50,13 @@ tokio::task_local! {
     pub static REFUSED: std::sync::Arc<crate::approvals::Refused>;
 }
 
+/// Whether the turn answers another agent (issue #460).
+pub fn for_an_agent() -> bool {
+    CONVERSATION
+        .try_with(|id| id.starts_with(havn_proto::AGENT_CONVERSATION))
+        .unwrap_or(false)
+}
+
 pub struct GatewayTool {
     spec: GatewayToolSpec,
     pending: PendingGatewayCalls,
@@ -66,6 +73,23 @@ impl GatewayTool {
             spec,
             pending,
             writer_tx,
+        }
+    }
+}
+
+/// Tells the gateway its call is no longer waited for, when dropped before
+/// the answer came.
+struct Waits<'a> {
+    writer_tx: &'a mpsc::Sender<AgentToGateway>,
+    request_id: Option<String>,
+}
+
+impl Drop for Waits<'_> {
+    fn drop(&mut self) {
+        if let Some(request_id) = self.request_id.take() {
+            let _ = self
+                .writer_tx
+                .try_send(AgentToGateway::GatewayToolCancel { request_id });
         }
     }
 }
@@ -119,13 +143,20 @@ impl Tool for GatewayTool {
         if self.writer_tx.send(frame).await.is_err() {
             return ToolResult::Error("the gateway connection is closed".into());
         }
+        let mut waits = Waits {
+            writer_tx: &self.writer_tx,
+            request_id: Some(request_id),
+        };
         let limit = self
             .spec
             .timeout_secs
             .map_or(CALL_TIMEOUT, Duration::from_secs)
             .min(MOST_TIMEOUT);
         let result = match tokio::time::timeout(limit, rx).await {
-            Ok(Ok(result)) => result,
+            Ok(Ok(result)) => {
+                waits.request_id = None;
+                result
+            }
             Ok(Err(_)) => return ToolResult::Error("the gateway connection is closed".into()),
             Err(_) => {
                 return ToolResult::Error(format!(
@@ -253,8 +284,12 @@ mod tests {
             _ = &mut call => panic!("no reply was sent"),
             frame = writer_rx.recv() => assert!(frame.is_some()),
         }
-        assert_eq!(pending.lock().await.len(), 1);
+        let id = pending.lock().await.keys().next().cloned().expect("waits");
         drop(call);
         assert!(pending.lock().await.is_empty());
+        match writer_rx.try_recv().expect("the gateway is told") {
+            AgentToGateway::GatewayToolCancel { request_id } => assert_eq!(request_id, id),
+            other => panic!("unexpected {other:?}"),
+        }
     }
 }

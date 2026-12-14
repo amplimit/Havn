@@ -294,8 +294,9 @@ const agentSettings = {
     subagentsAbout:
       "Agent 可以把工作拆成同时运行的任务，每个任务使用它选择的模型和思考强度，可带上或不带此前的聊天内容。它们显示在聊天的步骤中，而不是单独的聊天。每个任务都会产生模型调用。",
     subagentsLocked: "你的角色关闭了子 Agent；团队管理员可以开启。",
-    queriesLabel: "询问你的其他 Agent",
-    queriesAbout: "Agent 可以向你的另一个 Agent 提问并使用其回答。另一个 Agent 用它自己的记忆、工具和模型来回答。",
+    queriesLabel: "与你的其他 Agent 互相询问",
+    queriesAbout:
+      "你让它去问，或者另一个 Agent 有它缺的东西时，这个 Agent 可以按名字去问你的另一个 Agent，也可以被它们问。被问的一方用它自己的记忆、文件、工具和模型来回答，并在它的聊天列表里显示问了什么。关闭后，这个 Agent 既不问别的 Agent，也不会被问：不想让它和其他 Agent 来往时就关掉。",
     queriesLocked: "你的角色不允许 Agent 互相询问；团队管理员可以允许。",
   },
   approvals: {

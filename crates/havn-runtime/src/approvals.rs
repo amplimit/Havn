@@ -2,7 +2,7 @@
 //! that matches pauses the call: the runtime sends an [`ApprovalRequest`]
 //! with the call's whole input, the gateway asks the agent's owner, and
 //! their [`ApprovalDecision`] lets the call run or refuses it. With no one
-//! to ask (a scheduled run, a heartbeat, another agent's query), an input
+//! to ask (a scheduled run, a heartbeat), an input
 //! too long to show, or no answer in time, the call is refused.
 //!
 //! In a conversation that is not the owner's (issue #255), a tool that
@@ -125,12 +125,11 @@ pub async fn guarded(
         return ToolResult::Error(lang.pick(
             format!(
                 "{tool} was not run: in a conversation that is not your owner's it needs their \
-                 approval, and no one can be asked here (another agent's question, or a task \
-                 someone else scheduled)"
+                 approval, and no one can be asked here (a task someone else scheduled)"
             ),
             format!(
-                "{tool} 没有运行：在不是所有者的对话里，它需要所有者批准，而这里没有人能问（另一个 \
-                 agent 的询问，或者别人建的定时任务）"
+                "{tool} 没有运行：在不是所有者的对话里，它需要所有者批准，而这里没有人能问（别人建的\
+                 定时任务）"
             ),
         ));
     };
@@ -419,8 +418,8 @@ impl Approvals {
     ) -> Result<(), String> {
         let Some(channel_id) = conversation else {
             return Err(
-                "it needs approval, and no one can be asked here (a scheduled run, \
-                        a heartbeat or another agent's query)"
+                "it needs approval, and no one can be asked here (a scheduled run or \
+                        a heartbeat)"
                     .into(),
             );
         };

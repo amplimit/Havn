@@ -2795,7 +2795,6 @@ async fn ask(
             "system": system,
             "thinking": "off",
         }),
-        billing_user_id: None,
         reply: None,
     };
     let response = crate::tool_loop::request_llm(&dreamer.writer_tx, &dreamer.pending, req).await?;

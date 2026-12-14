@@ -769,6 +769,8 @@ function Chat({ id }: { id: string }) {
             // The reply still runs; it waits for this answer. Requests are
             // sent again to a reconnecting tab, so keep one card per id.
             setApprovals((prev) => (prev.some((a) => a.id === msg.id) ? prev : [...prev, msg]));
+            // Its chat may be new: the card names who asked by it.
+            if (msg.conversation?.startsWith(FROM_AGENT)) void refreshChats();
             return;
           }
           if (
@@ -1804,7 +1806,13 @@ function Chat({ id }: { id: string }) {
                   {a.conversation && (
                     <span style={{ color: "var(--color-body)" }}>
                       {" "}
-                      {t("approval.inConversation", { conversation: a.conversation })}
+                      {a.conversation.startsWith(FROM_AGENT)
+                        ? t("approval.forAgent", {
+                            agent:
+                              channelChats.find((c) => c.scope === a.conversation)?.sender_id ||
+                              t("approval.someAgent"),
+                          })
+                        : t("approval.inConversation", { conversation: a.conversation })}
                     </span>
                   )}
                 </p>
@@ -1897,10 +1905,14 @@ function Chat({ id }: { id: string }) {
 
         {/* Composer; a channel chat continues in its app, or moves here */}
         {scope ? (
-          <ChannelChatBar
-            channel={channelChats.find((c) => c.id === chat && c.scope === scope)?.channel ?? t("channel.someApp")}
-            onMove={continueOnWeb}
-          />
+          (() => {
+            const shown = channelChats.find((c) => c.id === chat && c.scope === scope);
+            return shown?.channel === OTHER_AGENT ? (
+              <AgentChatBar agent={shown.sender_id} />
+            ) : (
+              <ChannelChatBar channel={shown?.channel ?? t("channel.someApp")} onMove={continueOnWeb} />
+            );
+          })()
         ) : (
         <Composer
           agentId={id}
@@ -1926,6 +1938,26 @@ function Chat({ id }: { id: string }) {
             message, so the composer moves from the middle to the foot. */}
         <div aria-hidden="true" className="composer-room" style={{ flexGrow: fresh ? 1.3 : 0 }} />
       </div>
+    </div>
+  );
+}
+
+/** The channel of a chat with another agent (issue #460). */
+const OTHER_AGENT = "agent";
+/** How the scope of one starts. */
+const FROM_AGENT = "from-agent:";
+
+/** In place of the composer for a chat with another agent, which is read here. */
+function AgentChatBar({ agent }: { agent: string }) {
+  const t = useTranslations("agentChat");
+  return (
+    <div
+      className="border-t px-4 py-4 text-sm sm:px-8"
+      style={{ borderColor: "var(--color-border-default)", color: "var(--color-body)" }}
+      role="region"
+      aria-label={t("otherAgent.region")}
+    >
+      <p>{t("otherAgent.lives", { agent: agent || t("otherAgent.deleted") })}</p>
     </div>
   );
 }
@@ -2115,33 +2147,52 @@ function ChatList({
             </li>
           )}
         </ul>
-        {channelChats.length > 0 && (
-          <>
-            <p className="mt-4 px-2 pb-1 text-xs" style={{ color: "var(--color-body)" }}>
-              {t("list.inApps")}
-            </p>
-            <ul className="flex flex-col gap-0.5" aria-label={t("list.inAppsLabel")}>
-              {channelChats.map((c) => {
-                const on = currentChannel?.chat === c.id && currentChannel.scope === c.scope;
-                const title = c.title || t("untitled");
-                return (
-                  <li key={`${c.scope}/${c.id}`} className="flex items-center gap-1.5 rounded" style={itemStyle(on)}>
-                    <button
-                      type="button"
-                      className="min-w-0 flex-1 truncate px-2 py-1.5 text-left text-sm"
-                      onClick={() => onOpenChannel(c)}
-                      aria-current={on ? "true" : undefined}
-                      title={t("list.channelTitle", { title, app: appName(c.channel) })}
-                    >
-                      {title}
-                    </button>
-                    <span className="pill pill-stopped mr-1.5 shrink-0 text-xs">{appName(c.channel)}</span>
-                  </li>
-                );
-              })}
-            </ul>
-          </>
-        )}
+        {[
+          {
+            key: "agents",
+            heading: t("list.fromAgents"),
+            label: t("list.fromAgentsLabel"),
+            rows: channelChats.filter((c) => c.channel === OTHER_AGENT),
+          },
+          {
+            key: "apps",
+            heading: t("list.inApps"),
+            label: t("list.inAppsLabel"),
+            rows: channelChats.filter((c) => c.channel !== OTHER_AGENT),
+          },
+        ]
+          .filter((group) => group.rows.length > 0)
+          .map((group) => (
+            <div key={group.key}>
+              <p className="mt-4 px-2 pb-1 text-xs" style={{ color: "var(--color-body)" }}>
+                {group.heading}
+              </p>
+              <ul className="flex flex-col gap-0.5" aria-label={group.label}>
+                {group.rows.map((c) => {
+                  const on = currentChannel?.chat === c.id && currentChannel.scope === c.scope;
+                  const title = c.title || t("untitled");
+                  const from =
+                    c.channel === OTHER_AGENT ? c.sender_id || t("otherAgent.deleted") : appName(c.channel);
+                  return (
+                    <li key={`${c.scope}/${c.id}`} className="flex items-center gap-1.5 rounded" style={itemStyle(on)}>
+                      <button
+                        type="button"
+                        className="min-w-0 flex-1 truncate px-2 py-1.5 text-left text-sm"
+                        onClick={() => onOpenChannel(c)}
+                        aria-current={on ? "true" : undefined}
+                        title={t("list.channelTitle", { title, app: from })}
+                      >
+                        {title}
+                      </button>
+                      <span className="pill pill-stopped mr-1.5 max-w-24 shrink-0 truncate text-xs" title={from}>
+                        {from}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          ))}
       </nav>
       )}
     </aside>

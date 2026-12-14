@@ -125,6 +125,20 @@ impl KnownUrls {
         self.insert(agent, vec![url_key(url)]);
     }
 
+    /// Record for `to` the URLs in `text`, which `from` wrote to it, that
+    /// `from` may read itself (issue #460).
+    pub fn share(&self, from: AgentId, to: AgentId, text: &str) {
+        for url in urls_in(&unescape(text))
+            .iter()
+            .filter_map(|raw| normalize(raw).ok())
+            .take(MAX_LINKS_PER_TEXT)
+        {
+            if self.contains(from, &url) {
+                self.record(to, &url);
+            }
+        }
+    }
+
     fn insert(&self, agent: AgentId, keys: Vec<String>) {
         if keys.is_empty() {
             return;

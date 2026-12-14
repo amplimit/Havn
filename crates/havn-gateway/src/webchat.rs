@@ -310,6 +310,15 @@ impl WebChatRouter {
             .collect()
     }
 
+    /// The tool whose approval conversation `channel_id` of `agent_id` waits
+    /// for, if it waits for one.
+    pub fn approval_waiting_in(&self, agent_id: AgentId, channel_id: &str) -> Option<String> {
+        self.pending_approvals(agent_id)
+            .into_iter()
+            .find(|request| request.channel_id == channel_id)
+            .map(|request| request.tool)
+    }
+
     /// Keep `request` and show it to every tab of `agent_id`. False, and
     /// not kept, when the agent already has [`MAX_PENDING_APPROVALS`]
     /// waiting or the id is taken.

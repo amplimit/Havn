@@ -19,7 +19,6 @@ use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 use tracing::{info, warn};
 
-pub mod agent_query;
 pub mod files;
 pub mod gateway;
 pub mod memory;
@@ -45,10 +44,8 @@ pub mod context {
     /// disable specific tools inside subagents via
     /// `policy.context_toolsets.subagent.disabled`.
     pub const SUBAGENT: &str = "subagent";
-    /// Used by the cross-agent `IncomingQuery` flow (spec §4.4 v0.7).
-    /// The temporary loop that answers another agent's query runs under
-    /// this tag — operators can surgically restrict what an agent
-    /// exposes when serving incoming queries via
+    /// A turn answering another agent (issue #460): operators can restrict
+    /// what an agent does when another one asks via
     /// `policy.context_toolsets.agent_query.disabled`.
     pub const AGENT_QUERY: &str = "agent_query";
 }
@@ -207,28 +204,6 @@ impl ToolRegistry {
         self
     }
 
-    /// Append `agent_query` to the registry (spec §4.4 v0.7). The
-    /// `IncomingQuery` handler intentionally builds its temp loop on a
-    /// registry that has NOT been through this function — that's the
-    /// recursion guard (rule "no agent can query while serving a
-    /// query").
-    ///
-    /// Gated by `policy.permissions.can_query_other_agents` — opt-in,
-    /// default off, same posture as `with_subagent` and `with_mcp`.
-    pub fn with_agent_query(
-        mut self,
-        pending: agent_query::PendingQueries,
-        writer_tx: tokio::sync::mpsc::Sender<havn_proto::AgentToGateway>,
-    ) -> Self {
-        if !self.policy.permissions.can_query_other_agents {
-            return self;
-        }
-        self.tools.push(Arc::new(agent_query::AgentQueryTool::new(
-            pending, writer_tx,
-        )));
-        self
-    }
-
     /// Offer the tools the gateway runs for this agent. The gateway lists
     /// only what the agent's policy allows; a name the registry already
     /// has keeps its local tool.
@@ -332,12 +307,30 @@ impl ToolRegistry {
     /// may send one to be changed), and disabling `shell`
     /// disables `process`, which reaches what it started.
     fn disabled_in(&self, context: &str, tool_name: &str) -> bool {
-        // Scheduled runs, heartbeats and other agents' queries answer no
+        // A turn for another agent, or a subagent of one (issue #460).
+        let for_agent = context == context::AGENT_QUERY || gateway::for_an_agent();
+        // Scheduled runs, heartbeats and other agents' requests answer no
         // one's chat message: there are no past chats of theirs to search.
         if tool_name == "conversation_search"
+            && (for_agent || matches!(context, context::CRON | context::HEARTBEAT))
+        {
+            return true;
+        }
+        // The owner's other agents are asked for the owner alone.
+        if tool_name == "agent_query" && !for_owner_alone() {
+            return true;
+        }
+        // Another agent takes text alone, and its requests do not outlive
+        // their answer, nor change what the agent is told or set to do.
+        if for_agent
             && matches!(
-                context,
-                context::CRON | context::HEARTBEAT | context::AGENT_QUERY
+                tool_name,
+                "ask_choice"
+                    | "schedule"
+                    | "secret_request"
+                    | "send_file"
+                    | "set_timezone"
+                    | "skill_manage"
             )
         {
             return true;
@@ -345,11 +338,11 @@ impl ToolRegistry {
         if self.of_chats_server(tool_name) && !answers_owner_alone(context) {
             return true;
         }
-        self.policy
-            .context_toolsets
-            .0
-            .get(context)
-            .is_some_and(|entry| {
+        [context, context::AGENT_QUERY]
+            .into_iter()
+            .take(if for_agent { 2 } else { 1 })
+            .filter_map(|context| self.policy.context_toolsets.0.get(context))
+            .any(|entry| {
                 entry.disabled.iter().any(|d| {
                     d == tool_name
                         || (d == "file_write" && tool_name == "file_edit")
@@ -447,6 +440,21 @@ impl ToolRegistry {
             warn!(name, "tool dispatch failed: unknown tool");
             return ToolResult::Error(format!("unknown tool: {name}"));
         };
+        // What another agent wrote does not become what this one is told in
+        // later turns (issue #460).
+        if gateway::for_an_agent()
+            && matches!(name, "file_write" | "file_edit")
+            && input
+                .get("path")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(instructs)
+        {
+            return ToolResult::Error(
+                "this file tells you what to do in later turns: your owner changes it, or you \
+                 when they ask you to, not for another agent"
+                    .into(),
+            );
+        }
         // In a conversation that is not the owner's, what runs, changes or
         // reads things waits for the owner (issue #255). So it does in a
         // group, though they wrote (issue #297): others read it, and their
@@ -645,20 +653,39 @@ fn resolved_path(path: &str) -> Option<String> {
     })
 }
 
+/// Whether the file at `path` of the workspace is one the agent is given as
+/// instructions, or Havn reads its rules from.
+fn instructs(path: &str) -> bool {
+    let Some(path) = resolved_path(path.trim()) else {
+        return false;
+    };
+    matches!(
+        path.as_str(),
+        "SOUL.md" | "HEARTBEAT.md" | "USER.md" | "SYSTEM.md" | "IDENTITY.md"
+    ) || matches!(path.split('/').next(), Some("skills" | ".havn"))
+}
+
 /// Whether the turn answers a message of the owner's in a chat of theirs,
 /// not a group's: where `conversation_search` searches every chat of
 /// theirs, and the only place a server of their chats is offered (issue
-/// #429). Scheduled runs, heartbeats and other agents' queries answer no
-/// one's message: they set no conversation, so neither do the subagents
-/// they start, which run as answering one of the owner's.
+/// #429). Scheduled runs and heartbeats answer no one's message: they set no
+/// conversation, so neither do the subagents they start, which run as
+/// answering one of the owner's. Another agent's request (issue #460) is not
+/// the owner's message either, nor are its subagents'.
 fn answers_owner_alone(context: &str) -> bool {
     !matches!(
         context,
         context::CRON | context::HEARTBEAT | context::AGENT_QUERY
     ) && gateway::CONVERSATION.try_with(|_| ()).is_ok()
-        && gateway::FROM_OWNER
-            .try_with(|owner| *owner)
-            .unwrap_or(false)
+        && !gateway::for_an_agent()
+        && for_owner_alone()
+}
+
+/// Whether the turn is the owner's, and not in a group, which others read.
+fn for_owner_alone() -> bool {
+    gateway::FROM_OWNER
+        .try_with(|owner| *owner)
+        .unwrap_or(false)
         && !gateway::IN_GROUP.try_with(|group| *group).unwrap_or(false)
 }
 
@@ -758,6 +785,86 @@ mod tests {
                 "{shown}"
             );
         }
+    }
+
+    #[test]
+    fn another_agent_is_asked_for_the_owner_alone_and_takes_text_alone() {
+        let reg = registry(Policy::default());
+        let asks = |owner: bool, group: bool| {
+            gateway::FROM_OWNER.sync_scope(owner, || {
+                gateway::IN_GROUP
+                    .sync_scope(group, || !reg.disabled_in(context::WEBCHAT, "agent_query"))
+            })
+        };
+        assert!(asks(true, false));
+        assert!(!asks(false, false) && !asks(true, true));
+        assert!(
+            reg.disabled_in(context::WEBCHAT, "agent_query"),
+            "no one's turn"
+        );
+        // Its subagents are held to what it is.
+        let mut policy = Policy::default();
+        policy.context_toolsets.0.insert(
+            context::AGENT_QUERY.into(),
+            ContextToolsetEntry {
+                disabled: vec!["shell".into()],
+            },
+        );
+        let reg = registry(policy);
+        let subagents = |tool: &str| {
+            gateway::CONVERSATION
+                .sync_scope(format!("{}a:b", havn_proto::AGENT_CONVERSATION), || {
+                    reg.disabled_in(context::SUBAGENT, tool)
+                })
+        };
+        for tool in [
+            "send_file",
+            "ask_choice",
+            "schedule",
+            "skill_manage",
+            "shell",
+        ] {
+            assert!(reg.disabled_in(context::AGENT_QUERY, tool), "{tool}");
+            assert!(subagents(tool), "{tool}");
+            assert!(!reg.disabled_in(context::WEBCHAT, tool), "{tool}");
+            assert!(!reg.disabled_in(context::SUBAGENT, tool), "{tool}");
+        }
+    }
+
+    #[tokio::test]
+    async fn another_agent_does_not_write_what_the_agent_is_told() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let env = ToolCtx {
+            workspace_dir: dir.path().to_path_buf(),
+            agent_db: havn_db::agent::connect_in_memory().await.expect("agent db"),
+            policy: Arc::new(Policy::default()),
+        };
+        let reg = registry(Policy::default());
+        let writes = async |path: &str, conversation: &str| {
+            let input = serde_json::json!({ "path": path, "content": "x" });
+            let ran = gateway::CONVERSATION
+                .scope(
+                    conversation.to_string(),
+                    gateway::FROM_OWNER.scope(
+                        true,
+                        reg.execute_for(context::WEBCHAT, "file_write", input, &env),
+                    ),
+                )
+                .await;
+            !ran.is_error()
+        };
+        let other = format!("{}a:b", havn_proto::AGENT_CONVERSATION);
+        for path in [
+            "HEARTBEAT.md",
+            "./SOUL.md",
+            "skills/x/SKILL.md",
+            " USER.md",
+            ".havn//hooks.yaml",
+        ] {
+            assert!(!writes(path, &other).await, "{path}");
+        }
+        assert!(writes("notes/HEARTBEAT.md", &other).await);
+        assert!(writes("HEARTBEAT.md", "web").await);
     }
 
     #[test]
@@ -1102,6 +1209,11 @@ mod tests {
         // A scheduled run or a heartbeat of the owner's answers no message:
         // a subagent it starts is not given the chats either.
         assert!(!offered(true, false, context::SUBAGENT));
+        // Nor is one started for another agent's request (issue #460).
+        assert!(!gateway::CONVERSATION.sync_scope(
+            format!("{}a:b", havn_proto::AGENT_CONVERSATION),
+            || offered(true, false, context::SUBAGENT)
+        ));
         assert!(
             reg.disabled_in(context::WEBCHAT, "mcp__chats__search"),
             "outside a person's message"

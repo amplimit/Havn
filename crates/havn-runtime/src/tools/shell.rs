@@ -103,8 +103,12 @@ impl Tool for ShellTool {
             .and_then(Value::as_bool)
             .unwrap_or(false);
         // What ends a background command: the stop of the turn that started
-        // it. A heartbeat, a cron job or another agent's question has none.
-        let stop = crate::tool_loop::TURN_STOP.try_with(Clone::clone).ok();
+        // it. A heartbeat or a cron job has none, and nothing outlives the
+        // answer to another agent (issue #460).
+        let stop = crate::tool_loop::TURN_STOP
+            .try_with(Clone::clone)
+            .ok()
+            .filter(|_| !super::gateway::for_an_agent());
         if background && stop.is_none() {
             return ToolResult::Error(
                 "background commands are for conversations, whose stop ends them; run it in \
@@ -868,6 +872,33 @@ mod tests {
             .execute(&ctx, json!({"action": "wait", "id": id, "seconds": 5}))
             .await;
         assert!(waited.text().contains("ended"), "{}", waited.text());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_turn_for_another_agent_leaves_nothing_running() {
+        let ctx = ctx().await;
+        let run = async |input: Value| {
+            crate::tools::gateway::CONVERSATION
+                .scope(
+                    format!("{}a:b", havn_proto::AGENT_CONVERSATION),
+                    crate::tool_loop::TURN_STOP.scope(
+                        tokio_util::sync::CancellationToken::new(),
+                        ShellTool.execute(&ctx, input),
+                    ),
+                )
+                .await
+        };
+        let refused = run(json!({"command": "echo x", "background": true})).await;
+        assert!(refused.is_error(), "{}", refused.text());
+        let left = run(json!({"command": "(sleep 1; echo late > late) & echo left"})).await;
+        assert!(
+            !left.text().contains("background process"),
+            "{}",
+            left.text()
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        assert!(!ctx.workspace_dir.join("late").exists());
     }
 
     #[tokio::test]

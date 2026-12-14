@@ -28,6 +28,8 @@ struct Running {
     scope: String,
     stop: CancellationToken,
     queue: VecDeque<InboundMessage>,
+    /// [`InboundMessage::answers`] of the message being answered.
+    answers: Option<String>,
     /// When the running turn came off the queue, if it did.
     dequeued_at: Option<Instant>,
 }
@@ -48,6 +50,8 @@ pub enum Admitted {
     Full {
         channel_id: String,
         conversation: Option<String>,
+        /// [`InboundMessage::answers`].
+        answers: Option<String>,
     },
 }
 
@@ -67,6 +71,7 @@ impl Turns {
             Some(turn) if turn.queue.len() >= MAX_QUEUED => Admitted::Full {
                 channel_id: msg.channel_id,
                 conversation: msg.conversation,
+                answers: msg.answers,
             },
             Some(turn) => {
                 let (channel_id, channel) = (msg.channel_id.clone(), msg.channel.clone());
@@ -87,6 +92,7 @@ impl Turns {
                         scope: msg.channel_id.clone(),
                         stop: stop.clone(),
                         queue: VecDeque::new(),
+                        answers: msg.answers.clone(),
                         dequeued_at: None,
                     },
                 );
@@ -104,6 +110,7 @@ impl Turns {
             Some(msg) => {
                 turn.stop = CancellationToken::new();
                 turn.dequeued_at = Some(Instant::now());
+                turn.answers.clone_from(&msg.answers);
                 Some((msg, turn.stop.clone()))
             }
             None => {
@@ -135,6 +142,27 @@ impl Turns {
             }
             None => false,
         }
+    }
+
+    /// Drop request `id` of another agent's (issue #460) from the queue it
+    /// waits in, and, with `stop`, stop the turn that answers it; false when
+    /// it was neither.
+    pub fn withdraw(&self, id: &str, stop: bool) -> bool {
+        let its = |answers: &Option<String>| answers.as_deref() == Some(id);
+        self.lock()
+            .iter_mut()
+            .filter(|(_, turn)| turn.scope.starts_with(havn_proto::AGENT_CONVERSATION))
+            .any(|(_, turn)| {
+                if its(&turn.answers) {
+                    if stop {
+                        turn.stop.cancel();
+                    }
+                    return stop;
+                }
+                let queued = turn.queue.len();
+                turn.queue.retain(|msg| !its(&msg.answers));
+                turn.queue.len() < queued
+            })
     }
 
     /// Stop the running turns of every chat of conversation `scope`, as
@@ -240,6 +268,33 @@ mod tests {
         // `/stop` in the conversation stops each of its chats.
         assert!(turns.stop_scope("c"));
         assert!(!turns.stop_scope("other"));
+    }
+
+    #[test]
+    fn a_request_no_one_waits_for_is_withdrawn_and_no_other() {
+        let turns = Turns::default();
+        let scope = format!("{}a:b", havn_proto::AGENT_CONVERSATION);
+        let asked = |id: &str| {
+            let mut asked = msg(&scope, id);
+            asked.answers = Some(id.into());
+            asked
+        };
+        let Admitted::Start(_, first) = turns.admit(asked("1")) else {
+            panic!("the first runs");
+        };
+        for id in ["2", "3", "4"] {
+            assert!(matches!(turns.admit(asked(id)), Admitted::Queued { .. }));
+        }
+        assert!(turns.withdraw("2", false), "dropped from the queue");
+        assert!(turns.withdraw("3", true));
+        assert!(!turns.withdraw("1", false), "what runs goes on");
+        assert!(!first.is_cancelled());
+        assert!(turns.withdraw("1", true));
+        assert!(first.is_cancelled());
+        let (next, stop) = turns.next(&scope).expect("the fourth");
+        assert_eq!(text(&next), "4");
+        assert!(!turns.withdraw("1", true), "answered already");
+        assert!(turns.withdraw("4", true) && stop.is_cancelled());
     }
 
     #[test]

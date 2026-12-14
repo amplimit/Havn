@@ -1136,7 +1136,10 @@ export type PolicyChange = {
 /** One sender of one of an agent's bots. */
 export type SenderRef = { channel: string; account_id: string; sender_id: string; group?: boolean };
 
-/** One of the caller's chats with an agent in a chat app they linked (issue #184). */
+/** One of the caller's chats with an agent in a chat app they linked (issue
+ *  #184), or, with channel "agent", one of the agent's with another agent of
+ *  theirs (issue #460): its id and name are the account and the sender, the
+ *  name empty once it is deleted. */
 export type ChannelChat = ChatSummary & {
   channel: string;
   account_id: string;

@@ -36,7 +36,9 @@ pub use codec::{FrameError, read_frame, write_frame};
 /// 0.14.0: `ChangedFiles`, `RestoreFiles` and `Restores` (issue #441), and
 /// `Welcome.shared_skills` (issue #447), and `GatewayToolSpec.timeout_secs`
 /// and the gateway tool `generate_image` (issue #443).
-pub const PROTOCOL_VERSION: &str = "0.14.0";
+/// 0.15.0: the gateway runs `agent_query`, and what it asks an agent comes as
+/// a message of an [`AGENT_CONVERSATION`] (issue #460).
+pub const PROTOCOL_VERSION: &str = "0.15.0";
 
 /// How often a runtime sends [`AgentToGateway::LivenessPing`] once it is
 /// up. The gateway restarts an agent that stays connected but silent for
@@ -79,17 +81,6 @@ pub enum AgentToGateway {
     SkillPinResponse(SkillPinResponse),
     /// Reply to a [`GatewayToAgent::DataRequest`].
     DataResponse(DataResponse),
-    /// Caller-side initiation of a cross-agent query (spec §4.4 v0.7).
-    /// The gateway routes this to `target_agent_id`, which must be owned
-    /// by the same user. Replies arrive as
-    /// [`GatewayToAgent::AgentQueryResult`] with the matching
-    /// `request_id`.
-    AgentQuery(AgentQuery),
-    /// Callee-side reply to a [`GatewayToAgent::IncomingQuery`]. The
-    /// gateway pairs this with the in-flight query by `request_id` and
-    /// forwards a [`GatewayToAgent::AgentQueryResult`] back to the
-    /// caller.
-    AgentQueryResponse(AgentQueryResponse),
     /// Call one of the tools the gateway listed in
     /// [`GatewayToAgent::Welcome`]'s `gateway_tools`. The gateway runs it
     /// and answers with [`GatewayToAgent::GatewayToolResult`] carrying the
@@ -117,9 +108,26 @@ pub enum AgentToGateway {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         keep: bool,
     },
+    /// What came of a request another agent made, an `InboundMessage` of an
+    /// [`AGENT_CONVERSATION`] (issue #460).
+    AgentAnswer(AgentAnswer),
+    /// The runtime no longer waits for this [`Self::GatewayToolCall`]: its
+    /// turn was stopped.
+    GatewayToolCancel { request_id: String },
     /// How the agent's MCP servers started, sent once they have, and
     /// again when one fails after (issue #234), for its settings page.
     McpStatus(McpStatus),
+}
+
+/// See [`AgentToGateway::AgentAnswer`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AgentAnswer {
+    /// The request, as its message's `answers` names it.
+    pub request_id: String,
+    pub text: String,
+    /// The text says why there is no answer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub failed: bool,
 }
 
 /// See [`AgentToGateway::Step`].
@@ -490,6 +498,14 @@ pub enum GatewayToAgent {
     /// Stop the turn running in a conversation (the user pressed stop or
     /// sent `/stop`). Messages queued behind it still run.
     StopTurn(StopTurn),
+    /// No one waits any longer for the answer to this request of another
+    /// agent's (issue #460): it is dropped when it is still queued, and,
+    /// with `stop`, its turn ends when it runs.
+    WithdrawRequest {
+        request_id: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        stop: bool,
+    },
     /// The next message of a conversation starts a new chat (`/new` in a
     /// channel); the runtime confirms it there. Sent in order with the
     /// conversation's messages.
@@ -537,22 +553,10 @@ pub enum GatewayToAgent {
     Shutdown,
     /// The gateway is stopping: take no new work, finish what is in
     /// flight, then exit. The gateway keeps answering `LlmRequest` and
-    /// query frames until then, and stops the agent if it takes too long.
+    /// gateway tool frames until then, and stops the agent if it takes too long.
     /// A runtime that predates this frame cannot parse it and exits at
     /// once, as on `Shutdown`, so it needs no protocol bump.
     Drain,
-    /// Inbound cross-agent query addressed to this agent (spec §4.4
-    /// v0.7). Caller is identified by `caller_agent_id`. Token costs of
-    /// any LLM calls during processing must be billed against
-    /// `billing_user_id` (the caller's owner) — propagate it into every
-    /// [`LlmRequest::billing_user_id`]. Reply with
-    /// [`AgentToGateway::AgentQueryResponse`] carrying the same
-    /// `request_id`.
-    IncomingQuery(IncomingQuery),
-    /// Reply for an [`AgentToGateway::AgentQuery`] this agent issued.
-    /// Routed back from the target agent (or synthesised by the gateway
-    /// on rejection / timeout / not-running).
-    AgentQueryResult(AgentQueryResult),
     /// Reply to an [`AgentToGateway::GatewayToolCall`].
     GatewayToolResult(GatewayToolResult),
     /// The user's answer to an [`AgentToGateway::ApprovalRequest`].
@@ -681,6 +685,9 @@ pub enum DataQuery {
     },
     /// The chats of `channel_id`, most recently used first.
     Chats { channel_id: String, limit: u32 },
+    /// The chats with other agents ([`AGENT_CONVERSATION`], issue #460),
+    /// most recently used first, each with its `scope`.
+    AgentChats { limit: u32 },
     /// What reply `turn` of chat `conversation` of `channel_id` did on the
     /// way (issue #178): `{"trace": json | null}`.
     TurnTrace {
@@ -958,114 +965,6 @@ pub struct DataResponse {
     pub outcome: AdminOutcome,
 }
 
-/// Caller-side: "ask `target_agent_id` this question, return the answer".
-/// Both agents must share the same owner; the gateway rejects mismatches
-/// before routing.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AgentQuery {
-    /// Correlation ID. The runtime matches the
-    /// [`GatewayToAgent::AgentQueryResult`] back via this.
-    pub request_id: String,
-    /// Agent to ask. UUID-as-string per the rest of the proto.
-    pub target_agent_id: String,
-    /// User turn injected into the target agent's temporary context.
-    pub prompt: String,
-    /// Wall-clock budget for the target's reply, in seconds. Gateway
-    /// clamps to a hard-coded ceiling (300s) and cancels the in-flight
-    /// IncomingQuery on expiry, returning an `Error` outcome to the
-    /// caller. Default 60.
-    #[serde(default = "default_query_timeout")]
-    pub timeout_seconds: u32,
-    /// When true, [`AgentQueryResult::transcript`] is populated with the
-    /// target's full content blocks (text + tool_use + tool_result).
-    /// Default false: only the final assistant text is returned.
-    #[serde(default)]
-    pub include_transcript: bool,
-}
-
-fn default_query_timeout() -> u32 {
-    60
-}
-
-/// Gateway → callee. Identifies the caller and carries the billing
-/// principal. The runtime spins up a temporary, non-persistent tool loop
-/// with `prompt` as the only user turn and the agent's frozen system
-/// prompt + typed memory in scope. **Crucial**: every
-/// [`LlmRequest`] the runtime emits during this loop MUST carry
-/// `billing_user_id` set to [`Self::billing_user_id`] so token spend
-/// hits the caller's credentials, not the callee's.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct IncomingQuery {
-    /// Correlation ID — round-tripped back in
-    /// [`AgentToGateway::AgentQueryResponse`].
-    pub request_id: String,
-    /// Caller agent's id, for audit logging and same-owner verification
-    /// echoes. The gateway has already validated owner equality before
-    /// dispatching this frame.
-    pub caller_agent_id: String,
-    /// User who must pay for the LLM token spend during this query.
-    /// Identical to the caller's owner in v1 (same-owner only); kept
-    /// as a separate field so cross-owner extensions don't reshape the
-    /// proto.
-    pub billing_user_id: String,
-    /// User turn — what the caller asked.
-    pub prompt: String,
-    /// True when the caller asked for the full transcript. The runtime
-    /// captures every assistant content block during the temp loop and
-    /// returns them in
-    /// [`AgentQueryResponse::transcript`].
-    #[serde(default)]
-    pub include_transcript: bool,
-}
-
-/// Callee → gateway. Carries the assistant's final text plus, when
-/// requested, the full transcript of content blocks (text + tool_use +
-/// tool_result) that produced it.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AgentQueryResponse {
-    pub request_id: String,
-    pub outcome: AgentQueryOutcome,
-    /// Final assistant text. Empty string when `outcome` is `Error`.
-    #[serde(default)]
-    pub text: String,
-    /// Full content-block transcript when the caller passed
-    /// `include_transcript: true`; otherwise empty. Same shape as
-    /// Anthropic content blocks (`{type, text}`, `{type:"tool_use", ...}`,
-    /// `{type:"tool_result", ...}`) so the caller's tool_loop can fold
-    /// them into its own context if it cares to.
-    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
-    pub transcript: serde_json::Value,
-}
-
-/// Gateway → caller. Same payload shape as
-/// [`AgentQueryResponse`], rebadged so the agent's frame parser keeps
-/// caller and callee paths distinct.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AgentQueryResult {
-    pub request_id: String,
-    pub outcome: AgentQueryOutcome,
-    #[serde(default)]
-    pub text: String,
-    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
-    pub transcript: serde_json::Value,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-#[non_exhaustive]
-pub enum AgentQueryOutcome {
-    /// Target replied successfully.
-    Ok,
-    /// Target rejected (different owner, target offline, recursion cap)
-    /// or the gateway aborted before reaching the target. `message` is
-    /// short, operator-readable, surfaced verbatim to the LLM as the
-    /// tool_result error body.
-    Error { message: String },
-    /// `timeout_seconds` elapsed before the target replied. Distinct
-    /// from `Error` so the LLM can decide to retry vs. give up.
-    Timeout,
-}
-
 /// Which files of the workspace to put back (issue #441).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -1121,14 +1020,6 @@ pub struct LlmRequest {
     /// Provider-specific options (`temperature`, `top_p`, …) passed through.
     #[serde(default)]
     pub options: serde_json::Value,
-    /// Billing override (spec §4.4 v0.7 cross-agent query). When set, the
-    /// gateway resolves credentials and records usage against this user
-    /// instead of the executing agent's owner. Used during
-    /// [`GatewayToAgent::IncomingQuery`] processing so the *caller* pays
-    /// for token spend even though the *callee* is doing the work. None
-    /// for ordinary LLM calls — gateway falls back to agent owner.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub billing_user_id: Option<String>,
     /// The conversation the reply's text is shown in as the model writes
     /// it (issue #162): set for a turn answering someone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1237,6 +1128,11 @@ fn default_tmpfs_size_mb() -> u64 {
 /// and its scope. It shows in that chat's tabs as a message no message
 /// asked for.
 pub const BROADCAST_TO: &str = "broadcast:";
+
+/// How the `channel_id` of a conversation with another agent starts (issue
+/// #460). What that agent asks comes as an `InboundMessage` whose `answers`
+/// names the request, and is answered with an [`AgentToGateway::AgentAnswer`].
+pub const AGENT_CONVERSATION: &str = "from-agent:";
 
 /// A call of one of the agent's webhooks (issue #236).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

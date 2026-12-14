@@ -214,7 +214,6 @@ async fn run_consolidation(
             "system": SYSTEM_PROMPT,
             "thinking": "off",
         }),
-        billing_user_id: None,
         reply: None,
     };
 
