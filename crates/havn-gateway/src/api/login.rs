@@ -1081,7 +1081,7 @@ mod tests {
         let jobs = format!("/api/agents/{}/cron", made.body["id"].as_str().unwrap());
         let job = |script: Value| {
             json!({
-                "name": "j", "prompt": "p", "deliver": "broadcast",
+                "name": "j", "prompt": "p", "deliver": "webchat",
                 "schedule": { "interval_seconds": 60 }, "wake_check": script,
             })
         };

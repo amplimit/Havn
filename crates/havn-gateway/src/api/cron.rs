@@ -468,7 +468,7 @@ mod tests {
             let make = |script: Option<&str>| {
                 let req = serde_json::json!({
                     "name": "j", "prompt": "p", "schedule": { "interval_seconds": 60 },
-                    "deliver": "broadcast", "wake_check": script,
+                    "deliver": "webchat", "wake_check": script,
                 });
                 let user = AuthedUser {
                     id,
