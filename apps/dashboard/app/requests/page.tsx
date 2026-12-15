@@ -50,9 +50,15 @@ export default function RequestsPage() {
 
   const asked = view?.requests.filter((r) => !r.mine) ?? [];
   const waiting = asked.filter((r) => r.state === "waiting");
+  const held = view?.requests.filter((r) => r.mine && r.state === "held") ?? [];
   const groups = [
     { key: "asked", title: t("askedTitle"), none: t("askedNone"), rows: asked.filter((r) => r.state !== "waiting") },
-    { key: "mine", title: t("mineTitle"), none: t("mineNone"), rows: view?.requests.filter((r) => r.mine) ?? [] },
+    {
+      key: "mine",
+      title: t("mineTitle"),
+      none: t("mineNone"),
+      rows: view?.requests.filter((r) => r.mine && r.state !== "held") ?? [],
+    },
   ];
   return (
     <div className="mx-auto max-w-4xl px-4 py-8 sm:px-8 sm:py-12">
@@ -68,6 +74,20 @@ export default function RequestsPage() {
         </div>
       )}
       {view === null && !error && <SkeletonList />}
+      {held.length > 0 && (
+        <section className="mb-10" aria-labelledby="held-title">
+          <h2 id="held-title" className="display-h3 mb-3">
+            {t("heldTitle", { count: held.length })}
+          </h2>
+          <ul className="grid gap-4">
+            {held.map((r) => (
+              <li key={r.id}>
+                <Held request={r} onRelease={(send, question) => act(() => api.requests.release(r.id, send, question))} />
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       {view && (
         <>
           {waiting.length > 0 && (
@@ -138,6 +158,54 @@ export default function RequestsPage() {
   );
 }
 
+/** What the reader's agent would ask someone, preparing an answer: it goes as it is in the box. */
+function Held({
+  request,
+  onRelease,
+}: {
+  request: PersonRequest;
+  onRelease: (send: boolean, question?: string) => Promise<void>;
+}) {
+  const t = useTranslations("requests");
+  const [question, setQuestion] = useState(request.question);
+  const [busy, setBusy] = useState(false);
+  async function release(send: boolean) {
+    setBusy(true);
+    try {
+      await onRelease(send, send && question !== request.question ? question : undefined);
+    } finally {
+      setBusy(false);
+    }
+  }
+  const box = `held-${request.id}`;
+  return (
+    <div className="card px-5 py-4" role="group" aria-label={t("heldLabel", { person: request.person })}>
+      <p className="mb-3 text-sm">
+        <strong>{t("heldAsk", { person: request.person })}</strong>{" "}
+        {request.for_person && <span style={muted}>{t("forPerson", { person: request.for_person })}</span>}
+      </p>
+      <label htmlFor={box} className="mb-1 block text-sm" style={muted}>
+        {t("heldQuestion")}
+      </label>
+      <textarea
+        id={box}
+        className="input mb-3 w-full text-sm"
+        rows={Math.min(12, Math.max(3, question.split("\n").length + 1))}
+        value={question}
+        onChange={(e) => setQuestion(e.target.value)}
+      />
+      <div className="flex flex-wrap gap-2">
+        <button type="button" className="btn-primary" disabled={busy || !question.trim()} onClick={() => void release(true)}>
+          {t("send")}
+        </button>
+        <button type="button" className="btn-ghost" disabled={busy} onClick={() => void release(false)}>
+          {t("heldDrop")}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 /** Someone's request whose answer waits: what goes out is what is in the box. */
 function Waiting({
   request,
@@ -165,6 +233,7 @@ function Waiting({
     <div className="card px-5 py-4" role="group" aria-label={t("waitingLabel", { person: request.person })}>
       <p className="mb-2 text-sm">
         <strong>{t("asks", { person: request.person })}</strong>{" "}
+        {request.for_person && <span style={muted}>{t("forPerson", { person: request.for_person })} </span>}
         <span style={muted}>
           {format.dateTime(new Date(request.asked_at), { dateStyle: "medium", timeStyle: "short" })}
         </span>
@@ -221,6 +290,11 @@ function Past({ request, onWithdraw }: { request: PersonRequest; onWithdraw: () 
         <span className="font-medium wrap-anywhere">
           {request.mine ? t("askedPerson", { person: request.person }) : t("asks", { person: request.person })}
         </span>
+        {request.for_person && (
+          <span className="text-xs" style={muted}>
+            {t("forPerson", { person: request.for_person })}
+          </span>
+        )}
         <span className="pill" style={PILL}>
           {t(`state.${request.state}`)}
         </span>

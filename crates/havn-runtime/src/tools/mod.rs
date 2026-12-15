@@ -317,8 +317,12 @@ impl ToolRegistry {
             return true;
         }
         // The owner's other agents are asked, and their tasks handled, for
-        // the owner alone.
-        if matches!(tool_name, "agent_query" | "todo") && !for_owner_alone() {
+        // the owner alone. Preparing another person's answer, it asks the
+        // people its owner can (issue #459).
+        if matches!(tool_name, "agent_query" | "todo")
+            && !for_owner_alone()
+            && !(tool_name == "agent_query" && gateway::for_another_person())
+        {
             return true;
         }
         // What is read for another person is looked at by the owner before it

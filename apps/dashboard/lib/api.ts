@@ -123,11 +123,13 @@ export type PersonRequest = {
   person: string;
   question: string;
   answer: string | null;
-  state: "open" | "working" | "waiting" | "sent" | "refused" | "unanswered" | "withdrawn" | "failed";
+  state: "held" | "open" | "working" | "waiting" | "sent" | "refused" | "unanswered" | "withdrawn" | "failed";
   asked_at: string;
   closed_at: string | null;
   /** The files with the answer, shown as the answer is (issue #459). */
   files: { id: string; name: string; bytes: number; gone: boolean }[];
+  /** Asked on the way (issue #459): for whom it is in the end. */
+  for_person: string | null;
 };
 
 export type RequestsView = {
@@ -1355,6 +1357,12 @@ export const api = {
         body: JSON.stringify(answer === null ? {} : { answer, always }),
       }),
     withdraw: (id: string) => request<void>(`/requests/${id}`, { method: "DELETE" }),
+    /** Send what the reader's agent asked on, as it is or changed, or not. */
+    release: (id: string, send: boolean, question?: string) =>
+      request<void>(`/requests/${id}/release`, {
+        method: "POST",
+        body: JSON.stringify(question === undefined ? { send } : { send, question }),
+      }),
     /** Send the answer without this file. */
     dropFile: (id: string, file: string) => request<void>(`/requests/${id}/files/${file}`, { method: "DELETE" }),
     /** Ask the reader again before an answer goes to this person. */

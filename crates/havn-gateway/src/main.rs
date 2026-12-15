@@ -779,6 +779,13 @@ async fn serve() -> anyhow::Result<()> {
     if let Some(proxy) = &egress {
         proxy.ask_in_apps(socket_ctx.clone());
     }
+    // What someone's agent asked on, its owner sent (issue #459).
+    {
+        let ctx = socket_ctx.clone();
+        state
+            .people
+            .prepares_with(Arc::new(move |id| people::prepare_sent(&ctx, id)));
+    }
     // Background task: the reminders of tasks (issue #465).
     let tasks_task = tokio::spawn(tasks::remind(
         socket_ctx.clone(),
@@ -1053,6 +1060,7 @@ fn management() -> Router<AppState> {
         .route("/requests", get(api::requests::list))
         .route("/requests/waiting", get(api::requests::waiting))
         .route("/requests/{id}", delete(api::requests::withdraw))
+        .route("/requests/{id}/release", post(api::requests::release))
         .route(
             "/requests/{id}/files/{file}",
             get(api::requests::file).delete(api::requests::drop_file),
