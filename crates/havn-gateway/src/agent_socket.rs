@@ -5347,7 +5347,10 @@ mod tests {
         )
         .await
         .expect("drafted");
-        assert!(worded.contains("do not say it was marked or sent"), "{worded}");
+        assert!(
+            worded.contains("do not say it was marked or sent"),
+            "{worded}"
+        );
         let now = tasks::find(&ctx.db, &task.id)
             .await
             .expect("db")
