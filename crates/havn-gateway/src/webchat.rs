@@ -55,6 +55,32 @@ pub struct WebChatRouter {
     /// Questions agents asked with `ask_choice` (issue #204), by id, until
     /// answered or [`crate::choice::KEPT`] passes.
     choices: Arc<std::sync::Mutex<HashMap<String, PendingChoice>>>,
+    /// The last tool each agent started, and when (issue #461): what was
+    /// running when its egress wants a domain.
+    steps: Arc<std::sync::Mutex<HashMap<AgentId, (havn_proto::Step, std::time::Instant)>>>,
+}
+
+/// How recent a tool's start must be to be named with a question about the
+/// network.
+const STEP_NAMED_FOR: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// What a question about the network is about, for the dashboard to say in
+/// its own language (issue #461).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct NetworkAsk {
+    pub hosts: Vec<String>,
+    /// The package source they are, when they are one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// The tool the agent last started, and what it worked on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// Where that was: `web`, `app` (a chat app), `cron`, `webhook` or
+    /// `request` (for another agent or person).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chat: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -85,6 +111,7 @@ struct PendingApproval {
     agent_id: AgentId,
     request: havn_proto::ApprovalRequest,
     since: std::time::Instant,
+    network: Option<NetworkAsk>,
 }
 
 /// Approval requests one agent may have waiting.
@@ -193,6 +220,9 @@ pub enum ServerMessage {
         /// in that conversation, and a note says what not to say.
         #[serde(skip_serializing_if = "Option::is_none")]
         kind: Option<String>,
+        /// For `network`: what it is about.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        network: Option<NetworkAsk>,
     },
     /// The approval request `id` was decided or ended; stop showing it.
     ApprovalClosed { id: String },
@@ -279,8 +309,17 @@ impl WebChatRouter {
         let tab = Uuid::now_v7();
         let closed = Arc::new(Notify::new());
         // Approvals already waiting reach a tab opened later, or reloaded.
-        for request in self.pending_approvals(agent_id) {
-            let _ = tx.try_send(approval_message(&request));
+        let waiting: Vec<ServerMessage> = {
+            let mut pending = self.lock_approvals();
+            pending.retain(|_, p| p.since.elapsed() < APPROVAL_KEPT);
+            pending
+                .values()
+                .filter(|p| p.agent_id == agent_id)
+                .map(|p| approval_message(&p.request, p.network.as_ref()))
+                .collect()
+        };
+        for message in waiting {
+            let _ = tx.try_send(message);
         }
         self.inner.lock().await.insert(
             tab,
@@ -327,6 +366,15 @@ impl WebChatRouter {
         agent_id: AgentId,
         request: havn_proto::ApprovalRequest,
     ) -> bool {
+        self.ask_approval_with(agent_id, request, None).await
+    }
+
+    async fn ask_approval_with(
+        &self,
+        agent_id: AgentId,
+        request: havn_proto::ApprovalRequest,
+        network: Option<NetworkAsk>,
+    ) -> bool {
         {
             let mut pending = self.lock_approvals();
             pending.retain(|_, p| p.since.elapsed() < APPROVAL_KEPT);
@@ -352,12 +400,41 @@ impl WebChatRouter {
                     agent_id,
                     request: request.clone(),
                     since: std::time::Instant::now(),
+                    network: network.clone(),
                 },
             );
         }
-        self.fan_out(agent_id, None, approval_message(&request))
+        self.fan_out(agent_id, None, approval_message(&request, network.as_ref()))
             .await;
         true
+    }
+
+    /// Keep that `agent_id` started `step`.
+    pub fn note_step(&self, agent_id: AgentId, step: &havn_proto::Step) {
+        let mut steps = self
+            .steps
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        steps.retain(|_, (_, at)| at.elapsed() < STEP_NAMED_FOR);
+        // What the agent reports, kept as shown: one line, cut short.
+        let kept = havn_proto::Step {
+            channel_id: step.channel_id.chars().take(MAX_CONVERSATION_ID).collect(),
+            conversation: None,
+            tool: one_line(&step.tool, 64),
+            detail: one_line(&step.detail, havn_proto::MAX_STEP_DETAIL_CHARS + 1),
+        };
+        steps.insert(agent_id, (kept, std::time::Instant::now()));
+    }
+
+    /// The tool `agent_id` started last, if lately.
+    #[must_use]
+    pub fn last_step(&self, agent_id: AgentId) -> Option<havn_proto::Step> {
+        self.steps
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&agent_id)
+            .filter(|(_, at)| at.elapsed() < STEP_NAMED_FOR)
+            .map(|(step, _)| step.clone())
     }
 
     /// Ask the owner a question of the gateway's own; the answer comes on
@@ -366,11 +443,12 @@ impl WebChatRouter {
         &self,
         agent_id: AgentId,
         request: havn_proto::ApprovalRequest,
+        network: Option<NetworkAsk>,
     ) -> Option<tokio::sync::oneshot::Receiver<GatewayAnswer>> {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let id = request.request_id.clone();
         self.lock_waiters().insert(id.clone(), tx);
-        if self.ask_approval(agent_id, request).await {
+        if self.ask_approval_with(agent_id, request, network).await {
             Some(rx)
         } else {
             self.lock_waiters().remove(&id);
@@ -509,12 +587,7 @@ impl WebChatRouter {
             .channel_id
             .parse()
             .map_err(|_| DeliverError::InvalidChannelId(step.channel_id.clone()))?;
-        let line = |text: &str, max: usize| -> String {
-            text.chars()
-                .map(|c| if c.is_control() { ' ' } else { c })
-                .take(max)
-                .collect()
-        };
+        let line = one_line;
         self.show_to_session(
             agent_id,
             session_id,
@@ -785,7 +858,10 @@ impl WebChatRouter {
         pending
             .values()
             .find(|p| {
-                p.agent_id == agent_id && p.request.request_id == id && !p.request.kind.is_empty()
+                p.agent_id == agent_id
+                    && p.request.request_id == id
+                    // The egress proxy's questions too (issue #461).
+                    && (!p.request.kind.is_empty() || p.network.is_some())
             })
             .map(|p| p.request.clone())
     }
@@ -988,8 +1064,21 @@ fn unprompted(msg: OutboundMessage) -> ServerMessage {
     }
 }
 
-fn approval_message(request: &havn_proto::ApprovalRequest) -> ServerMessage {
+/// `text` on one line, its control characters as spaces, at most `max`
+/// characters.
+fn one_line(text: &str, max: usize) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(max)
+        .collect()
+}
+
+fn approval_message(
+    request: &havn_proto::ApprovalRequest,
+    network: Option<&NetworkAsk>,
+) -> ServerMessage {
     ServerMessage::Approval {
+        network: network.cloned(),
         id: request.request_id.clone(),
         tool: request.tool.clone(),
         input: request.input.clone(),
@@ -1013,6 +1102,48 @@ mod tests {
     #![allow(clippy::expect_used, clippy::unwrap_used)]
 
     use super::*;
+
+    #[tokio::test]
+    async fn a_question_about_the_network_carries_what_was_running_and_the_owner_decides_it() {
+        let router = WebChatRouter::new();
+        let agent = AgentId::new();
+        assert!(router.last_step(agent).is_none());
+        let step = havn_proto::Step {
+            channel_id: Uuid::now_v7().to_string(),
+            conversation: None,
+            tool: "shell".into(),
+            detail: "pip install requests".into(),
+        };
+        router.note_step(agent, &step);
+        assert_eq!(
+            router.last_step(agent).map(|s| s.tool),
+            Some("shell".into())
+        );
+        let network = NetworkAsk {
+            hosts: vec!["pypi.org".into()],
+            source: Some("PyPI".into()),
+            tool: Some("shell".into()),
+            detail: Some("pip install requests".into()),
+            chat: Some("web".into()),
+        };
+        let mut request = approval_request("egress:1");
+        request.channel_id = String::new();
+        let rx = router
+            .ask_gateway_approval(agent, request, Some(network.clone()))
+            .await;
+        assert!(rx.is_some());
+        // The owner decides it from a chat of theirs, where it does not wait.
+        assert!(router.owner_approval(agent, "egress:1").is_some());
+        let (tx, mut tabs) = mpsc::channel(4);
+        let _tab = router.register(Uuid::now_v7(), agent, tx).await;
+        match tabs.recv().await {
+            Some(ServerMessage::Approval {
+                network: Some(shown),
+                ..
+            }) => assert_eq!(shown, network),
+            other => panic!("{other:?}"),
+        }
+    }
 
     fn approval_request(id: &str) -> havn_proto::ApprovalRequest {
         havn_proto::ApprovalRequest {

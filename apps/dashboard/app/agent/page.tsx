@@ -1816,12 +1816,41 @@ function Chat({ id }: { id: string }) {
                     </span>
                   )}
                 </p>
-                <pre
-                  className="mb-2 overflow-x-auto whitespace-pre-wrap text-xs font-mono"
-                  style={{ color: "var(--color-body)" }}
-                >
-                  {a.input}
-                </pre>
+                {a.network ? (
+                  <div className="mb-2 text-xs" style={{ color: "var(--color-body)" }}>
+                    <p>
+                      {t("approval.networkHosts", {
+                        hosts: a.network.hosts.join(", "),
+                        source: a.network.source ?? "none",
+                      })}
+                    </p>
+                    <p className="mt-1">
+                      {a.network.tool
+                        ? t("approval.networkRunning", {
+                            tool: a.network.tool,
+                            place:
+                              ({
+                                web: t("approval.inWebChat"),
+                                app: t("approval.inChatApp"),
+                                cron: t("approval.inCron"),
+                                webhook: t("approval.inWebhook"),
+                                request: t("approval.inRequest"),
+                              } as Record<string, string>)[a.network.chat ?? ""] ?? "",
+                          })
+                        : t("approval.networkIdle")}
+                    </p>
+                    {a.network.detail && (
+                      <pre className="mt-1 overflow-x-auto whitespace-pre-wrap font-mono">{a.network.detail}</pre>
+                    )}
+                  </div>
+                ) : (
+                  <pre
+                    className="mb-2 overflow-x-auto whitespace-pre-wrap text-xs font-mono"
+                    style={{ color: "var(--color-body)" }}
+                  >
+                    {a.input}
+                  </pre>
+                )}
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="button"

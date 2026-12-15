@@ -1246,6 +1246,7 @@ async fn dispatch(agent_id: AgentId, frame: AgentToGateway, ctx: &AgentSocketCtx
             }
         }
         AgentToGateway::Step(step) => {
+            ctx.webchat_router.note_step(agent_id, &step);
             // A channel's sender sees the adapter's "typing" instead.
             if step.channel_id.parse::<crate::webchat::SessionId>().is_ok()
                 && let Err(e) = ctx.webchat_router.step(agent_id, step).await
@@ -1827,6 +1828,23 @@ fn from_agent(mut msg: OutboundMessage) -> OutboundMessage {
     msg.buttons.clear();
     msg.poll = None;
     msg
+}
+
+/// Allow for ten minutes, always allow and deny, for the egress proxy's
+/// question `id` in a chat app (issue #461).
+pub(crate) fn network_buttons(
+    id: &str,
+    language: havn_core::Language,
+) -> Vec<Vec<havn_core::Button>> {
+    let mut rows = approval_buttons(id);
+    let labels = language.pick(
+        ["Allow for 10 minutes", "Always allow", "Deny"],
+        ["允许 10 分钟", "始终允许", "拒绝"],
+    );
+    for (button, label) in rows.iter_mut().flatten().zip(labels) {
+        button.label = label.to_string();
+    }
+    rows
 }
 
 /// Approve, approve for the chat and deny, for approval request `id`:
