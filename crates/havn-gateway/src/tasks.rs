@@ -123,11 +123,22 @@ pub(crate) async fn remind_one(ctx: &AgentSocketCtx, task: &Task, now: DateTime<
     let reached = tell_person(
         ctx,
         to,
-        |language| reminder(task, due, &zone, language),
+        |language| {
+            if due == Due::Notice {
+                notice_text(task, language)
+            } else {
+                reminder(task, due, &zone, language)
+            }
+        },
         &buttons_for(task),
+        task.is_notice(),
     )
     .await;
-    let kind = if due == Due::AtDue { "due" } else { "reminded" };
+    let kind = match due {
+        Due::AtDue => "due",
+        Due::Notice => "delivered",
+        Due::Every { .. } | Due::Again => "reminded",
+    };
     if let Err(e) = tasks::note(&ctx.db, &task.id, kind, Some(reached), now).await {
         warn!(task_id = %task.id, error = %e, "could not keep a reminder");
     }
@@ -142,13 +153,20 @@ pub(crate) async fn remind_one(ctx: &AgentSocketCtx, task: &Task, now: DateTime<
                 warn!(task_id = %task.id, error = %e, "could not keep that reminding ended");
             }
             if from != to {
-                tell_person(ctx, from, |language| gave_up(task, n, ever, language), &[]).await;
+                tell_person(
+                    ctx,
+                    from,
+                    |language| gave_up(task, n, ever, language),
+                    &[],
+                    false,
+                )
+                .await;
             }
         }
         Due::AtDue if from != to => {
-            tell_person(ctx, from, |language| past_due(task, language), &[]).await;
+            tell_person(ctx, from, |language| past_due(task, language), &[], false).await;
         }
-        Due::AtDue | Due::Every { .. } | Due::Again => {}
+        Due::AtDue | Due::Every { .. } | Due::Again | Due::Notice => {}
     }
 }
 
@@ -163,6 +181,7 @@ async fn tell_person(
     user: UserId,
     text: impl Fn(Language) -> String,
     buttons: &[(Answer, &str)],
+    notice: bool,
 ) -> bool {
     let Ok(Some(agent)) = person_requests::main_agent(&ctx.db, user).await else {
         return false;
@@ -175,7 +194,7 @@ async fn tell_person(
             buttons
                 .iter()
                 .map(|(answer, id)| Button {
-                    label: label(*answer, language).into(),
+                    label: button_label(*answer, notice, language).into(),
                     data: format!("/task {} {id}", answer.as_str()),
                 })
                 .collect(),
@@ -192,8 +211,57 @@ pub(crate) fn label(answer: Answer, language: Language) -> &'static str {
     }
 }
 
+/// What the button of `answer` says: a notice's one says "got it".
+fn button_label(answer: Answer, notice: bool, language: Language) -> &'static str {
+    if notice {
+        language.pick("Got it", "收到")
+    } else {
+        label(answer, language)
+    }
+}
+
+/// The audit log's name for `what` happening to a task, or a notice.
+pub(crate) fn action(notice: bool, what: &str) -> String {
+    match (notice, what) {
+        (true, "answered") => "notice.received".into(),
+        (true, _) => format!("notice.{what}"),
+        (false, _) => format!("task.{what}"),
+    }
+}
+
+/// A notice as the person it is for gets it.
+fn notice_text(task: &Task, language: Language) -> String {
+    language.pick(
+        format!(
+            "A notice from {}:\n\n{}\n\nPress \"Got it\" once you have read it{}. (id: {})",
+            task.from_name,
+            shown(&task.text),
+            if shown(&task.text) == task.text {
+                ""
+            } else {
+                "; all of it is on the tasks page"
+            },
+            task.id
+        ),
+        format!(
+            "{} 的通知：\n\n{}\n\n看到后请按「收到」{}。（id: {}）",
+            task.from_name,
+            shown(&task.text),
+            if shown(&task.text) == task.text {
+                ""
+            } else {
+                "，全文在任务页"
+            },
+            task.id
+        ),
+    )
+}
+
 /// The answers a reminder of `task` offers.
 fn buttons_for(task: &Task) -> Vec<(Answer, &str)> {
+    if task.is_notice() {
+        return vec![(Answer::Done, task.id.as_str())];
+    }
     let mut out = Vec::new();
     if task.state == "open" {
         out.push((Answer::Acknowledged, task.id.as_str()));
@@ -250,6 +318,7 @@ fn reminder(task: &Task, due: Due, zone: &Zone, language: Language) -> String {
         Due::Again => language
             .pick(" (reminded again)", "（再次提醒）")
             .to_string(),
+        Due::Notice => String::new(),
     };
     let until = task
         .due_at
@@ -328,6 +397,14 @@ pub fn spec() -> GatewayToolSpec {
                       say it was sent. To change a draft, draft it again with `replaces`: the id \
                       of the draft it replaces. For your owner alone it goes on their list at \
                       once.\n\
+                      - `draft` with `kind` \"notice\" writes a notice instead: a one-way \
+                      message, such as a change of plan, delivered to them at once with a \
+                      \"got it\" button. It has no due time and no reminders, is for others \
+                      only, and is drafted and confirmed as a task is.\n\
+                      - A notice to your owner is listed with who sent it and when, not its text. \
+                      When they say they got one, `mark` it done; if you cannot tell which, ask \
+                      them, or tell them to press got it. Never draft a notice or a task to \
+                      answer one.\n\
                       - `list` says how it stands, from the record: who answered, who is on it, \
                       who has not reacted, how many reminders and whether they reached anyone. \
                       Answer \"who has not done it yet\" from it, not from memory.\n\
@@ -366,14 +443,19 @@ pub fn spec() -> GatewayToolSpec {
                     "maximum": 20,
                     "description": "draft: reminders at most (8 if left out)."
                 },
+                "kind": {
+                    "type": "string",
+                    "enum": ["task", "notice"],
+                    "description": "draft: a task (the default), or a notice."
+                },
                 "replaces": {
                     "type": "string",
                     "description": "draft: the id of an earlier draft of yours this one replaces."
                 },
                 "which": {
                     "type": "string",
-                    "enum": ["sent", "for_me", "mine", "all"],
-                    "description": "list: handed out by your owner, handed to them, their own list, or all."
+                    "enum": ["sent", "for_me", "mine", "notices", "all"],
+                    "description": "list: tasks handed out by your owner, handed to them, their own list, notices to and from them, or all."
                 },
                 "task": { "type": "string", "description": "mark: the task's id, from list." },
                 "answer": { "type": "string", "enum": ["acknowledged", "done", "stuck"] }
@@ -440,6 +522,7 @@ pub async fn run_tool(
                 field("text"),
                 field("due_at"),
                 field("replaces"),
+                field("kind"),
                 language,
             )
             .await
@@ -455,9 +538,25 @@ async fn draft_for_tool(
     text: Option<&str>,
     due_at: Option<&str>,
     replaces: Option<&str>,
+    kind: Option<&str>,
     language: Language,
 ) -> Result<String, String> {
     let owner = agent.owner_id;
+    let notice = match kind.unwrap_or("task") {
+        "task" => false,
+        "notice" => true,
+        _ => return Err("kind: task or notice".into()),
+    };
+    if notice
+        && (due_at.is_some()
+            || call
+                .input
+                .get("remind_minutes")
+                .and_then(serde_json::Value::as_i64)
+                .is_some())
+    {
+        return Err("a notice has no due time and no reminders".into());
+    }
     let text = text.ok_or("missing required field: text")?;
     if text.chars().count() > crate::api::tasks::MAX_TEXT_CHARS {
         return Err(format!(
@@ -527,6 +626,9 @@ async fn draft_for_tool(
             to.push(who);
         }
     }
+    if notice && to.contains(&owner) {
+        return Err("a notice is for others, not for your owner".into());
+    }
     let new = tasks::NewTask {
         from_user: owner,
         to_users: &to,
@@ -535,6 +637,7 @@ async fn draft_for_tool(
         due_at: due,
         remind_minutes: minutes,
         remind_most: most,
+        notice,
     };
     // One's own list needs no one's confirming (from a scheduled task too),
     // within a limit.
@@ -552,9 +655,17 @@ async fn draft_for_tool(
                 "{MOST_OWN_OPEN} tasks you added to your owner's list are open; that is the most"
             ));
         }
-        tasks::send(&ctx.db, new, now)
+        let ids = tasks::send(&ctx.db, new, now)
             .await
             .map_err(|e| e.to_string())?;
+        crate::audit::record_agent_action(
+            &ctx.db,
+            owner,
+            agent.id,
+            "task.sent",
+            json!({ "tasks": ids, "own_list": true }),
+        )
+        .await;
         return Ok("Added to your owner's own list, marked as added by you.".into());
     }
     let Some(place) = call.conversation.as_deref() else {
@@ -565,6 +676,14 @@ async fn draft_for_tool(
     let batch = tasks::draft(&ctx.db, new, replaces, now)
         .await
         .map_err(|e| e.to_string())?;
+    crate::audit::record_agent_action(
+        &ctx.db,
+        owner,
+        agent.id,
+        &action(notice, "drafted"),
+        json!({ "batch": batch, "people": to.len() }),
+    )
+    .await;
     let drafts = tasks::drafts(&ctx.db, &batch, owner)
         .await
         .map_err(|e| e.to_string())?;
@@ -601,6 +720,21 @@ fn draft_shown(drafts: &[Task], zone: &Zone, language: Language) -> String {
     let Some(first) = drafts.first() else {
         return String::new();
     };
+    if first.is_notice() {
+        return language.pick(
+            format!(
+                "Send this notice, under your name?\n\n- To: {}\n- What: {}\n\nIt goes only \
+                 when you press send.",
+                names_of(drafts),
+                first.text
+            ),
+            format!(
+                "要以你的名义发出这条通知吗？\n\n- 发给：{}\n- 内容：{}\n\n按「发出」才会发出。",
+                names_of(drafts),
+                first.text
+            ),
+        );
+    }
     let due = first
         .due_at
         .as_deref()
@@ -645,13 +779,20 @@ async fn list_for_tool(db: &SqlitePool, owner: UserId, which: &str) -> Result<St
         .filter(|t| {
             let (mine, for_me) = (t.from_user_id == me, t.to_user_id == me);
             match which {
-                "sent" => mine && !for_me,
-                "for_me" => for_me && !mine,
-                "mine" => mine && for_me,
+                "sent" => !t.is_notice() && mine && !for_me,
+                "for_me" => !t.is_notice() && for_me && !mine,
+                "mine" => !t.is_notice() && mine && for_me,
+                "notices" => t.is_notice(),
                 _ => true,
             }
         })
         .collect();
+    // Tasks and notices together: the open first, then the latest.
+    chosen.sort_by(|a, b| {
+        b.is_open()
+            .cmp(&a.is_open())
+            .then_with(|| b.created_at.cmp(&a.created_at))
+    });
     let more = chosen.len().saturating_sub(LISTED);
     chosen.truncate(LISTED);
     if chosen.is_empty() {
@@ -671,6 +812,8 @@ async fn list_for_tool(db: &SqlitePool, owner: UserId, which: &str) -> Result<St
     for task in chosen {
         let its: Vec<&tasks::Event> = events.iter().filter(|e| e.task_id == task.id).collect();
         let state = match task.state.as_str() {
+            "open" if task.is_notice() => "a notice, not confirmed yet",
+            "done" if task.is_notice() => "a notice, they got it",
             "open" => "no answer yet",
             "acknowledged" => "on it, not done",
             "done" => "done",
@@ -689,7 +832,13 @@ async fn list_for_tool(db: &SqlitePool, owner: UserId, which: &str) -> Result<St
             .iter()
             .rev()
             .find(|e| matches!(e.kind.as_str(), "reminded" | "due"));
+        let delivered = its.iter().rev().find(|e| e.kind == "delivered");
         let reminded = match (task.remind_minutes, last_reminder) {
+            _ if task.is_notice() => match delivered {
+                Some(e) if e.reached == Some(true) => format!("; delivered {}", e.at),
+                Some(e) => format!("; not delivered to a chat app ({})", e.at),
+                None => "; not delivered yet".into(),
+            },
             (None, _) => String::new(),
             (Some(_), None) => format!("; reminded 0 of {}", task.remind_most),
             (Some(_), Some(e)) => format!(
@@ -724,7 +873,16 @@ async fn list_for_tool(db: &SqlitePool, owner: UserId, which: &str) -> Result<St
         out.push(format!(
             "- [{}] {who}: {} | {state}{due}{reminded}{said}",
             task.id,
-            json!(shown(&task.text))
+            // A notice to them is for them to read, not for their agent.
+            if task.is_notice() && task.to_user_id == me {
+                json!(format!(
+                    "(a notice sent {}: its text is theirs to read, on the tasks page or in their \
+                     chat app)",
+                    task.sent_at.as_deref().unwrap_or("-")
+                ))
+            } else {
+                json!(shown(&task.text))
+            }
         ));
     }
     Ok(out.join("\n"))
@@ -758,13 +916,17 @@ async fn mark_for_tool(
         .map_err(|e| e.to_string())?
         .filter(|t| t.to_user_id == owner.to_string() && t.is_open())
         .ok_or("no open task with that id was handed to your owner")?;
+    if found.is_notice() && answer != Answer::Done {
+        return Err("a notice is answered done alone, which says they read it".into());
+    }
     let now = Utc::now();
     let text = match text {
         Some(text) => text,
         // A state alone, told in a chat with them, needs no confirming; the
         // record says you marked it. Elsewhere (a heartbeat, a task they
         // scheduled) it waits for them as well.
-        None if call.conversation.is_some() => {
+        // "Got it" says they read it: theirs to press.
+        None if call.conversation.is_some() && !found.is_notice() => {
             let marked = tasks::answer(&ctx.db, &found.id, owner, answer, None, true, now)
                 .await
                 .map_err(|e| e.to_string())?;
@@ -774,6 +936,14 @@ async fn mark_for_tool(
                         .into(),
                 );
             }
+            crate::audit::record_agent_action(
+                &ctx.db,
+                owner,
+                agent.id,
+                &action(found.is_notice(), "answered"),
+                json!({ "task": found.id, "answer": answer.as_str(), "by_agent": true }),
+            )
+            .await;
             return Ok(format!(
                 "Marked {} for your owner; the record says you marked it.",
                 answer.as_str()
@@ -791,22 +961,39 @@ async fn mark_for_tool(
             format!("\n- {word}{text}")
         }
     };
-    let shown = language.pick(
-        format!(
-            "Answer {}'s task \"{}\"?\n\n- Answer: {}{}",
-            found.from_name,
-            shown(&found.text),
-            label(answer, Language::English).to_lowercase(),
-            with("With it: ")
-        ),
-        format!(
-            "要回复 {} 交给你的「{}」吗？\n\n- 回复：{}{}",
-            found.from_name,
-            shown(&found.text),
-            label(answer, Language::Chinese),
-            with("附言：")
-        ),
-    );
+    let shown = if found.is_notice() {
+        language.pick(
+            format!(
+                "Tell {} you got their notice \"{}\"?{}",
+                found.from_name,
+                shown(&found.text),
+                with("With it: ")
+            ),
+            format!(
+                "要告诉 {} 你已收到通知「{}」吗？{}",
+                found.from_name,
+                shown(&found.text),
+                with("附言：")
+            ),
+        )
+    } else {
+        language.pick(
+            format!(
+                "Answer {}'s task \"{}\"?\n\n- Answer: {}{}",
+                found.from_name,
+                shown(&found.text),
+                button_label(answer, found.is_notice(), Language::English).to_lowercase(),
+                with("With it: ")
+            ),
+            format!(
+                "要回复 {} 交给你的「{}」吗？\n\n- 回复：{}{}",
+                found.from_name,
+                shown(&found.text),
+                button_label(answer, found.is_notice(), Language::Chinese),
+                with("附言：")
+            ),
+        )
+    };
     let buttons = vec![vec![
         Button {
             label: language.pick("Send", "发出").into(),
@@ -899,7 +1086,7 @@ pub async fn from_chat(
             Vec::new(),
         ),
         "say" | "unsay" => (
-            match tasks::decide_answer(db, id, owner, word == "say", Utc::now()).await {
+            match decide(db, owner, id, word == "say").await {
                 Ok(true) if word == "say" => language.pick("(Sent.)", "（已发出。）"),
                 Ok(true) => language.pick("(Not sent.)", "（没有发出。）"),
                 Ok(false) => language.pick(
@@ -963,11 +1150,17 @@ pub async fn send_drafts(
         })));
     }
     let ids = tasks::confirm(db, batch, owner, now).await?;
-    Ok(if ids.is_empty() {
-        Drafted::Gone
-    } else {
-        Drafted::Sent(ids, names_of(&drafts))
-    })
+    if ids.is_empty() {
+        return Ok(Drafted::Gone);
+    }
+    crate::audit::record_user_action(
+        db,
+        owner,
+        &action(drafts[0].is_notice(), "sent"),
+        json!({ "tasks": ids, "drafted": true }),
+    )
+    .await;
+    Ok(Drafted::Sent(ids, names_of(&drafts)))
 }
 
 async fn confirm_drafts(
@@ -1035,6 +1228,28 @@ fn names_of(drafts: &[Task]) -> String {
         .join(", ")
 }
 
+/// Send answer draft `id` of `owner`'s, with `send`, or let it go:
+/// whether it was theirs and went as told.
+pub(crate) async fn decide(
+    db: &SqlitePool,
+    owner: UserId,
+    id: &str,
+    send: bool,
+) -> havn_db::Result<bool> {
+    let task = tasks::answer_draft_task(db, id, owner).await?;
+    let decided = tasks::decide_answer(db, id, owner, send, Utc::now()).await?;
+    if let Some(task) = task.filter(|_| decided && send) {
+        crate::audit::record_user_action(
+            db,
+            owner,
+            &action(task.is_notice(), "answered"),
+            json!({ "task": task.id, "answer_draft": id }),
+        )
+        .await;
+    }
+    Ok(decided)
+}
+
 /// Send and do not send, for batch `batch`; `again` confirms a stale one.
 fn draft_buttons(batch: &str, again: bool, language: Language) -> Vec<Vec<Button>> {
     let send = if again {
@@ -1088,14 +1303,27 @@ async fn answer_from_chat(
             format!("（请写明卡在哪里：发 /task stuck {id} 加原因。）"),
         );
     }
+    let notice = matches!(tasks::find(db, id).await, Ok(Some(task)) if task.is_notice());
     match tasks::answer(db, id, owner, answer, why, false, Utc::now()).await {
-        Ok(true) => language.pick(
-            format!(
-                "(Noted: {}.)",
-                label(answer, Language::English).to_lowercase()
-            ),
-            format!("（已记下：{}。）", label(answer, Language::Chinese)),
-        ),
+        Ok(true) => {
+            crate::audit::record_user_action(
+                db,
+                owner,
+                &action(notice, "answered"),
+                json!({ "task": id, "answer": answer.as_str(), "in": "chat" }),
+            )
+            .await;
+            language.pick(
+                format!(
+                    "(Noted: {}.)",
+                    button_label(answer, notice, Language::English).to_lowercase()
+                ),
+                format!(
+                    "（已记下：{}。）",
+                    button_label(answer, notice, Language::Chinese)
+                ),
+            )
+        }
         Ok(false) => language
             .pick(
                 "(That task is not yours to answer, or it was answered or withdrawn.)",
@@ -1125,6 +1353,7 @@ mod tests {
             from_user_id: "a".into(),
             to_user_id: "b".into(),
             drafted_by: "person".into(),
+            kind: "task".into(),
             agent_id: None,
             text: "the weekly report".into(),
             due_at: Some("2026-12-15T17:00:00.000Z".into()),
@@ -1163,6 +1392,15 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("/task stuck <id>") && text.ends_with("(id: t1)"));
+        let mut notice = task("open");
+        notice.kind = "notice".into();
+        assert_eq!(buttons_for(&notice), [(Answer::Done, "t1")]);
+        assert_eq!(button_label(Answer::Done, true, Language::Chinese), "收到");
+        let shown = notice_text(&notice, Language::Chinese);
+        assert!(
+            shown.starts_with("Ada 的通知：\n\nthe weekly report"),
+            "{shown}"
+        );
         let answers: Vec<Answer> = buttons_for(&open).into_iter().map(|(a, _)| a).collect();
         assert_eq!(answers, [Answer::Acknowledged, Answer::Done, Answer::Stuck]);
         assert_eq!(buttons_for(&task("acknowledged")).len(), 2, "on it already");
