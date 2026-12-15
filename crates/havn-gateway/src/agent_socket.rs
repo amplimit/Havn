@@ -5169,6 +5169,139 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_answer_asks_on_and_is_put_together_with_what_came_later() {
+        use havn_db::repo::person_requests as requests;
+        let ctx = ctx_with(false, false).await;
+        let sent = ctx.clone();
+        ctx.people.prepares_with(Arc::new(move |id| {
+            crate::people::prepare_sent(&sent, id);
+        }));
+        let ((ada, hers, _hers_rx), (bob, his, mut his_rx)) = two_people(&ctx).await;
+        let cyd = UserId::new();
+        havn_db::repo::users::create_with_id(&ctx.db, cyd, "Cyd", Some("cyd"))
+            .await
+            .expect("user");
+        let team = havn_db::repo::teams::list_all(&ctx.db)
+            .await
+            .expect("teams")
+            .into_iter()
+            .find(|t| t.name == "sales")
+            .expect("sales");
+        let role = havn_db::repo::roles::list_for_team(&ctx.db, team.id)
+            .await
+            .expect("roles")
+            .remove(0);
+        havn_db::repo::team_memberships::add(&ctx.db, cyd, team.id, role.id)
+            .await
+            .expect("member");
+        let (theirs, mut their_rx) =
+            connected_agent(&ctx, cyd, "main", serde_json::json!({})).await;
+
+        // She asks him; it waits on its way.
+        let asking = tokio::spawn({
+            let (ctx, call) = (
+                ctx.clone(),
+                asks_person(
+                    &uuid::Uuid::now_v7().to_string(),
+                    "bob",
+                    "The November total?",
+                ),
+            );
+            async move { run_gateway_tool(hers, &call, &ctx).await }
+        });
+        let first = asked(&mut his_rx).await;
+        let on = |person: &str| {
+            let mut call = asks_person("", person, "Your part of November?");
+            call.conversation = Some(first.channel_id.clone());
+            call.chat = None;
+            call.from_owner = false;
+            call
+        };
+        // Not who asked first.
+        let why = run_gateway_tool(his, &on("Ada"), &ctx)
+            .await
+            .expect_err("not her");
+        assert!(why.contains("asked it first"), "{why}");
+        // His agent asks on; she does not answer in time.
+        // What it asks on waits for him to send it.
+        let told = run_gateway_tool(his, &on("Cyd"), &ctx).await.expect("held");
+        assert!(told.contains("waits for your owner to send it"), "{told}");
+        assert!(their_rx.try_recv().is_err(), "not asked yet");
+        let held = havn_db::repo::person_requests::of_user(&ctx.db, bob)
+            .await
+            .expect("db")
+            .into_iter()
+            .find(|r| r.held)
+            .expect("held");
+        assert_eq!(held.for_name.as_deref(), Some("Ada"));
+        assert!(
+            !ctx.people
+                .release(&held.id, cyd, true, None)
+                .await
+                .expect("db"),
+            "not hers to send"
+        );
+        assert!(
+            ctx.people
+                .release(&held.id, bob, true, Some("Your part of November, please?"))
+                .await
+                .expect("db")
+        );
+        let below = asked(&mut their_rx).await;
+        assert_eq!(below.sender_id, "Bob (for Ada)");
+        let why = run_gateway_tool(his, &on("Cyd"), &ctx)
+            .await
+            .expect_err("not twice");
+        assert!(why.contains("asked in this already"), "{why}");
+        // His first answer; then hers comes.
+        assert!(answers(&ctx, his, &first, "Mine is 412000.", false));
+        assert!(answers(&ctx, theirs, &below, "Mine is 236400.", false));
+        let hers_below = waits_for(&ctx, cyd).await;
+        assert_eq!(
+            ctx.people
+                .decide(&hers_below, cyd, Some("Mine is 236400."), false)
+                .await
+                .expect("db"),
+            crate::people::Decided::Done
+        );
+        // He is given it, to put the answer together.
+        let together = asked(&mut his_rx).await;
+        let text = match &together.content {
+            havn_core::MessageContent::Text { text } => text.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert!(
+            text.contains("\"Cyd\" answered") && text.contains("> Mine is 236400."),
+            "{text}"
+        );
+        let why = run_gateway_tool(his, &on("Ada"), &ctx)
+            .await
+            .expect_err("putting it together");
+        assert!(why.contains("putting your answer together"), "{why}");
+        assert!(answers(&ctx, his, &together, "648400 in all.", false));
+        let id = waits_for(&ctx, bob).await;
+        let kept = requests::find(&ctx.db, &id)
+            .await
+            .expect("db")
+            .expect("kept");
+        assert_eq!(kept.answer.as_deref(), Some("648400 in all."));
+        let below_kept = requests::find(&ctx.db, &hers_below)
+            .await
+            .expect("db")
+            .expect("kept");
+        assert_eq!(
+            (
+                below_kept.parent_id.as_deref(),
+                below_kept.depth,
+                below_kept.for_name.as_deref()
+            ),
+            (Some(id.as_str()), 1, Some("Ada"))
+        );
+        asking.abort();
+        let _ = ada;
+    }
+
+    #[tokio::test]
     async fn nothing_goes_to_someone_who_left() {
         let ctx = ctx_with(false, false).await;
         let ((ada, hers, _hers_rx), (bob, his, mut his_rx)) = two_people(&ctx).await;

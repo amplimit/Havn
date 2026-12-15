@@ -398,6 +398,15 @@ async fn who_there_is(
     agent: &Agent,
     call: &GatewayToolCall,
 ) -> Result<String, Failed> {
+    // Preparing someone's answer, the people its owner can ask on
+    // (issue #459).
+    if let Some(parent) = call
+        .conversation
+        .as_deref()
+        .and_then(|c| c.strip_prefix(havn_proto::PERSON_CONVERSATION))
+    {
+        return crate::people::offer_on(ctx, agent, parent).await;
+    }
     for_the_owner_alone(call)?;
     let agents = if works_with_others(&ctx.db, agent, ctx.multi_user).await {
         let all = others(&ctx.db, agent)

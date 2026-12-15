@@ -17,6 +17,8 @@ use crate::auth::AuthedUser;
 
 /// Longest answer someone may send, in characters.
 const MAX_ANSWER_CHARS: usize = 60_000;
+/// Longest question someone sends as their agent asked it on, changed.
+const MAX_QUESTION_CHARS: usize = 16_000;
 
 #[derive(Debug, Serialize)]
 pub struct RequestView {
@@ -37,6 +39,8 @@ pub struct RequestView {
     pub closed_at: Option<String>,
     /// The files with the answer, as `answer` is shown (issue #459).
     pub files: Vec<FileView>,
+    /// Asked on the way: for whom it is in the end.
+    pub for_person: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -52,6 +56,8 @@ impl RequestView {
     fn of(request: Request, user: &str, files: Vec<(requests::RequestFile, bool)>) -> Self {
         let mine = request.from_user_id == user;
         let state = match (request.state.as_str(), mine) {
+            // What their agent asked on, for them to send (issue #459).
+            ("working", true) if request.held => "held",
             ("working" | "waiting", true) => "open",
             ("refused" | "failed", true) => "unanswered",
             ("working", false) => "working",
@@ -70,6 +76,7 @@ impl RequestView {
                 request.from_name
             },
             question: request.question,
+            for_person: request.for_name.filter(|_| request.depth > 0),
             answer: request.answer.filter(|_| !mine || state == "sent"),
             files: if !mine || state == "sent" {
                 files
@@ -272,6 +279,45 @@ pub async fn drop_file(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Release {
+    pub send: bool,
+    /// What it asks, as the caller changed it.
+    #[serde(default)]
+    pub question: Option<String>,
+}
+
+/// `POST /requests/{id}/release`: the caller sends what their agent asked
+/// on, as it is or changed, or does not (issue #459).
+pub async fn release(
+    State(state): State<AppState>,
+    user: AuthedUser,
+    Path(id): Path<String>,
+    Json(req): Json<Release>,
+) -> Result<StatusCode, ApiError> {
+    let question = req.question.as_deref().map(str::trim);
+    if question.is_some_and(str::is_empty) {
+        return Err(ApiError::BadRequest("an empty question".into()));
+    }
+    if question.is_some_and(|q| q.chars().count() > MAX_QUESTION_CHARS) {
+        return Err(ApiError::BadRequest(format!(
+            "a question of at most {MAX_QUESTION_CHARS} characters"
+        )));
+    }
+    if state
+        .people
+        .release(&id, user.id, req.send, question)
+        .await?
+    {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::Conflict(
+            "this does not wait for you to send it any more".into(),
+        ))
+    }
+}
+
 /// `DELETE /requests/{id}`: the caller no longer wants what they asked for.
 pub async fn withdraw(
     State(state): State<AppState>,
@@ -326,6 +372,12 @@ mod tests {
             closed_at: None,
             from_name: "Ada".into(),
             to_name: "Bob".into(),
+            parent_id: None,
+            root_id: None,
+            depth: 0,
+            for_name: None,
+            held: false,
+            handed: false,
         }
     }
 
@@ -391,6 +443,7 @@ mod tests {
                 to_user: bob.id,
                 to_agent: his,
                 question: "the sheet",
+                chain: None,
             },
             5,
         )

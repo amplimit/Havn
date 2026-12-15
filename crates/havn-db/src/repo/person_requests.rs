@@ -215,6 +215,17 @@ pub struct Request {
     /// How each is called now.
     pub from_name: String,
     pub to_name: String,
+    /// Asked on while preparing request `parent_id`, in the chain that
+    /// `root_id` began, `depth` down (issue #459).
+    pub parent_id: Option<String>,
+    pub root_id: Option<String>,
+    pub depth: i64,
+    /// Who asked first, for whom it is in the end: in a chain.
+    pub for_name: Option<String>,
+    /// Asked on by an agent, it waits for its owner to send it.
+    pub held: bool,
+    /// What came of it was given to the agent that asked on.
+    pub handed: bool,
 }
 
 impl Request {
@@ -248,9 +259,12 @@ impl Request {
 
 const SELECT: &str = "SELECT r.id, r.from_user_id, r.from_agent_id, r.from_channel, r.from_chat, \
      r.to_user_id, r.to_agent_id, r.question, r.answer, r.state, r.asked_at, r.closed_at, \
-     f.display_name AS from_name, t.display_name AS to_name \
+     f.display_name AS from_name, t.display_name AS to_name, \
+     r.parent_id, r.root_id, r.depth, ff.display_name AS for_name, r.held, r.handed \
      FROM person_requests r JOIN users f ON f.id = r.from_user_id \
-     JOIN users t ON t.id = r.to_user_id";
+     JOIN users t ON t.id = r.to_user_id \
+     LEFT JOIN person_requests rr ON rr.id = r.root_id \
+     LEFT JOIN users ff ON ff.id = rr.from_user_id";
 
 #[derive(Debug, Clone)]
 pub struct NewRequest<'a> {
@@ -261,19 +275,41 @@ pub struct NewRequest<'a> {
     pub to_user: UserId,
     pub to_agent: AgentId,
     pub question: &'a str,
+    /// Asked on in a chain; `None` for a first.
+    pub chain: Option<Chain<'a>>,
+}
+
+/// Where a request asked on is in its chain.
+#[derive(Debug, Clone, Copy)]
+pub struct Chain<'a> {
+    pub parent: &'a str,
+    pub root: &'a str,
+    pub depth: i64,
+    /// Requests the chain may hold, at most.
+    pub most: i64,
 }
 
 /// Keep a request, unless `most` of theirs to that person are open already.
+/// One asked on in a chain is held for its owner to send, and is kept only
+/// if that person is not in the chain yet, nor asked it first, and the
+/// chain holds fewer than its most.
 pub async fn open(pool: &SqlitePool, new: NewRequest<'_>, most: u32) -> Result<Option<String>> {
     let id = Uuid::now_v7().to_string();
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let kept = sqlx::query(
         "INSERT INTO person_requests \
          (id, from_user_id, from_agent_id, from_channel, from_chat, to_user_id, to_agent_id, \
-          question) \
-         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 \
-         WHERE (SELECT COUNT(*) FROM person_requests WHERE from_user_id = ?2 \
-                AND to_user_id = ?6 AND state IN ('working', 'waiting')) < ?9",
+          question, parent_id, root_id, depth, held) \
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?10, ?11, ?12, ?10 IS NOT NULL \
+         WHERE (?10 IS NOT NULL OR (SELECT COUNT(*) FROM person_requests WHERE from_user_id = ?2 \
+                AND to_user_id = ?6 AND parent_id IS NULL \
+                AND state IN ('working', 'waiting')) < ?9) \
+         AND (?10 IS NULL OR ( \
+              NOT EXISTS (SELECT 1 FROM person_requests c \
+                          WHERE (c.id = ?11 OR c.root_id = ?11) AND c.to_user_id = ?6) \
+              AND (SELECT from_user_id FROM person_requests WHERE id = ?11) <> ?6 \
+              AND (SELECT COUNT(*) FROM person_requests c \
+                   WHERE c.id = ?11 OR c.root_id = ?11) < ?13))",
     )
     .bind(&id)
     .bind(new.from_user.to_string())
@@ -284,6 +320,10 @@ pub async fn open(pool: &SqlitePool, new: NewRequest<'_>, most: u32) -> Result<O
     .bind(new.to_agent.to_string())
     .bind(new.question)
     .bind(most)
+    .bind(new.chain.map(|c| c.parent))
+    .bind(new.chain.map(|c| c.root))
+    .bind(new.chain.map_or(0, |c| c.depth))
+    .bind(new.chain.map_or(0, |c| c.most))
     .execute(&mut *tx)
     .await?;
     if kept.rows_affected() == 0 {
@@ -319,7 +359,8 @@ pub async fn find(pool: &SqlitePool, id: &str) -> Result<Option<Request>> {
 /// The requests made of `user`, and those they made, the latest first.
 pub async fn of_user(pool: &SqlitePool, user: UserId) -> Result<Vec<Request>> {
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "{SELECT} WHERE r.from_user_id = ?1 OR r.to_user_id = ?1 \
+        "{SELECT} WHERE (r.from_user_id = ?1 OR r.to_user_id = ?1) \
+         AND NOT (r.to_user_id = ?1 AND r.held = 1) \
          ORDER BY r.state = 'waiting' DESC, r.asked_at DESC, r.id DESC LIMIT ?2"
     )))
     .bind(user.to_string())
@@ -331,7 +372,8 @@ pub async fn of_user(pool: &SqlitePool, user: UserId) -> Result<Vec<Request>> {
 /// How many requests wait for `user` to say whether the answer goes.
 pub async fn waiting_for(pool: &SqlitePool, user: UserId) -> Result<i64> {
     Ok(sqlx::query_scalar(
-        "SELECT COUNT(*) FROM person_requests WHERE to_user_id = ?1 AND state = 'waiting'",
+        "SELECT COUNT(*) FROM person_requests WHERE (to_user_id = ?1 AND state = 'waiting') \
+         OR (from_user_id = ?1 AND held = 1 AND state = 'working')",
     )
     .bind(user.to_string())
     .fetch_one(pool)
@@ -400,6 +442,7 @@ impl End {
 /// End request `id`, with `answer` in place of what was kept when there is
 /// one; false when it had ended.
 pub async fn close(pool: &SqlitePool, id: &str, end: End, answer: Option<&str>) -> Result<bool> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let done = sqlx::query(
         "UPDATE person_requests SET state = ?2, answer = COALESCE(?3, answer), \
          closed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') \
@@ -408,8 +451,45 @@ pub async fn close(pool: &SqlitePool, id: &str, end: End, answer: Option<&str>) 
     .bind(id)
     .bind(end.as_str())
     .bind(answer)
+    .execute(&mut *tx)
+    .await?;
+    if done.rows_affected() != 1 {
+        return Ok(false);
+    }
+    // What was asked on for it is over, however it ended.
+    sqlx::query(END_BELOW).bind(id).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
+/// Send request `id`, which `user`'s agent asked on and holds for them,
+/// with `question` in place of what it wrote when they changed it: whether
+/// it was theirs to send.
+pub async fn release(
+    pool: &SqlitePool,
+    id: &str,
+    user: UserId,
+    question: Option<&str>,
+) -> Result<bool> {
+    let done = sqlx::query(
+        "UPDATE person_requests SET held = 0, question = COALESCE(?3, question) \
+         WHERE id = ?1 AND from_user_id = ?2 AND held = 1 AND state = 'working'",
+    )
+    .bind(id)
+    .bind(user.to_string())
+    .bind(question)
     .execute(pool)
     .await?;
+    Ok(done.rows_affected() == 1)
+}
+
+/// Keep that what came of request `id`, asked on, was given to the agent
+/// that asked on: whether it was not before.
+pub async fn hand(pool: &SqlitePool, id: &str) -> Result<bool> {
+    let done = sqlx::query("UPDATE person_requests SET handed = 1 WHERE id = ?1 AND handed = 0")
+        .bind(id)
+        .execute(pool)
+        .await?;
     Ok(done.rows_affected() == 1)
 }
 
@@ -429,6 +509,40 @@ pub async fn send_at_once(pool: &SqlitePool, id: &str, answer: &str) -> Result<b
     Ok(done.rows_affected() == 1)
 }
 
+/// The requests asked on while preparing request `parent`, the first first.
+pub async fn children(pool: &SqlitePool, parent: &str) -> Result<Vec<Request>> {
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "{SELECT} WHERE r.parent_id = ?1 ORDER BY r.asked_at, r.id"
+    )))
+    .bind(parent)
+    .fetch_all(pool)
+    .await?)
+}
+
+/// The requests of the chain `root` began, itself among them.
+pub async fn chain(pool: &SqlitePool, root: &str) -> Result<Vec<Request>> {
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "{SELECT} WHERE r.id = ?1 OR r.root_id = ?1 ORDER BY r.asked_at, r.id"
+    )))
+    .bind(root)
+    .fetch_all(pool)
+    .await?)
+}
+
+/// Withdraw what was asked on below request `id` and is still open: what it
+/// was asked for is over.
+pub async fn end_below(pool: &SqlitePool, id: &str) -> Result<u64> {
+    let done = sqlx::query(END_BELOW).bind(id).execute(pool).await?;
+    Ok(done.rows_affected())
+}
+
+const END_BELOW: &str = "WITH RECURSIVE below(id) AS ( \
+         SELECT id FROM person_requests WHERE parent_id = ?1 \
+         UNION SELECT p.id FROM person_requests p JOIN below b ON p.parent_id = b.id) \
+     UPDATE person_requests SET state = 'withdrawn', \
+     closed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') \
+     WHERE id IN (SELECT id FROM below) AND state IN ('working', 'waiting')";
+
 /// End what was being prepared when the gateway stopped: no one answers it
 /// any more.
 pub async fn close_unfinished(pool: &SqlitePool) -> Result<u64> {
@@ -438,6 +552,20 @@ pub async fn close_unfinished(pool: &SqlitePool) -> Result<u64> {
     )
     .execute(pool)
     .await?;
+    // And what was asked on for one of those, as far down as it went.
+    loop {
+        let below = sqlx::query(
+            "UPDATE person_requests SET state = 'withdrawn', \
+             closed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') \
+             WHERE state IN ('working', 'waiting') AND parent_id IN \
+             (SELECT id FROM person_requests WHERE closed_at IS NOT NULL)",
+        )
+        .execute(pool)
+        .await?;
+        if below.rows_affected() == 0 {
+            break;
+        }
+    }
     Ok(done.rows_affected())
 }
 
@@ -790,6 +918,7 @@ mod tests {
                 to_user: bob,
                 to_agent: to,
                 question: "the November figures",
+                chain: None,
             },
             5,
         )
@@ -830,6 +959,171 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn what_was_asked_on_ends_with_what_it_was_asked_for() {
+        let pool = connect_in_memory().await.expect("pool");
+        let (ada, bob, cyd, dan) = (
+            person(&pool, "ada").await,
+            person(&pool, "bob").await,
+            person(&pool, "cyd").await,
+            person(&pool, "dan").await,
+        );
+        let (a, b, c) = (
+            agent(&pool, ada, "main").await,
+            agent(&pool, bob, "main").await,
+            agent(&pool, cyd, "main").await,
+        );
+        let d = agent(&pool, dan, "main").await;
+        let ask =
+            async |from: UserId, by: AgentId, to: UserId, at: AgentId, chain: Option<Chain<'_>>| {
+                open(
+                    &pool,
+                    NewRequest {
+                        from_user: from,
+                        from_agent: by,
+                        from_channel: None,
+                        from_chat: None,
+                        to_user: to,
+                        to_agent: at,
+                        question: "q",
+                        chain,
+                    },
+                    5,
+                )
+                .await
+                .unwrap()
+                .unwrap()
+            };
+        let first = ask(ada, a, bob, b, None).await;
+        let on = ask(
+            bob,
+            b,
+            cyd,
+            c,
+            Some(Chain {
+                parent: &first,
+                root: &first,
+                depth: 1,
+                most: 10,
+            }),
+        )
+        .await;
+        let further = ask(
+            cyd,
+            c,
+            dan,
+            d,
+            Some(Chain {
+                parent: &on,
+                root: &first,
+                depth: 2,
+                most: 10,
+            }),
+        )
+        .await;
+        assert_eq!(children(&pool, &first).await.unwrap().len(), 1);
+        assert_eq!(chain(&pool, &first).await.unwrap().len(), 3);
+        let below = find(&pool, &further).await.unwrap().unwrap();
+        assert_eq!((below.depth, below.for_name.as_deref()), (2, Some("ada")));
+        assert!(below.held, "held for its owner to send");
+        let sees = async |user: UserId| {
+            of_user(&pool, user)
+                .await
+                .unwrap()
+                .iter()
+                .any(|r| r.id == further)
+        };
+        assert!(!sees(dan).await, "not his to see before it is sent");
+        assert!(sees(cyd).await);
+        assert_eq!(waiting_for(&pool, cyd).await.unwrap(), 1);
+        assert!(
+            !release(&pool, &further, bob, None).await.unwrap(),
+            "not his"
+        );
+        assert!(release(&pool, &further, cyd, Some("better")).await.unwrap());
+        assert!(!find(&pool, &further).await.unwrap().unwrap().held);
+        assert!(sees(dan).await, "sent, his");
+        // Not who asked first, nor anyone twice.
+        let again = |to: UserId, at: AgentId| {
+            open(
+                &pool,
+                NewRequest {
+                    from_user: cyd,
+                    from_agent: c,
+                    from_channel: None,
+                    from_chat: None,
+                    to_user: to,
+                    to_agent: at,
+                    question: "q",
+                    chain: Some(Chain {
+                        parent: &on,
+                        root: &first,
+                        depth: 2,
+                        most: 10,
+                    }),
+                },
+                5,
+            )
+        };
+        assert!(again(ada, a).await.unwrap().is_none());
+        assert!(again(dan, d).await.unwrap().is_none());
+        assert!(hand(&pool, &further).await.unwrap());
+        assert!(!hand(&pool, &further).await.unwrap(), "once");
+        assert!(close(&pool, &first, End::Withdrawn, None).await.unwrap());
+        for id in [&on, &further] {
+            assert_eq!(find(&pool, id).await.unwrap().unwrap().state, "withdrawn");
+        }
+
+        // A chain asks so many at most; a restart ends it all the way down.
+        let next = ask(ada, a, bob, b, None).await;
+        let most = |parent: &str, depth: i64| {
+            let (parent, root, pool) = (parent.to_string(), next.clone(), &pool);
+            async move {
+                let mut opened = Vec::new();
+                for (to, at) in [(cyd, c), (dan, d)] {
+                    opened.push(
+                        open(
+                            pool,
+                            NewRequest {
+                                from_user: bob,
+                                from_agent: b,
+                                from_channel: None,
+                                from_chat: None,
+                                to_user: to,
+                                to_agent: at,
+                                question: "q",
+                                chain: Some(Chain {
+                                    parent: &parent,
+                                    root: &root,
+                                    depth,
+                                    most: 2,
+                                }),
+                            },
+                            5,
+                        )
+                        .await
+                        .unwrap(),
+                    );
+                }
+                opened
+            }
+        };
+        let opened = most(&next, 1).await;
+        assert!(
+            opened[0].is_some() && opened[1].is_none(),
+            "two in the chain at most"
+        );
+        let below = opened[0].clone().unwrap();
+        assert!(release(&pool, &below, bob, None).await.unwrap());
+        set_waiting(&pool, &below, "here").await.unwrap();
+        close_unfinished(&pool).await.unwrap();
+        assert_eq!(find(&pool, &next).await.unwrap().unwrap().state, "failed");
+        assert_eq!(
+            find(&pool, &below).await.unwrap().unwrap().state,
+            "withdrawn"
+        );
+    }
+
+    #[tokio::test]
     async fn a_request_ends_once_and_is_seen_by_both() {
         let pool = connect_in_memory().await.expect("pool");
         let (ada, bob, cyd) = (
@@ -852,6 +1146,7 @@ mod tests {
                     to_user: bob,
                     to_agent: to,
                     question,
+                    chain: None,
                 },
                 2,
             )
@@ -917,6 +1212,7 @@ mod tests {
                     to_user: to,
                     to_agent: agent,
                     question: "q",
+                    chain: None,
                 },
                 5,
             )
