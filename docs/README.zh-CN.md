@@ -799,7 +799,7 @@ per_user_per_minute = 30     # 0 表示不限
 
 Cron 任务（`POST /agents/{id}/cron`）也可以按某个时区的日历时间运行，使用五段式 cron 表达式或文字描述：`{"cron": "0 8 * * 1-5"}`，或 `{"every": "daily 08:00"}`（还有 `weekdays`、`weekends`、`weekly mon 10:00`、`monthly 1 09:00`、`hourly :15`）。时区为给定的 `timezone`，否则为任务创建时所有者的时区；任务会一直保留该时区。夏令时切换前后时间保持为本地时间：被切换跳过的时间会在切换后立即运行，被重复的时间只运行一次。网关停机期间到期的任务会在恢复后运行一次；此前错过的其他运行会被跳过。Agent 的 `set_timezone` 调用会记入审计日志 `user.timezone.updated`，每个用户每分钟最多 3 次；子 Agent 和跨 Agent 查询不提供该工具。
 
-配置修改会实时生效：`allowed_origins`、`[llm] default_model`、`[[llm.models]]` 和 `[channels]` 就地应用，其他修改（`listen`、`db_path`、各种路径、`[[bindings]]` 等）会记录为需要 `havn gateway restart` 才能生效——网关从不自行重启。在 `[channels]` 中，谁可以联系机器人（`dm_policy`、`allow_from`、`group_policy`、`allow_groups`、`admins`、`bot_username`）对下一条消息生效；新增或移除账户，或修改其 `adapter_token_ref`，会记录为需要重启，因为适配器的会话是凭其令牌接入的（已修改账户的策略仍会立即生效）。`[workspace] browse`、`[channel_texts]`、`[transcription]`、`[video]` 和 `[attachments]` 也会就地应用。每个 Agent 的资源限制来自 Agent 的角色策略，而不是全局配置块。
+配置修改会实时生效：`allowed_origins`、`[llm] default_model`、`[[llm.models]]` 和 `[channels]` 就地应用，其他修改（`listen`、`db_path`、各种路径、`[[bindings]]` 等）会记录为需要 `havn gateway restart` 才能生效——网关从不自行重启。在 `[channels]` 中，谁可以联系机器人（`dm_policy`、`allow_from`、`group_policy`、`allow_groups`、`admins`、`bot_username`）对下一条消息生效；新增或移除账户，或修改其 `adapter_token_ref`，会记录为需要重启，因为适配器的会话是凭其令牌接入的（已修改账户的策略仍会立即生效）。`[workspace] browse`、`[tasks] enabled`、`[channel_texts]`、`[transcription]`、`[video]` 和 `[attachments]` 也会就地应用。每个 Agent 的资源限制来自 Agent 的角色策略，而不是全局配置块。
 
 如需在非回环地址上暴露服务，请配置反向代理并启用 trust-header 模式：
 
@@ -834,6 +834,24 @@ browse = true   # 默认 false
 ```
 
 Dashboard 的 **settings** 页面可开启或关闭它并写入 config.toml（开启 `trust_header` 时只能通过文件修改）；修改立即生效。开启时，每个 Agent 都有该页面，除非其所有者在 Agent 设置页面关闭（`PUT /agents/{id}/workspace/access`）；关闭时，所有 Agent 都没有该页面，Agent 的设置也无法开启它。只有所有者可以浏览，且不能从其他站点的页面访问。工作区中的链接会列出其指向但从不跟随；Agent 的数据库和 `.havn` 从不列出或发送（按名称判断：Agent 复制到别处的副本会像普通文件一样显示，因为 Agent 本来就能读取它们）；超过 50 MB 的文件不会发送；图片就地显示，其他内容均作为下载发送。变更记入审计日志 `workspace.browse.changed` 和 `agent.workspace_browse.changed`。
+
+<a id="tasks"></a>
+### 任务
+
+大家可以在 Dashboard 的 **tasks** 页面把事情交给同一团队的人，对方回复之前，网关会一直提醒（issue #465）。默认关闭，运维者在 **settings** 页面或 config.toml 中开启，立即生效：
+
+```toml
+[tasks]
+enabled = true   # 默认 false
+```
+
+- **交给谁**：和自己在同一个团队里的人，与“询问其他人”相同；其他人就像不存在。一件事交给几个人，就是每人一条，状态和提醒各算各的。自己的列表不需要别人。
+- **发出去的就是写的人发的**，署他的名；发出后不能修改，只能撤回再发。
+- **接收人**回复“收到，在做”“完成”或“卡住”（卡住要写原因），可以在页面上，也可以用聊天软件里提醒消息的按钮（即 `/task done <id>` 一类命令，从关联到其主 Agent 的聊天发出）。接收人不能删除任务。
+- **提醒**发到接收人关联到主 Agent 的聊天软件，由网关计时，不调用模型：最短每 5 分钟一次，最多 1 到 20 次（默认 8 次），一有回复就停。到上限时告诉派出的人“提醒了几次没有回应”；如果这一轮一次都没送到聊天软件，就写“未送达”。“送达”的意思是在线的适配器接住了，不代表对方读了。对“收到，在做”的任务再提醒一轮，状态不变：提醒一次，然后等截止时间。到截止时间还是“收到，在做”或没回复的，届时再提醒一次，并通知派出的人。
+- **派出的人**可以撤回、重新打开卡住或完成的任务，或从头再提醒一轮。
+- **记录**（发出、每次提醒及是否送达、每次回复和变化，谁、什么时候）双方看到的是同一份，别人看不到；审计日志只记发生了什么（`task.sent`、`task.answered` 等），不记内容。关闭满一年的任务会被删除。
+- 离职的人、或双方不再同在一个团队时，不再提醒，记录里会写明。关闭后页面隐藏、不再提醒，任务保留；重新开启时，关闭期间到期的提醒各发一次，不会一起补发。重启时，停机期间到期的提醒最多补发一次。
 
 <a id="accounts"></a>
 ### 账号

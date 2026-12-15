@@ -27,30 +27,46 @@ pub struct Contact {
 /// The people `user` can ask: those in a team with them, who did not leave
 /// and have an agent.
 pub async fn contacts(pool: &SqlitePool, user: UserId) -> Result<Vec<Contact>> {
-    let rows: Vec<(String, String, Option<String>, String)> = sqlx::query_as(
-        "SELECT u.id, u.display_name, u.external_id, t.name \
+    Ok(teammates(pool, user)
+        .await?
+        .into_iter()
+        .filter(|(_, has_agent)| *has_agent)
+        .map(|(contact, _)| contact)
+        .collect())
+}
+
+/// The people in a team with `user` who did not leave, and whether each has
+/// an agent; not `user`, nor anyone if `user` left.
+pub async fn teammates(pool: &SqlitePool, user: UserId) -> Result<Vec<(Contact, bool)>> {
+    let rows: Vec<(String, String, Option<String>, String, bool)> = sqlx::query_as(
+        "SELECT u.id, u.display_name, u.external_id, t.name, \
+                EXISTS (SELECT 1 FROM agents a WHERE a.owner_id = u.id) \
          FROM team_memberships mine \
+         JOIN users me ON me.id = mine.user_id \
          JOIN team_memberships theirs ON theirs.team_id = mine.team_id \
          JOIN users u ON u.id = theirs.user_id \
          JOIN teams t ON t.id = mine.team_id \
          WHERE mine.user_id = ?1 AND u.id <> ?1 AND u.disabled_at IS NULL \
-           AND EXISTS (SELECT 1 FROM agents a WHERE a.owner_id = u.id) \
+           AND me.disabled_at IS NULL \
          ORDER BY u.display_name, u.id, t.name",
     )
     .bind(user.to_string())
     .fetch_all(pool)
     .await?;
-    let mut out: Vec<Contact> = Vec::new();
-    for (id, display_name, name, team) in rows {
+    let mut out: Vec<(Contact, bool)> = Vec::new();
+    for (id, display_name, name, team, has_agent) in rows {
         let id = UserId::from_uuid(parse_db_uuid(&id, "users.id")?);
-        match out.last_mut().filter(|last| last.id == id) {
-            Some(last) => last.teams.push(team),
-            None => out.push(Contact {
-                id,
-                display_name,
-                name,
-                teams: vec![team],
-            }),
+        match out.last_mut().filter(|(last, _)| last.id == id) {
+            Some((last, _)) => last.teams.push(team),
+            None => out.push((
+                Contact {
+                    id,
+                    display_name,
+                    name,
+                    teams: vec![team],
+                },
+                has_agent,
+            )),
         }
     }
     Ok(out)

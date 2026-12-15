@@ -39,6 +39,7 @@ mod secrets;
 mod shared_skills;
 mod skill_install;
 mod supervisor;
+mod tasks;
 mod timezone;
 mod transcribe;
 mod update_check;
@@ -189,6 +190,8 @@ struct AppState {
     /// `[workspace] browse`, hot-reloaded: whether owners may browse their
     /// agents' workspaces (issue #177).
     pub workspace_browse: Arc<std::sync::atomic::AtomicBool>,
+    /// `[tasks] enabled`, hot-reloaded (issue #465).
+    pub tasks_enabled: Arc<std::sync::atomic::AtomicBool>,
     /// `[dreaming]`, hot-reloaded: passes' defaults (issue #336).
     pub dreaming: Arc<ArcSwap<dreaming::Defaults>>,
     /// `[channel_texts]`, hot-reloaded: what channel bots tell senders
@@ -660,6 +663,7 @@ async fn serve() -> anyhow::Result<()> {
         llm: Arc::clone(&llm),
         models: models.clone(),
         workspace_browse,
+        tasks_enabled: reload_handles.tasks_enabled.clone(),
         dreaming: dreaming_defaults,
         channel_texts,
         transcription,
@@ -768,6 +772,11 @@ async fn serve() -> anyhow::Result<()> {
         images: reload_handles.images.clone(),
         images_rate: Arc::new(web_search::UserRate::new(images::TOOL_PER_USER_PER_MINUTE)),
     };
+    // Background task: the reminders of tasks (issue #465).
+    let tasks_task = tokio::spawn(tasks::remind(
+        socket_ctx.clone(),
+        state.tasks_enabled.clone(),
+    ));
     let socket_path = cfg.agent_socket_path.clone();
     let socket_task = tokio::spawn(async move {
         if let Err(e) = agent_socket::run_listener(&socket_path, socket_ctx).await {
@@ -953,6 +962,7 @@ async fn serve() -> anyhow::Result<()> {
         dreaming_task,
         cron_task,
         oauth_task,
+        tasks_task,
     ] {
         task.abort();
         let _ = task.await;
@@ -1012,6 +1022,16 @@ fn management() -> Router<AppState> {
         .route(
             "/people",
             get(api::login::people).post(api::login::add_person),
+        )
+        .route("/tasks", get(api::tasks::list).post(api::tasks::send))
+        .route("/tasks/waiting", get(api::tasks::waiting))
+        .route("/tasks/{id}/answer", post(api::tasks::answer))
+        .route("/tasks/{id}/withdraw", post(api::tasks::withdraw))
+        .route("/tasks/{id}/reopen", post(api::tasks::reopen))
+        .route("/tasks/{id}/remind", post(api::tasks::remind))
+        .route(
+            "/settings/tasks",
+            get(api::tasks::switch_get).put(api::tasks::switch_put),
         )
         .route("/requests", get(api::requests::list))
         .route("/requests/waiting", get(api::requests::waiting))

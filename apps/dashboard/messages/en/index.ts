@@ -2,6 +2,7 @@ import common from "./common";
 import errors from "./errors";
 import sidebar from "./sidebar";
 import skills from "./skills";
+import tasks from "./tasks";
 import home from "./home";
 import agentsNew from "./agentsNew";
 import agentChat from "./agentChat";
@@ -25,6 +26,7 @@ const en = {
   errors,
   sidebar,
   skills,
+  tasks,
   home,
   agentsNew,
   agentChat,

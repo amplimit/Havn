@@ -20,6 +20,8 @@ const sidebar = {
   credentials: "credentials",
   usage: "usage",
   requests: "requests",
+  tasks: "tasks",
+  tasksWaiting: "{count, plural, one {# task for you} other {# tasks for you}}",
   requestsWaiting: "{count, plural, one {# waits for you} other {# wait for you}}",
   teamsLink: "teams",
   settings: "settings",

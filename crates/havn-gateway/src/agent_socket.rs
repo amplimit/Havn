@@ -1669,21 +1669,25 @@ fn bots_of(ctx: &AgentSocketCtx, agent_id: AgentId) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Tell `agent`'s owner `text` in their own chats with its bots, where they
-/// linked one.
+/// Tell `agent`'s owner `text`, with the gateway's `buttons`, in their own
+/// chats with its bots, where they linked one; whether the adapter of one of
+/// them, connected, took it, which is not that they read it. One kept for an
+/// adapter's resume has not reached them.
 pub async fn tell_owner_in_apps(
     ctx: &AgentSocketCtx,
     agent: &havn_db::repo::agents::Agent,
     text: &str,
-) {
+    buttons: Vec<Vec<havn_core::Button>>,
+) -> bool {
     let links = match havn_db::repo::channel_access::list_links(&ctx.db, Some(agent.owner_id)).await
     {
         Ok(links) => links,
         Err(e) => {
             warn!(agent_id = %agent.id, error = %e, "could not find an owner's chat apps");
-            return;
+            return false;
         }
     };
+    let mut reached = false;
     for (channel, account) in bots_of(ctx, agent.id) {
         for link in links.iter().filter(|l| l.channel == channel) {
             let message = OutboundMessage {
@@ -1691,14 +1695,19 @@ pub async fn tell_owner_in_apps(
                 channel_id: crate::channel_id_codec::encode(&channel, &account, &link.sender_id),
                 content: havn_core::MessageContent::Text { text: text.into() },
                 reply_to: None,
-                buttons: Vec::new(),
+                buttons: buttons.clone(),
                 poll: None,
                 partial: false,
                 last: false,
             };
-            route_outbound(agent.id, message, ctx).await;
+            let live = ctx
+                .channel_router
+                .is_live(&crate::channel_router::AccountKey::new(&channel, &account))
+                .await;
+            reached |= deliver_outbound(agent.id, message, ctx).await && live;
         }
     }
+    reached
 }
 
 /// The conversation of a webhook's calls in the runtime (issue #236): this
@@ -4996,6 +5005,288 @@ mod tests {
                 .await
                 .expect("db"),
             "nor is it let go at once"
+        );
+    }
+
+    /// A task from Ada to Bob, reminded every 5 minutes at most twice.
+    async fn task_for(
+        ctx: &AgentSocketCtx,
+        from: UserId,
+        to: UserId,
+    ) -> havn_db::repo::tasks::Task {
+        use havn_db::repo::tasks;
+        let ids = tasks::send(
+            &ctx.db,
+            tasks::NewTask {
+                from_user: from,
+                to_users: &[to],
+                agent: None,
+                text: "the weekly report",
+                due_at: None,
+                remind_minutes: Some(5),
+                remind_most: 2,
+            },
+            chrono::Utc::now(),
+        )
+        .await
+        .expect("sent");
+        tasks::find(&ctx.db, &ids[0])
+            .await
+            .expect("db")
+            .expect("kept")
+    }
+
+    async fn reminded(ctx: &AgentSocketCtx, id: &str) -> havn_db::repo::tasks::Task {
+        use havn_db::repo::tasks;
+        let task = tasks::find(&ctx.db, id).await.expect("db").expect("kept");
+        let at = task
+            .next_remind_at
+            .as_deref()
+            .map(|at| {
+                chrono::DateTime::parse_from_rfc3339(at)
+                    .expect("time")
+                    .with_timezone(&chrono::Utc)
+            })
+            .expect("due");
+        crate::tasks::remind_one(ctx, &task, at).await;
+        tasks::find(&ctx.db, id).await.expect("db").expect("kept")
+    }
+
+    async fn record(ctx: &AgentSocketCtx, id: &str) -> Vec<(String, Option<bool>)> {
+        havn_db::repo::tasks::events(&ctx.db, &[id.to_string()])
+            .await
+            .expect("db")
+            .into_iter()
+            .map(|e| (e.kind, e.reached))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_task_is_reminded_in_the_linked_chat_with_buttons_until_its_limit() {
+        use havn_db::repo::channel_access;
+        use havn_proto::channel::ChannelFrame;
+        let mut ctx = ctx_with(false, false).await;
+        let ((ada, _, _hers_rx), (bob, his, _his_rx)) = two_people(&ctx).await;
+        ctx.bindings = Arc::new(vec![crate::config::ChannelBindingConfig {
+            agent_id: his.to_string(),
+            channel: "telegram".into(),
+            account_id: "bot".into(),
+        }]);
+        let mut channels = std::collections::BTreeMap::new();
+        channels.insert(
+            "telegram".to_string(),
+            crate::config::ChannelEntry {
+                accounts: vec![crate::config::ChannelAccount {
+                    id: "bot".into(),
+                    adapter_token_ref: "secret:channel:telegram:bot".into(),
+                    dm_policy: crate::config::DmPolicy::Open,
+                    allow_from: Vec::new(),
+                    admins: Vec::new(),
+                    bot_username: None,
+                    group_policy: crate::config::GroupPolicy::Off,
+                    allow_groups: Vec::new(),
+                }],
+            },
+        );
+        ctx.channels.store(Arc::new(channels));
+        let (adapter_tx, mut adapter) = mpsc::channel(8);
+        ctx.channel_router
+            .register(
+                crate::channel_router::AccountKey::new("telegram", "bot"),
+                adapter_tx,
+            )
+            .await;
+        let code = channel_access::create_link_code(&ctx.db, "telegram", "bot", bob)
+            .await
+            .expect("code");
+        channel_access::redeem(
+            &ctx.db,
+            "telegram",
+            "bot",
+            "tg:1",
+            &code.code,
+            chrono::Utc::now(),
+            false,
+        )
+        .await
+        .expect("redeem")
+        .expect("linked");
+
+        let task = task_for(&ctx, ada, bob).await;
+        let after = reminded(&ctx, &task.id).await;
+        assert_eq!(after.reminded, 1);
+        let Ok(ChannelFrame::Outbound(sent)) = adapter.try_recv() else {
+            panic!("not sent to his chat");
+        };
+        assert_eq!(sent.to, "tg:1");
+        let shown = format!("{sent:?}");
+        assert!(
+            shown.contains("the weekly report")
+                && shown.contains(&format!("/task acknowledged {}", task.id))
+                && shown.contains(&format!("/task done {}", task.id)),
+            "{shown}"
+        );
+        let after = reminded(&ctx, &task.id).await;
+        assert_eq!((after.reminded, after.next_remind_at), (2, None));
+        assert_eq!(
+            record(&ctx, &task.id).await,
+            [
+                ("sent".to_string(), None),
+                ("reminded".to_string(), Some(true)),
+                ("reminded".to_string(), Some(true)),
+                ("gave_up".to_string(), Some(true)),
+            ]
+        );
+        // He answers with a button; it is his alone to.
+        let language = havn_core::Language::English;
+        let args = format!("done {}", task.id);
+        let not_his =
+            crate::tasks::answer_from_chat(&ctx.db, true, Some(ada), &args, language).await;
+        assert!(not_his.contains("not yours"), "{not_his}");
+        let stuck = crate::tasks::answer_from_chat(
+            &ctx.db,
+            true,
+            Some(bob),
+            &format!("stuck {}", task.id),
+            language,
+        )
+        .await;
+        assert!(stuck.contains("Say why"), "{stuck}");
+        let off = crate::tasks::answer_from_chat(&ctx.db, false, Some(bob), &args, language).await;
+        assert!(off.contains("turned off"), "{off}");
+        let done = crate::tasks::answer_from_chat(&ctx.db, true, Some(bob), &args, language).await;
+        assert!(done.contains("Noted"), "{done}");
+    }
+
+    #[tokio::test]
+    async fn reminding_again_what_is_on_it_ends_nothing() {
+        use havn_db::repo::tasks;
+        let ctx = ctx_with(false, false).await;
+        let ((ada, _, _hers_rx), (bob, _, _his_rx)) = two_people(&ctx).await;
+        let ids = tasks::send(
+            &ctx.db,
+            tasks::NewTask {
+                from_user: ada,
+                to_users: &[bob],
+                agent: None,
+                text: "the weekly report",
+                due_at: None,
+                remind_minutes: Some(5),
+                remind_most: 1,
+            },
+            chrono::Utc::now(),
+        )
+        .await
+        .expect("sent");
+        let now = chrono::Utc::now();
+        assert!(
+            tasks::answer(
+                &ctx.db,
+                &ids[0],
+                bob,
+                tasks::Answer::Acknowledged,
+                None,
+                false,
+                now
+            )
+            .await
+            .expect("db")
+        );
+        assert!(
+            tasks::change(&ctx.db, &ids[0], ada, tasks::Change::RemindAgain, now)
+                .await
+                .expect("db")
+        );
+        let after = reminded(&ctx, &ids[0]).await;
+        assert_eq!(
+            (after.state.as_str(), after.next_remind_at),
+            ("acknowledged", None)
+        );
+        let kinds: Vec<String> = record(&ctx, &ids[0])
+            .await
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect();
+        assert_eq!(
+            kinds,
+            ["sent", "acknowledged", "remind_again", "reminded"],
+            "no gave_up"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_reminder_kept_for_an_adapter_not_connected_has_not_reached_them() {
+        use havn_db::repo::channel_access;
+        let mut ctx = ctx_with(false, false).await;
+        let ((ada, _, _hers_rx), (bob, his, _his_rx)) = two_people(&ctx).await;
+        ctx.bindings = Arc::new(vec![crate::config::ChannelBindingConfig {
+            agent_id: his.to_string(),
+            channel: "telegram".into(),
+            account_id: "bot".into(),
+        }]);
+        let mut channels = std::collections::BTreeMap::new();
+        channels.insert(
+            "telegram".to_string(),
+            crate::config::ChannelEntry {
+                accounts: vec![crate::config::ChannelAccount {
+                    id: "bot".into(),
+                    adapter_token_ref: "secret:channel:telegram:bot".into(),
+                    dm_policy: crate::config::DmPolicy::Open,
+                    allow_from: Vec::new(),
+                    admins: Vec::new(),
+                    bot_username: None,
+                    group_policy: crate::config::GroupPolicy::Off,
+                    allow_groups: Vec::new(),
+                }],
+            },
+        );
+        ctx.channels.store(Arc::new(channels));
+        let code = channel_access::create_link_code(&ctx.db, "telegram", "bot", bob)
+            .await
+            .expect("code");
+        channel_access::redeem(
+            &ctx.db,
+            "telegram",
+            "bot",
+            "tg:1",
+            &code.code,
+            chrono::Utc::now(),
+            false,
+        )
+        .await
+        .expect("redeem")
+        .expect("linked");
+        let task = task_for(&ctx, ada, bob).await;
+        reminded(&ctx, &task.id).await;
+        assert_eq!(
+            record(&ctx, &task.id).await.last(),
+            Some(&("reminded".to_string(), Some(false)))
+        );
+    }
+
+    #[tokio::test]
+    async fn reminders_that_reach_no_one_say_so_and_none_go_to_who_left() {
+        let ctx = ctx_with(false, false).await;
+        let ((ada, _, _hers_rx), (bob, _, _his_rx)) = two_people(&ctx).await;
+        let task = task_for(&ctx, ada, bob).await;
+        reminded(&ctx, &task.id).await;
+        reminded(&ctx, &task.id).await;
+        assert_eq!(
+            record(&ctx, &task.id).await.last(),
+            Some(&("gave_up".to_string(), Some(false))),
+            "not delivered, not unanswered"
+        );
+        let task = task_for(&ctx, ada, bob).await;
+        sqlx::query("UPDATE users SET disabled_at = '2026-12-15T00:00:00Z' WHERE id = ?1")
+            .bind(bob.to_string())
+            .execute(&ctx.db)
+            .await
+            .expect("left");
+        let after = reminded(&ctx, &task.id).await;
+        assert_eq!((after.reminded, after.next_remind_at), (0, None));
+        assert_eq!(
+            record(&ctx, &task.id).await.last(),
+            Some(&("stopped".to_string(), None))
         );
     }
 

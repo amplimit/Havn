@@ -408,6 +408,15 @@ impl ChannelRouter {
         }
     }
 
+    /// Whether an adapter is connected for `key` now.
+    pub async fn is_live(&self, key: &AccountKey) -> bool {
+        self.inner
+            .lock()
+            .await
+            .get(key)
+            .is_some_and(|s| s.tx.as_ref().is_some_and(|tx| !tx.is_closed()))
+    }
+
     /// Whether the adapter holding `key` now shows replies as they are
     /// written (issue #325).
     pub async fn takes_writing(&self, key: &AccountKey) -> bool {

@@ -252,12 +252,23 @@ pub const CHOOSE: Command = Command {
     admin: false,
 };
 
+/// `/task`, what the buttons of a task's reminder send (issue #465): not
+/// listed either.
+pub const TASK: Command = Command {
+    name: "task",
+    aliases: &[],
+    args: "<acknowledged | done | stuck> <id> [why]",
+    about: "Answer a task you were handed",
+    about_zh: "回复交给你的任务",
+    admin: false,
+};
+
 /// The command named `name` (lowercase), by its name or an alias.
 #[must_use]
 pub fn find(name: &str) -> Option<&'static Command> {
     COMMANDS
         .iter()
-        .chain(std::iter::once(&CHOOSE))
+        .chain([&CHOOSE, &TASK])
         .find(|c| c.name == name || c.aliases.contains(&name))
 }
 
@@ -507,6 +518,30 @@ pub async fn run(state: &AppState, asker: &Asker, command: &Command, args: &str)
             Action::Reply(decide(state, asker, command.name == "approve", args).await)
         }
         "allow" => Action::Reply(allow(state, asker, args).await),
+        // The owner of the agent whose chat it is, as whom the task is for.
+        "task" => {
+            let owner = if asker.owner {
+                agents_repo::find_by_id(&state.db, asker.agent_id)
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|agent| agent.owner_id)
+            } else {
+                None
+            };
+            Action::Reply(
+                crate::tasks::answer_from_chat(
+                    &state.db,
+                    state
+                        .tasks_enabled
+                        .load(std::sync::atomic::Ordering::Relaxed),
+                    owner,
+                    args,
+                    language,
+                )
+                .await,
+            )
+        }
         other => {
             warn!(command = other, "a chat command with no handler");
             Action::Reply(language.pick(format!("(/{other} does not work here.)"), format!("（/{other} 在这里不能用。）")))

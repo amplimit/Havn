@@ -1,0 +1,594 @@
+//! `/tasks`: what the caller handed people of their teams, what they were
+//! handed, and their own list (issue #465), while the operator has tasks on.
+
+use std::str::FromStr as _;
+use std::sync::atomic::Ordering;
+
+use axum::Json;
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use chrono::{DateTime, Utc};
+use havn_core::UserId;
+use havn_db::repo::person_requests;
+use havn_db::repo::tasks::{self, Answer, Change, Event, NewTask, Task};
+use serde::{Deserialize, Serialize};
+
+use crate::AppState;
+use crate::api::ApiError;
+use crate::audit;
+use crate::auth::AuthedUser;
+
+const MAX_TEXT_CHARS: usize = 4000;
+use crate::tasks::MAX_WHY_CHARS;
+/// People one task is sent to at once, at most.
+const MAX_PEOPLE: usize = 50;
+const FEWEST_MINUTES: i64 = 5;
+const MOST_MINUTES: i64 = 7 * 24 * 60;
+const REMINDERS: std::ops::RangeInclusive<i64> = 1..=20;
+const DEFAULT_REMINDERS: i64 = 8;
+const MOST_DAYS_AHEAD: i64 = 3650;
+
+fn on(state: &AppState) -> Result<(), ApiError> {
+    if state.tasks_enabled.load(Ordering::Relaxed) {
+        Ok(())
+    } else {
+        Err(ApiError::Forbidden(
+            "tasks are turned off on this gateway; its operator turns them on in its settings"
+                .into(),
+        ))
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct EventView {
+    pub at: String,
+    /// Who; `None` for the gateway.
+    pub by: Option<String>,
+    pub kind: String,
+    pub reached: Option<bool>,
+    pub text: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct TaskView {
+    pub id: String,
+    pub batch_id: String,
+    /// Sent by the caller (their own list too).
+    pub mine: bool,
+    /// For the caller (their own list too).
+    pub for_me: bool,
+    pub from: String,
+    pub to: String,
+    pub text: String,
+    pub drafted_by: String,
+    pub due_at: Option<String>,
+    pub remind_minutes: Option<i64>,
+    pub remind_most: i64,
+    pub reminded: i64,
+    pub state: String,
+    pub sent_at: Option<String>,
+    pub closed_at: Option<String>,
+    pub events: Vec<EventView>,
+}
+
+impl TaskView {
+    fn of(task: Task, me: &str, events: Vec<EventView>) -> Self {
+        Self {
+            mine: task.from_user_id == me,
+            for_me: task.to_user_id == me,
+            id: task.id,
+            batch_id: task.batch_id,
+            from: task.from_name,
+            to: task.to_name,
+            text: task.text,
+            drafted_by: task.drafted_by,
+            due_at: task.due_at,
+            remind_minutes: task.remind_minutes,
+            remind_most: task.remind_most,
+            reminded: task.reminded,
+            state: task.state,
+            sent_at: task.sent_at,
+            closed_at: task.closed_at,
+            events,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct Person {
+    pub id: String,
+    pub name: String,
+    pub teams: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct TasksView {
+    pub enabled: bool,
+    pub tasks: Vec<TaskView>,
+    /// Whom the caller can hand a task: the people of their teams.
+    pub people: Vec<Person>,
+}
+
+/// `GET /tasks`.
+pub async fn list(
+    State(state): State<AppState>,
+    user: AuthedUser,
+) -> Result<Json<TasksView>, ApiError> {
+    if on(&state).is_err() {
+        return Ok(Json(TasksView {
+            enabled: false,
+            tasks: Vec::new(),
+            people: Vec::new(),
+        }));
+    }
+    let me = user.id.to_string();
+    let found = tasks::of_user(&state.db, user.id).await?;
+    let ids: Vec<String> = found.iter().map(|t| t.id.clone()).collect();
+    let mut events = tasks::events(&state.db, &ids).await?;
+    let mut views = Vec::with_capacity(found.len());
+    for task in found {
+        let (its, rest): (Vec<Event>, Vec<Event>) =
+            events.into_iter().partition(|e| e.task_id == task.id);
+        events = rest;
+        let its = its
+            .into_iter()
+            .map(|e| EventView {
+                at: e.at,
+                by: e.by_name,
+                kind: e.kind,
+                reached: e.reached,
+                text: e.text,
+            })
+            .collect();
+        views.push(TaskView::of(task, &me, its));
+    }
+    let people = person_requests::teammates(&state.db, user.id)
+        .await?
+        .into_iter()
+        .map(|(c, _)| Person {
+            id: c.id.to_string(),
+            name: c.display_name,
+            teams: c.teams,
+        })
+        .collect();
+    Ok(Json(TasksView {
+        enabled: true,
+        tasks: views,
+        people,
+    }))
+}
+
+/// `GET /tasks/waiting`: how many tasks wait for the caller's answer, and
+/// whether there are tasks at all.
+pub async fn waiting(
+    State(state): State<AppState>,
+    user: AuthedUser,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let enabled = on(&state).is_ok();
+    let waiting = if enabled {
+        tasks::waiting_for(&state.db, user.id).await?
+    } else {
+        0
+    };
+    Ok(Json(
+        serde_json::json!({ "enabled": enabled, "waiting": waiting }),
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewTaskBody {
+    /// The ids of whom it is for; the caller's own for their own list.
+    pub to: Vec<String>,
+    pub text: String,
+    #[serde(default)]
+    pub due_at: Option<DateTime<Utc>>,
+    /// Minutes between reminders; none, none.
+    #[serde(default)]
+    pub remind_minutes: Option<i64>,
+    #[serde(default)]
+    pub remind_most: Option<i64>,
+}
+
+/// `POST /tasks`: what the caller wrote, sent: one task for each person.
+pub async fn send(
+    State(state): State<AppState>,
+    user: AuthedUser,
+    Json(req): Json<NewTaskBody>,
+) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+    on(&state)?;
+    let text = req.text.trim();
+    if text.is_empty() || text.chars().count() > MAX_TEXT_CHARS {
+        return Err(ApiError::BadRequest(format!(
+            "what to do, in 1 to {MAX_TEXT_CHARS} characters"
+        )));
+    }
+    if req.to.is_empty() || req.to.len() > MAX_PEOPLE {
+        return Err(ApiError::BadRequest(format!(
+            "1 to {MAX_PEOPLE} people it is for"
+        )));
+    }
+    if req
+        .remind_minutes
+        .is_some_and(|m| !(FEWEST_MINUTES..=MOST_MINUTES).contains(&m))
+    {
+        return Err(ApiError::BadRequest(format!(
+            "reminders at least every {FEWEST_MINUTES} minutes, and at most a week apart"
+        )));
+    }
+    let now = Utc::now();
+    if req
+        .due_at
+        .is_some_and(|due| due <= now || due > now + chrono::Duration::days(MOST_DAYS_AHEAD))
+    {
+        return Err(ApiError::BadRequest(
+            "a due time ahead, within ten years".into(),
+        ));
+    }
+    let most = req.remind_most.unwrap_or(DEFAULT_REMINDERS);
+    if !REMINDERS.contains(&most) {
+        return Err(ApiError::BadRequest(format!(
+            "{} to {} reminders",
+            REMINDERS.start(),
+            REMINDERS.end()
+        )));
+    }
+    let mut to = Vec::new();
+    for id in &req.to {
+        // Someone the caller cannot reach is as someone who is not there.
+        let person = UserId::from_str(id).map_err(|_| ApiError::NotFound)?;
+        if !crate::tasks::reach(&state.db, user.id, person).await? {
+            return Err(ApiError::NotFound);
+        }
+        if !to.contains(&person) {
+            to.push(person);
+        }
+    }
+    let ids = tasks::send(
+        &state.db,
+        NewTask {
+            from_user: user.id,
+            to_users: &to,
+            agent: None,
+            text,
+            due_at: req.due_at,
+            remind_minutes: req.remind_minutes,
+            remind_most: most,
+        },
+        now,
+    )
+    .await?;
+    audit::record_user_action(
+        &state.db,
+        user.id,
+        "task.sent",
+        serde_json::json!({ "tasks": ids, "people": to.len() }),
+    )
+    .await;
+    Ok((StatusCode::CREATED, Json(serde_json::json!({ "ids": ids }))))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnswerBody {
+    /// `acknowledged`, `done` or `stuck`.
+    pub answer: String,
+    /// Why it is stuck, or a word with it.
+    #[serde(default)]
+    pub text: Option<String>,
+}
+
+/// `POST /tasks/{id}/answer`: the person it is for answers it.
+pub async fn answer(
+    State(state): State<AppState>,
+    user: AuthedUser,
+    Path(id): Path<String>,
+    Json(req): Json<AnswerBody>,
+) -> Result<StatusCode, ApiError> {
+    on(&state)?;
+    let answer = match req.answer.as_str() {
+        "acknowledged" => Answer::Acknowledged,
+        "done" => Answer::Done,
+        "stuck" => Answer::Stuck,
+        _ => return Err(ApiError::BadRequest("acknowledged, done or stuck".into())),
+    };
+    let text = req.text.as_deref().map(str::trim).filter(|t| !t.is_empty());
+    if text.is_some_and(|t| t.chars().count() > MAX_WHY_CHARS) {
+        return Err(ApiError::BadRequest(format!(
+            "at most {MAX_WHY_CHARS} characters"
+        )));
+    }
+    if answer == Answer::Stuck && text.is_none() {
+        return Err(ApiError::BadRequest("say why it is stuck".into()));
+    }
+    if tasks::answer(&state.db, &id, user.id, answer, text, false, Utc::now()).await? {
+        audit::record_user_action(
+            &state.db,
+            user.id,
+            "task.answered",
+            serde_json::json!({ "task": id, "answer": answer.as_str() }),
+        )
+        .await;
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::Conflict(
+            "this task is not yours to answer now: it was answered or withdrawn".into(),
+        ))
+    }
+}
+
+async fn changed(
+    state: &AppState,
+    user: &AuthedUser,
+    id: &str,
+    change: Change,
+    action: &str,
+) -> Result<StatusCode, ApiError> {
+    on(state)?;
+    if tasks::change(&state.db, id, user.id, change, Utc::now()).await? {
+        audit::record_user_action(
+            &state.db,
+            user.id,
+            action,
+            serde_json::json!({ "task": id }),
+        )
+        .await;
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::Conflict(
+            "that does not apply to this task now".into(),
+        ))
+    }
+}
+
+/// `POST /tasks/{id}/withdraw`: who sent it no longer wants it.
+pub async fn withdraw(
+    State(state): State<AppState>,
+    user: AuthedUser,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    changed(&state, &user, &id, Change::Withdraw, "task.withdrawn").await
+}
+
+/// `POST /tasks/{id}/reopen`: what was stuck or done is open again.
+pub async fn reopen(
+    State(state): State<AppState>,
+    user: AuthedUser,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    changed(&state, &user, &id, Change::Reopen, "task.reopened").await
+}
+
+/// `POST /tasks/{id}/remind`: its reminders from the start, now.
+pub async fn remind(
+    State(state): State<AppState>,
+    user: AuthedUser,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    changed(
+        &state,
+        &user,
+        &id,
+        Change::RemindAgain,
+        "task.reminded_again",
+    )
+    .await
+}
+
+#[derive(Debug, Serialize)]
+pub struct SwitchView {
+    pub enabled: bool,
+    /// The caller may change it: the operator, not with `trust_header`.
+    pub editable: bool,
+}
+
+/// `GET /settings/tasks`.
+pub async fn switch_get(State(state): State<AppState>, user: AuthedUser) -> Json<SwitchView> {
+    Json(SwitchView {
+        enabled: state.tasks_enabled.load(Ordering::Relaxed),
+        editable: user.operator,
+    })
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SwitchPut {
+    pub enabled: bool,
+}
+
+/// `PUT /settings/tasks`: turn tasks on or off for the gateway, written to
+/// config.toml. Off, they are kept, and nobody is reminded.
+pub async fn switch_put(
+    State(state): State<AppState>,
+    user: AuthedUser,
+    Json(req): Json<SwitchPut>,
+) -> Result<Json<SwitchView>, ApiError> {
+    user.must_operate("turning tasks on or off")?;
+    {
+        let _writing = state.models_write.lock().await;
+        let path = state.config_path.clone();
+        tokio::task::spawn_blocking(move || {
+            crate::config::write_switch(&path, "tasks", "enabled", req.enabled)
+        })
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .map_err(|e| ApiError::Internal(format!("{e:#}")))?;
+        state.tasks_enabled.store(req.enabled, Ordering::Relaxed);
+    }
+    audit::record_user_action(
+        &state.db,
+        user.id,
+        "tasks.switched",
+        serde_json::json!({ "enabled": req.enabled }),
+    )
+    .await;
+    Ok(switch_get(State(state), user).await)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used, clippy::unwrap_used)]
+
+    use super::*;
+    use havn_db::repo::{roles, team_memberships, teams, users};
+
+    async fn person(state: &AppState, name: &str) -> AuthedUser {
+        let id = UserId::new();
+        users::create_with_id(&state.db, id, name, Some(name))
+            .await
+            .expect("user");
+        AuthedUser {
+            id,
+            display_name: name.into(),
+            operator: false,
+        }
+    }
+
+    async fn team(state: &AppState, people: &[&AuthedUser]) {
+        let team = teams::create(&state.db, teams::NewTeam { name: "sales" })
+            .await
+            .expect("team");
+        let role = roles::create(
+            &state.db,
+            roles::NewRole {
+                team_id: Some(team.id),
+                name: "member",
+                policy: &havn_core::Policy::default(),
+            },
+        )
+        .await
+        .expect("role");
+        for p in people {
+            team_memberships::add(&state.db, p.id, team.id, role.id)
+                .await
+                .expect("member");
+        }
+    }
+
+    fn body(to: &[&AuthedUser]) -> Json<NewTaskBody> {
+        Json(NewTaskBody {
+            to: to.iter().map(|p| p.id.to_string()).collect(),
+            text: "the weekly report".into(),
+            due_at: None,
+            remind_minutes: Some(15),
+            remind_most: None,
+        })
+    }
+
+    async fn ids(
+        state: &AppState,
+        user: &AuthedUser,
+        to: &[&AuthedUser],
+    ) -> Result<Vec<String>, ApiError> {
+        let (_, Json(sent)) = send(State(state.clone()), user.clone(), body(to)).await?;
+        Ok(sent["ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|id| id.as_str().unwrap().to_string())
+            .collect())
+    }
+
+    #[tokio::test]
+    async fn a_task_goes_to_the_people_of_ones_teams_and_is_theirs_to_answer() {
+        let (state, _) = crate::auth::tests::state_with(false).await;
+        let (ada, bob, cem, dan) = (
+            person(&state, "ada").await,
+            person(&state, "bob").await,
+            person(&state, "cem").await,
+            person(&state, "dan").await,
+        );
+        team(&state, &[&ada, &bob, &cem]).await;
+        // Dan is in no team of hers: as someone who is not there.
+        assert!(matches!(
+            ids(&state, &ada, &[&bob, &dan]).await,
+            Err(ApiError::NotFound)
+        ));
+        let sent = ids(&state, &ada, &[&bob, &cem]).await.expect("sent");
+        assert_eq!(sent.len(), 2);
+        let mut past = body(&[&bob]);
+        past.due_at = Some(Utc::now() - chrono::Duration::hours(1));
+        assert!(matches!(
+            send(State(state.clone()), ada.clone(), past).await,
+            Err(ApiError::BadRequest(_))
+        ));
+        let own = ids(&state, &dan, &[&dan]).await.expect("his own list");
+        assert_eq!(own.len(), 1);
+        let Json(bobs) = list(State(state.clone()), bob.clone()).await.expect("list");
+        assert_eq!(bobs.tasks.len(), 1);
+        assert!(bobs.tasks[0].for_me && !bobs.tasks[0].mine);
+        assert_eq!(bobs.tasks[0].from, "ada");
+        let Json(dans) = list(State(state.clone()), dan.clone()).await.expect("list");
+        assert_eq!(dans.tasks.len(), 1, "his own alone");
+        assert!(dans.people.is_empty());
+
+        let answer_it = |who: &AuthedUser, id: &str, what: &str, text: Option<&str>| {
+            answer(
+                State(state.clone()),
+                who.clone(),
+                Path(id.to_string()),
+                Json(AnswerBody {
+                    answer: what.into(),
+                    text: text.map(str::to_string),
+                }),
+            )
+        };
+        assert!(matches!(
+            answer_it(&cem, &sent[0], "done", None).await,
+            Err(ApiError::Conflict(_))
+        ));
+        assert!(matches!(
+            answer_it(&bob, &sent[0], "stuck", None).await,
+            Err(ApiError::BadRequest(_))
+        ));
+        answer_it(&bob, &sent[0], "acknowledged", None)
+            .await
+            .expect("on it");
+        answer_it(&bob, &sent[0], "stuck", Some("no data"))
+            .await
+            .expect("stuck");
+        // Only she reopens or withdraws it.
+        assert!(
+            reopen(State(state.clone()), bob.clone(), Path(sent[0].clone()))
+                .await
+                .is_err()
+        );
+        reopen(State(state.clone()), ada.clone(), Path(sent[0].clone()))
+            .await
+            .expect("reopened");
+        withdraw(State(state.clone()), ada.clone(), Path(sent[1].clone()))
+            .await
+            .expect("withdrawn");
+        let Json(hers) = list(State(state.clone()), ada.clone()).await.expect("list");
+        let states: Vec<&str> = hers.tasks.iter().map(|t| t.state.as_str()).collect();
+        assert_eq!(states.iter().filter(|s| **s == "open").count(), 1);
+        assert!(states.contains(&"withdrawn"));
+    }
+
+    #[tokio::test]
+    async fn off_there_are_no_tasks_and_they_are_kept() {
+        let (state, _) = crate::auth::tests::state_with(false).await;
+        let ada = person(&state, "ada").await;
+        ids(&state, &ada, &[&ada]).await.expect("noted");
+        state.tasks_enabled.store(false, Ordering::Relaxed);
+        assert!(matches!(
+            ids(&state, &ada, &[&ada]).await,
+            Err(ApiError::Forbidden(_))
+        ));
+        let Json(off) = list(State(state.clone()), ada.clone()).await.expect("list");
+        assert!(!off.enabled && off.tasks.is_empty());
+        assert!(
+            switch_put(
+                State(state.clone()),
+                ada.clone(),
+                Json(SwitchPut { enabled: true })
+            )
+            .await
+            .is_err(),
+            "the operator's"
+        );
+        state.tasks_enabled.store(true, Ordering::Relaxed);
+        let Json(on) = list(State(state.clone()), ada).await.expect("list");
+        assert_eq!(on.tasks.len(), 1, "kept");
+    }
+}

@@ -37,6 +37,7 @@ pub mod roles;
 pub mod search;
 pub mod secrets;
 pub mod skills;
+pub mod tasks;
 pub mod team_credentials;
 pub mod teams;
 pub mod usage;
