@@ -34,8 +34,17 @@ async fn find(pool: &sqlx::SqlitePool, who: &str) -> anyhow::Result<User> {
 }
 
 async fn note(pool: &sqlx::SqlitePool, action: &str, about: Option<&User>) -> anyhow::Result<()> {
+    note_with(pool, action, about, serde_json::json!({ "on_host": true })).await
+}
+
+async fn note_with(
+    pool: &sqlx::SqlitePool,
+    action: &str,
+    about: Option<&User>,
+    mut details: serde_json::Value,
+) -> anyhow::Result<()> {
     let host = users::ensure_default(pool).await?;
-    let mut details = serde_json::json!({ "on_host": true });
+    details["on_host"] = true.into();
     if let Some(user) = about {
         details["user_id"] = user.id.to_string().into();
         details["name"] = user.external_id.clone().into();
@@ -218,6 +227,74 @@ pub async fn invite(name: &str, display_name: Option<&str>) -> anyhow::Result<()
     let token = logins::new_link(&pool, user.id).await?;
     note(&pool, "login.link_made", Some(&user)).await?;
     print_link(&cfg, &user, &token);
+    Ok(())
+}
+
+/// `havn user reach`.
+pub async fn reach(who: &str, only: Option<Vec<String>>, off: bool) -> anyhow::Result<()> {
+    use havn_db::repo::person_requests::{ReachList, reach_list, set_reach_list};
+    let pool = open_db_pub().await?;
+    let user = find(&pool, who).await?;
+    let changing = only.is_some() || off;
+    let list = match (only, off) {
+        (Some(names), _) => {
+            let mut allowed = Vec::new();
+            for name in names.iter().map(|n| n.trim()).filter(|n| !n.is_empty()) {
+                let one = find(&pool, name).await?;
+                if one.id != user.id && !allowed.contains(&one.id) {
+                    allowed.push(one.id);
+                }
+            }
+            ReachList {
+                by_list: true,
+                allowed,
+            }
+        }
+        (None, true) => ReachList {
+            by_list: false,
+            ..reach_list(&pool, user.id).await?
+        },
+        (None, false) => reach_list(&pool, user.id).await?,
+    };
+    if changing {
+        let at = havn_db::repo::tasks::stamp(chrono::Utc::now());
+        set_reach_list(&pool, user.id, &list, &at).await?;
+        let kept = reach_list(&pool, user.id).await?;
+        note_with(
+            &pool,
+            "user.reach_list.updated",
+            Some(&user),
+            serde_json::json!({
+                "by_list": kept.by_list,
+                "allowed": kept.allowed.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            }),
+        )
+        .await?;
+    }
+    let kept = reach_list(&pool, user.id).await?;
+    let mut names = Vec::new();
+    for id in &kept.allowed {
+        if let Some(one) = users::find_by_id(&pool, *id).await? {
+            names.push(one.external_id.unwrap_or(one.display_name));
+        }
+    }
+    if kept.by_list {
+        if names.is_empty() {
+            println!(
+                "Nobody reaches {who}: nobody asks them, hands them tasks or sends them notices."
+            );
+        } else {
+            println!(
+                "Only {} reach {who}: ask them, hand them tasks or send them notices.",
+                names.join(", ")
+            );
+        }
+    } else {
+        println!("The people of {who}'s teams reach them.");
+        if !names.is_empty() {
+            println!("Kept for `--only`: {}.", names.join(", "));
+        }
+    }
     Ok(())
 }
 

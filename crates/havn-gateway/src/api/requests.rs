@@ -158,7 +158,8 @@ pub async fn decide(
             "this no longer waits for you: it was decided or withdrawn".into(),
         )),
         Decided::Unreachable => Err(ApiError::Conflict(
-            "nothing was sent: you and they are no longer in a team together, or one of you left"
+            "nothing was sent: you and they no longer reach each other (no team together, one of \
+             you left, or only the people on a list reach them)"
                 .into(),
         )),
     }

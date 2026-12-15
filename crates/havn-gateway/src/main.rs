@@ -1051,6 +1051,7 @@ fn management() -> Router<AppState> {
         .route("/requests/allowed/{user}", delete(api::requests::disallow))
         .route("/people/{id}/link", post(api::login::person_link))
         .route("/people/{id}/disabled", put(api::login::disable_person))
+        .route("/people/{id}/reach", put(api::login::set_reach))
         .route(
             "/me/domains",
             get(api::search::me_get).put(api::search::me_put),

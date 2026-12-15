@@ -253,18 +253,20 @@ impl People {
 }
 
 /// Whether who asked `request` can still ask who was asked: in a team with
-/// them, and neither left.
+/// them, neither left, and not kept out by a list of the one asked. A list
+/// of the one who asked does not keep the answer from them.
 async fn still_reach(db: &SqlitePool, request: &Request) -> bool {
     let (Ok(asker), Ok(asked)) = (request.from_user(), request.to_user()) else {
         return false;
     };
-    // Each is among the other's: someone who left is among nobody's.
-    let knows = async |one: UserId, other: UserId| {
-        requests::contacts(db, one)
-            .await
-            .is_ok_and(|contacts| contacts.iter().any(|c| c.id == other))
-    };
-    knows(asker, asked).await && knows(asked, asker).await
+    // Someone who left is among nobody's.
+    let asks = requests::contacts(db, asker)
+        .await
+        .is_ok_and(|contacts| contacts.iter().any(|c| c.id == asked));
+    let answers = requests::teammates(db, asked)
+        .await
+        .is_ok_and(|people| people.iter().any(|(c, _)| c.id == asker));
+    asks && answers
 }
 
 async fn audit(db: &SqlitePool, user: UserId, action: &str, details: serde_json::Value) {
@@ -509,13 +511,21 @@ async fn prepare(ctx: &AgentSocketCtx, id: &str) {
             return;
         }
     };
-    let at_once = match (request.to_user(), request.from_user()) {
-        (Ok(user), Ok(asker)) => {
-            requests::allows(&ctx.db, user, asker)
-                .await
-                .unwrap_or(false)
-                && still_reach(&ctx.db, &request).await
+    // Who asked may have been kept out meanwhile: it ends unanswered, and
+    // the one asked is not bothered with it.
+    if !still_reach(&ctx.db, &request).await {
+        if matches!(
+            requests::close(&ctx.db, id, End::Failed, None).await,
+            Ok(true)
+        ) {
+            ctx.people.bring(id).await;
         }
+        return;
+    }
+    let at_once = match (request.to_user(), request.from_user()) {
+        (Ok(user), Ok(asker)) => requests::allows(&ctx.db, user, asker)
+            .await
+            .unwrap_or(false),
         _ => false,
     };
     let done = if at_once {

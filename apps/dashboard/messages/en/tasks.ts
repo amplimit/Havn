@@ -96,7 +96,7 @@ const tasks = {
     delivered: "notice sent to their chat apps",
     received: "got it",
     received_by_agent: "got it (by their agent)",
-    stopped: "reminders stopped: they no longer share a team, or one left",
+    stopped: "reminders stopped: they no longer reach each other (no team together, one left, or a list)",
   },
 } as const;
 

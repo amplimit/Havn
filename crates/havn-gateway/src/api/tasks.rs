@@ -176,7 +176,7 @@ pub async fn list(
             });
         views.push(TaskView::of(task, &me, its, answer_draft, now));
     }
-    let people = person_requests::teammates(&state.db, user.id)
+    let people = person_requests::reachable(&state.db, user.id)
         .await?
         .into_iter()
         .map(|(c, _)| Person {
