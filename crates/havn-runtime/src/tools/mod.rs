@@ -328,17 +328,18 @@ impl ToolRegistry {
         }
         // Another agent takes text alone, and its requests do not outlive
         // their answer, nor change what the agent is told or set to do.
+        // Another person's answer may carry files, which its owner sees
+        // before they go (issue #459).
         if for_agent
-            && matches!(
+            && (matches!(
                 tool_name,
                 "ask_choice"
                     | "todo"
                     | "schedule"
                     | "secret_request"
-                    | "send_file"
                     | "set_timezone"
                     | "skill_manage"
-            )
+            ) || (tool_name == "send_file" && !gateway::for_another_person()))
         {
             return true;
         }
@@ -475,8 +476,11 @@ impl ToolRegistry {
         } else {
             // What another person asked for is looked at as a whole, before
             // it goes to them (issue #463), not at each thing read for it.
+            // A file added to such an answer goes only with it, which the
+            // owner looks at with its files (issue #459).
             crate::approvals::Review::of(name).filter(|review| {
-                *review == crate::approvals::Review::Call || !gateway::for_another_person()
+                !gateway::for_another_person()
+                    || (*review == crate::approvals::Review::Call && name != "send_file")
             })
         };
         let mut must_ask = false;

@@ -413,6 +413,22 @@ pub async fn close(pool: &SqlitePool, id: &str, end: End, answer: Option<&str>) 
     Ok(done.rows_affected() == 1)
 }
 
+/// Send `answer` to request `id` at once, as prepared, when it carries no
+/// file: whether it went. A file added meanwhile keeps it for its owner.
+pub async fn send_at_once(pool: &SqlitePool, id: &str, answer: &str) -> Result<bool> {
+    let done = sqlx::query(
+        "UPDATE person_requests SET state = 'sent', answer = ?2, \
+         closed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') \
+         WHERE id = ?1 AND state = 'working' \
+         AND NOT EXISTS (SELECT 1 FROM person_request_files f WHERE f.request_id = ?1)",
+    )
+    .bind(id)
+    .bind(answer)
+    .execute(pool)
+    .await?;
+    Ok(done.rows_affected() == 1)
+}
+
 /// End what was being prepared when the gateway stopped: no one answers it
 /// any more.
 pub async fn close_unfinished(pool: &SqlitePool) -> Result<u64> {
@@ -469,6 +485,83 @@ pub async fn allowed_by(pool: &SqlitePool, user: UserId) -> Result<Vec<Allowed>>
          JOIN users u ON u.id = p.asker_id WHERE p.user_id = ?1 ORDER BY u.display_name, u.id",
     )
     .bind(user.to_string())
+    .fetch_all(pool)
+    .await?)
+}
+
+/// A file with what someone's agent answered (issue #459).
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct RequestFile {
+    pub id: String,
+    pub request_id: String,
+    pub agent_id: String,
+    /// Its id in that agent's outbox.
+    pub outbox_id: String,
+    pub name: String,
+    pub bytes: i64,
+}
+
+/// Add the file `outbox_id` of `agent`'s outbox to its answer to request
+/// `request`, while it prepares it, as the `most`th at most: its id, or
+/// `None` when the request is not that agent's to answer now, or has as
+/// many already.
+pub async fn attach(
+    pool: &SqlitePool,
+    request: &str,
+    agent: AgentId,
+    outbox_id: &str,
+    name: &str,
+    bytes: i64,
+    most: i64,
+) -> Result<Option<String>> {
+    let id = Uuid::now_v7().to_string();
+    let done = sqlx::query(
+        "INSERT INTO person_request_files (id, request_id, agent_id, outbox_id, name, bytes, \
+         added_at) \
+         SELECT ?1, r.id, ?3, ?4, ?5, ?6, strftime('%Y-%m-%dT%H:%M:%fZ', 'now') \
+         FROM person_requests r WHERE r.id = ?2 AND r.state = 'working' AND r.to_agent_id = ?3 \
+         AND (SELECT COUNT(*) FROM person_request_files f WHERE f.request_id = r.id) < ?7",
+    )
+    .bind(&id)
+    .bind(request)
+    .bind(agent.to_string())
+    .bind(outbox_id)
+    .bind(name)
+    .bind(bytes)
+    .bind(most)
+    .execute(pool)
+    .await?;
+    Ok((done.rows_affected() == 1).then_some(id))
+}
+
+/// Take file `file` out of the answer to request `request`, while it waits
+/// for `user`, who was asked: what it was, for its bytes to go too.
+pub async fn detach(
+    pool: &SqlitePool,
+    request: &str,
+    file: &str,
+    user: UserId,
+) -> Result<Option<RequestFile>> {
+    Ok(sqlx::query_as(
+        "DELETE FROM person_request_files WHERE id = ?2 AND request_id = ?1 AND EXISTS \
+         (SELECT 1 FROM person_requests r WHERE r.id = ?1 AND r.to_user_id = ?3 \
+          AND r.state = 'waiting') \
+         RETURNING id, request_id, agent_id, outbox_id, name, bytes",
+    )
+    .bind(request)
+    .bind(file)
+    .bind(user.to_string())
+    .fetch_optional(pool)
+    .await?)
+}
+
+/// The files with the answer to request `request`, the first first.
+pub async fn files(pool: &SqlitePool, request: &str) -> Result<Vec<RequestFile>> {
+    Ok(sqlx::query_as(
+        "SELECT id, request_id, agent_id, outbox_id, name, bytes FROM person_request_files \
+         WHERE request_id = ?1 ORDER BY added_at, id",
+    )
+    .bind(request)
     .fetch_all(pool)
     .await?)
 }
@@ -677,6 +770,63 @@ mod tests {
         assert_eq!(main().await, second);
         agents::delete(&pool, second).await.expect("deleted");
         assert_eq!(main().await, first);
+    }
+
+    #[tokio::test]
+    async fn files_go_with_an_answer_while_it_is_prepared_by_the_agent_asked() {
+        let pool = connect_in_memory().await.expect("pool");
+        let (ada, bob) = (person(&pool, "ada").await, person(&pool, "bob").await);
+        let (from, to) = (
+            agent(&pool, ada, "main").await,
+            agent(&pool, bob, "main").await,
+        );
+        let id = open(
+            &pool,
+            NewRequest {
+                from_user: ada,
+                from_agent: from,
+                from_channel: None,
+                from_chat: None,
+                to_user: bob,
+                to_agent: to,
+                question: "the November figures",
+            },
+            5,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(
+            attach(&pool, &id, from, "o1", "x.xlsx", 10, 2)
+                .await
+                .unwrap()
+                .is_none(),
+            "not the agent asked"
+        );
+        for n in 0..2 {
+            assert!(
+                attach(&pool, &id, to, &format!("o{n}"), "november.xlsx", 10, 2)
+                    .await
+                    .unwrap()
+                    .is_some()
+            );
+        }
+        assert!(
+            attach(&pool, &id, to, "o3", "more.xlsx", 10, 2)
+                .await
+                .unwrap()
+                .is_none(),
+            "two at most"
+        );
+        assert_eq!(files(&pool, &id).await.unwrap().len(), 2);
+        set_waiting(&pool, &id, "here").await.unwrap();
+        assert!(
+            attach(&pool, &id, to, "o4", "late.xlsx", 10, 9)
+                .await
+                .unwrap()
+                .is_none(),
+            "prepared already"
+        );
     }
 
     #[tokio::test]

@@ -42,7 +42,9 @@ pub fn spec() -> GatewayToolSpec {
                       they asked for. Give its path relative to your workspace, such as \
                       out/report.pdf. It reaches them the way their app shows files (a \
                       picture in place or a download in the dashboard, a document in a \
-                      messaging app). Up to 25 MB."
+                      messaging app). Up to 25 MB. While you prepare an answer for another \
+                      person, it goes with your answer instead, at most 5, for your owner to see \
+                      before anything is sent."
             .into(),
         input_schema: json!({
             "type": "object",
