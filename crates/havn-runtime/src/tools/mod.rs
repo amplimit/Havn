@@ -320,6 +320,11 @@ impl ToolRegistry {
         if tool_name == "agent_query" && !for_owner_alone() {
             return true;
         }
+        // What is read for another person is looked at by the owner before it
+        // goes (issue #463): nothing leaves on the way, as a page asked for.
+        if gateway::for_another_person() && matches!(tool_name, "web_fetch" | "web_search") {
+            return true;
+        }
         // Another agent takes text alone, and its requests do not outlive
         // their answer, nor change what the agent is told or set to do.
         if for_agent
@@ -466,7 +471,11 @@ impl ToolRegistry {
         let review = if owner && !in_group {
             None
         } else {
-            crate::approvals::Review::of(name)
+            // What another person asked for is looked at as a whole, before
+            // it goes to them (issue #463), not at each thing read for it.
+            crate::approvals::Review::of(name).filter(|review| {
+                *review == crate::approvals::Review::Call || !gateway::for_another_person()
+            })
         };
         let mut must_ask = false;
         if let Some(hooks) = &self.hooks {
@@ -829,6 +838,53 @@ mod tests {
             assert!(!reg.disabled_in(context::WEBCHAT, tool), "{tool}");
             assert!(!reg.disabled_in(context::SUBAGENT, tool), "{tool}");
         }
+    }
+
+    #[tokio::test]
+    async fn for_another_person_reading_is_not_held_and_running_is() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("sales.csv"), "42").expect("file");
+        let env = ToolCtx {
+            workspace_dir: dir.path().to_path_buf(),
+            agent_db: havn_db::agent::connect_in_memory().await.expect("agent db"),
+            policy: Arc::new(Policy::default()),
+        };
+        let reg = registry(Policy::default());
+        let run = async |conversation: &str, tool: &str, input: serde_json::Value| {
+            gateway::CONVERSATION
+                .scope(
+                    conversation.to_string(),
+                    gateway::FROM_OWNER.scope(
+                        false,
+                        reg.execute_for(context::AGENT_QUERY, tool, input, &env),
+                    ),
+                )
+                .await
+        };
+        let person = format!("{}r1", havn_proto::PERSON_CONVERSATION);
+        let read = run(
+            &person,
+            "file_read",
+            serde_json::json!({"path": "sales.csv"}),
+        )
+        .await;
+        assert!(read.text().contains("42"), "{}", read.text());
+        let ran = run(&person, "shell", serde_json::json!({"command": "echo x"})).await;
+        assert!(ran.is_error(), "{}", ran.text());
+        for web in ["web_fetch", "web_search"] {
+            let hidden = gateway::CONVERSATION.sync_scope(person.clone(), || {
+                reg.disabled_in(context::AGENT_QUERY, web)
+            });
+            assert!(hidden, "{web}");
+        }
+        // Elsewhere someone else's reading waits for the owner.
+        let held = run(
+            "ch|telegram|bot|tg:1",
+            "file_read",
+            serde_json::json!({"path": "sales.csv"}),
+        )
+        .await;
+        assert!(held.is_error(), "{}", held.text());
     }
 
     #[tokio::test]

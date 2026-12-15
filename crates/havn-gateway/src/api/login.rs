@@ -220,6 +220,7 @@ pub async fn link_password(
     if let Some(why) = refused(&req.password, user.external_id.as_deref().unwrap_or("")) {
         return Err(ApiError::BadRequest(why));
     }
+    let first = logins::password_hash(&state.db, user.id).await?.is_none();
     let hash = state.passwords.hash(req.password).await?;
     let user = logins::use_link(&state.db, &req.token, &hash)
         .await?
@@ -231,6 +232,11 @@ pub async fn link_password(
         json!({ "by": "link", "browser": browser(&headers) }),
     )
     .await;
+    // Made with `havn user invite`, or before accounts came with an agent: at
+    // its first password, not when one forgotten is chosen again.
+    if first {
+        give_first_agent(&state, user.id, &user.display_name).await;
+    }
     let_in(&state, user.id, &hash, &headers).await
 }
 
@@ -483,36 +489,59 @@ pub struct PersonView {
     pub has_password: bool,
     /// Unix seconds.
     pub link_until: Option<i64>,
-    pub agents: i64,
+    pub agents: Vec<PersonAgent>,
     pub last_seen_at: Option<i64>,
     /// The caller.
     pub this: bool,
 }
 
-/// `GET /people`: the gateway's accounts.
+/// An agent of someone's, as the operator sees it: that it is there, not what
+/// is in it.
+#[derive(Debug, Serialize)]
+pub struct PersonAgent {
+    pub name: String,
+    /// Others reach them through it.
+    pub main: bool,
+    pub running: bool,
+}
+
+/// `GET /people`: the gateway's accounts, and the agents each has.
 pub async fn people(
     State(state): State<AppState>,
     user: AuthedUser,
 ) -> Result<Json<Vec<PersonView>>, ApiError> {
     user.must_operate(PEOPLE)?;
     let me = user.id.to_string();
-    let all = logins::people(&state.db).await?;
-    Ok(Json(
-        all.into_iter()
-            .map(|p| PersonView {
-                this: p.id == me,
-                id: p.id,
-                name: p.name,
-                display_name: p.display_name,
-                operator: p.operator,
-                disabled: p.disabled,
-                has_password: p.has_password,
-                link_until: p.link_until,
-                agents: p.agents,
-                last_seen_at: p.last_seen_at,
-            })
-            .collect(),
-    ))
+    let mut out = Vec::new();
+    for p in logins::people(&state.db).await? {
+        let mut agents = Vec::new();
+        if p.agents > 0 {
+            let id = person(&p.id)?;
+            let main = havn_db::repo::person_requests::main_agent(&state.db, id)
+                .await?
+                .map(|agent| agent.id);
+            for agent in havn_db::repo::agents::list_for_owner(&state.db, id).await? {
+                agents.push(PersonAgent {
+                    main: Some(agent.id) == main,
+                    running: state.registry.is_connected(agent.id).await,
+                    name: agent.name,
+                });
+            }
+        }
+        out.push(PersonView {
+            this: p.id == me,
+            id: p.id,
+            name: p.name,
+            display_name: p.display_name,
+            operator: p.operator,
+            disabled: p.disabled,
+            has_password: p.has_password,
+            link_until: p.link_until,
+            agents,
+            last_seen_at: p.last_seen_at,
+        });
+    }
+    Ok(Json(out))
 }
 
 #[derive(Debug, Deserialize)]
@@ -606,8 +635,17 @@ pub async fn add_person(
         json!({ "user_id": id.to_string(), "name": name }),
     )
     .await;
+    give_first_agent(&state, id, display_name).await;
     let link = new_link(&state, &user, id, &headers).await?;
     Ok((StatusCode::CREATED, Json(link)))
+}
+
+/// The agent an account comes with (issue #463). One without it can make its
+/// own, so a failure is not the account's.
+async fn give_first_agent(state: &AppState, user: UserId, display_name: &str) {
+    if let Err(e) = crate::api::agents::first_agent(state, user, display_name).await {
+        tracing::warn!(user_id = %user, error = %e, "an account was left without an agent");
+    }
 }
 
 fn person(id: &str) -> Result<UserId, ApiError> {
@@ -1025,7 +1063,18 @@ mod tests {
         let (_, bob) = bob(&anyone, &ada).await;
         let me = bob.get("/api/me").await.body;
         assert_eq!(me["operator"], false);
-        assert_eq!(bob.get("/api/agents").await.body, json!([]));
+        // The agent the account came with, and no other.
+        let his = bob.get("/api/agents").await.body;
+        assert_eq!(his.as_array().map(Vec::len), Some(1), "{his}");
+        assert_eq!(
+            (&his[0]["name"], &his[0]["main"]),
+            (&json!("bob"), &json!(true))
+        );
+        let people = ada.get("/api/people").await.body;
+        assert_eq!(
+            people[1]["agents"],
+            json!([{ "name": "bob", "main": true, "running": false }])
+        );
         let refused = [
             (Method::GET, "/api/people", Value::Null),
             (Method::POST, "/api/people", json!({ "name": "eve" })),

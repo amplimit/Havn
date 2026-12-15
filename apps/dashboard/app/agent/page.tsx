@@ -1944,8 +1944,9 @@ function Chat({ id }: { id: string }) {
 
 /** The channel of a chat with another agent (issue #460). */
 const OTHER_AGENT = "agent";
-/** How the scope of one starts. */
+/** How the scope of one starts, and of one in which another person asks. */
 const FROM_AGENT = "from-agent:";
+const FROM_PERSON = "from-agent:person:";
 
 /** In place of the composer for a chat with another agent, which is read here. */
 function AgentChatBar({ agent }: { agent: string }) {
@@ -3694,7 +3695,7 @@ function OwnerApproval({
         <strong>{before ? t("ownerApproval.questionCall") : t("ownerApproval.questionResult")}</strong>{" "}
         <span className="font-mono">{request.tool}</span>{" "}
         <span style={muted}>
-          {request.conversation
+          {request.conversation && !request.conversation.startsWith(FROM_PERSON)
             ? shown.owner
               ? t("ownerApproval.groupIn", { conversation: request.conversation })
               : t("ownerApproval.otherIn", { conversation: request.conversation })

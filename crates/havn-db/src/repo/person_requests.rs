@@ -1,0 +1,599 @@
+//! People who reach each other through their agents (issue #463): who can be
+//! asked, the agent they are reached through, what was asked, and whose
+//! questions are answered without asking them each time.
+
+use havn_core::{AgentId, UserId};
+use sqlx::SqlitePool;
+use uuid::Uuid;
+
+use crate::Result;
+use crate::repo::agents::{self, Agent};
+use crate::repo::parse_db_uuid;
+
+/// Requests kept of each person, asked or answered, at most.
+const KEPT: i64 = 200;
+
+/// Someone who can be asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Contact {
+    pub id: UserId,
+    pub display_name: String,
+    /// What they sign in with.
+    pub name: Option<String>,
+    /// The teams they share with who asks.
+    pub teams: Vec<String>,
+}
+
+/// The people `user` can ask: those in a team with them, who did not leave
+/// and have an agent.
+pub async fn contacts(pool: &SqlitePool, user: UserId) -> Result<Vec<Contact>> {
+    let rows: Vec<(String, String, Option<String>, String)> = sqlx::query_as(
+        "SELECT u.id, u.display_name, u.external_id, t.name \
+         FROM team_memberships mine \
+         JOIN team_memberships theirs ON theirs.team_id = mine.team_id \
+         JOIN users u ON u.id = theirs.user_id \
+         JOIN teams t ON t.id = mine.team_id \
+         WHERE mine.user_id = ?1 AND u.id <> ?1 AND u.disabled_at IS NULL \
+           AND EXISTS (SELECT 1 FROM agents a WHERE a.owner_id = u.id) \
+         ORDER BY u.display_name, u.id, t.name",
+    )
+    .bind(user.to_string())
+    .fetch_all(pool)
+    .await?;
+    let mut out: Vec<Contact> = Vec::new();
+    for (id, display_name, name, team) in rows {
+        let id = UserId::from_uuid(parse_db_uuid(&id, "users.id")?);
+        match out.last_mut().filter(|last| last.id == id) {
+            Some(last) => last.teams.push(team),
+            None => out.push(Contact {
+                id,
+                display_name,
+                name,
+                teams: vec![team],
+            }),
+        }
+    }
+    Ok(out)
+}
+
+/// The agent `user` is reached through: the one they named, else their
+/// oldest, one of their own before a team's.
+pub async fn main_agent(pool: &SqlitePool, user: UserId) -> Result<Option<Agent>> {
+    let id: Option<String> = sqlx::query_scalar(
+        "SELECT a.id FROM agents a JOIN users u ON u.id = a.owner_id WHERE a.owner_id = ?1 \
+         ORDER BY a.id = u.main_agent_id DESC, a.team_id IS NOT NULL, a.created_at, a.id LIMIT 1",
+    )
+    .bind(user.to_string())
+    .fetch_optional(pool)
+    .await?;
+    match id {
+        Some(id) => {
+            agents::find_by_id(pool, AgentId::from_uuid(parse_db_uuid(&id, "agents.id")?)).await
+        }
+        None => Ok(None),
+    }
+}
+
+/// Reach `user` through `agent`, one of theirs; false when it is not.
+pub async fn set_main_agent(pool: &SqlitePool, user: UserId, agent: AgentId) -> Result<bool> {
+    let done = sqlx::query(
+        "UPDATE users SET main_agent_id = ?2 \
+         WHERE id = ?1 AND EXISTS (SELECT 1 FROM agents WHERE id = ?2 AND owner_id = ?1)",
+    )
+    .bind(user.to_string())
+    .bind(agent.to_string())
+    .execute(pool)
+    .await?;
+    Ok(done.rows_affected() == 1)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct Request {
+    pub id: String,
+    pub from_user_id: String,
+    pub from_agent_id: Option<String>,
+    pub from_channel: Option<String>,
+    pub from_chat: Option<String>,
+    pub to_user_id: String,
+    pub to_agent_id: Option<String>,
+    pub question: String,
+    pub answer: Option<String>,
+    pub state: String,
+    pub asked_at: String,
+    pub closed_at: Option<String>,
+    /// How each is called now.
+    pub from_name: String,
+    pub to_name: String,
+}
+
+impl Request {
+    /// The agent that asked, unless it was deleted.
+    pub fn from_agent(&self) -> Result<Option<AgentId>> {
+        self.from_agent_id
+            .as_deref()
+            .map(|id| {
+                Ok(AgentId::from_uuid(parse_db_uuid(
+                    id,
+                    "person_requests.from_agent_id",
+                )?))
+            })
+            .transpose()
+    }
+
+    pub fn from_user(&self) -> Result<UserId> {
+        Ok(UserId::from_uuid(parse_db_uuid(
+            &self.from_user_id,
+            "person_requests.from_user_id",
+        )?))
+    }
+
+    pub fn to_user(&self) -> Result<UserId> {
+        Ok(UserId::from_uuid(parse_db_uuid(
+            &self.to_user_id,
+            "person_requests.to_user_id",
+        )?))
+    }
+}
+
+const SELECT: &str = "SELECT r.id, r.from_user_id, r.from_agent_id, r.from_channel, r.from_chat, \
+     r.to_user_id, r.to_agent_id, r.question, r.answer, r.state, r.asked_at, r.closed_at, \
+     f.display_name AS from_name, t.display_name AS to_name \
+     FROM person_requests r JOIN users f ON f.id = r.from_user_id \
+     JOIN users t ON t.id = r.to_user_id";
+
+#[derive(Debug, Clone)]
+pub struct NewRequest<'a> {
+    pub from_user: UserId,
+    pub from_agent: AgentId,
+    pub from_channel: Option<&'a str>,
+    pub from_chat: Option<&'a str>,
+    pub to_user: UserId,
+    pub to_agent: AgentId,
+    pub question: &'a str,
+}
+
+/// Keep a request, unless `most` of theirs to that person are open already.
+pub async fn open(pool: &SqlitePool, new: NewRequest<'_>, most: u32) -> Result<Option<String>> {
+    let id = Uuid::now_v7().to_string();
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let kept = sqlx::query(
+        "INSERT INTO person_requests \
+         (id, from_user_id, from_agent_id, from_channel, from_chat, to_user_id, to_agent_id, \
+          question) \
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 \
+         WHERE (SELECT COUNT(*) FROM person_requests WHERE from_user_id = ?2 \
+                AND to_user_id = ?6 AND state IN ('working', 'waiting')) < ?9",
+    )
+    .bind(&id)
+    .bind(new.from_user.to_string())
+    .bind(new.from_agent.to_string())
+    .bind(new.from_channel)
+    .bind(new.from_chat)
+    .bind(new.to_user.to_string())
+    .bind(new.to_agent.to_string())
+    .bind(new.question)
+    .bind(most)
+    .execute(&mut *tx)
+    .await?;
+    if kept.rows_affected() == 0 {
+        return Ok(None);
+    }
+    // Of what they asked, what neither side keeps among its latest.
+    sqlx::query(
+        "DELETE FROM person_requests AS r WHERE r.closed_at IS NOT NULL AND r.from_user_id = ?1 \
+         AND r.id NOT IN (SELECT id FROM person_requests \
+                          WHERE from_user_id = ?1 OR to_user_id = ?1 \
+                          ORDER BY asked_at DESC, id DESC LIMIT ?2) \
+         AND r.id NOT IN (SELECT id FROM person_requests AS o \
+                          WHERE o.from_user_id = r.to_user_id OR o.to_user_id = r.to_user_id \
+                          ORDER BY o.asked_at DESC, o.id DESC LIMIT ?2)",
+    )
+    .bind(new.from_user.to_string())
+    .bind(KEPT)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Some(id))
+}
+
+pub async fn find(pool: &SqlitePool, id: &str) -> Result<Option<Request>> {
+    Ok(
+        sqlx::query_as(sqlx::AssertSqlSafe(format!("{SELECT} WHERE r.id = ?1")))
+            .bind(id)
+            .fetch_optional(pool)
+            .await?,
+    )
+}
+
+/// The requests made of `user`, and those they made, the latest first.
+pub async fn of_user(pool: &SqlitePool, user: UserId) -> Result<Vec<Request>> {
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "{SELECT} WHERE r.from_user_id = ?1 OR r.to_user_id = ?1 \
+         ORDER BY r.state = 'waiting' DESC, r.asked_at DESC, r.id DESC LIMIT ?2"
+    )))
+    .bind(user.to_string())
+    .bind(KEPT)
+    .fetch_all(pool)
+    .await?)
+}
+
+/// How many requests wait for `user` to say whether the answer goes.
+pub async fn waiting_for(pool: &SqlitePool, user: UserId) -> Result<i64> {
+    Ok(sqlx::query_scalar(
+        "SELECT COUNT(*) FROM person_requests WHERE to_user_id = ?1 AND state = 'waiting'",
+    )
+    .bind(user.to_string())
+    .fetch_one(pool)
+    .await?)
+}
+
+/// What came of the requests `asker` made of `user` from chat `chat`, the
+/// last `most` that were sent, the oldest first: a question may go on from
+/// them.
+pub async fn sent_before(
+    pool: &SqlitePool,
+    asker: UserId,
+    user: UserId,
+    chat: &str,
+    most: u32,
+) -> Result<Vec<(String, String)>> {
+    let mut rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT question, COALESCE(answer, '') FROM person_requests \
+         WHERE from_user_id = ?1 AND to_user_id = ?2 AND from_chat = ?3 AND state = 'sent' \
+         ORDER BY asked_at DESC, id DESC LIMIT ?4",
+    )
+    .bind(asker.to_string())
+    .bind(user.to_string())
+    .bind(chat)
+    .bind(most)
+    .fetch_all(pool)
+    .await?;
+    rows.reverse();
+    Ok(rows)
+}
+
+/// The answer to request `id` waits for who was asked; false when it is no
+/// longer prepared (withdrawn, say).
+pub async fn set_waiting(pool: &SqlitePool, id: &str, answer: &str) -> Result<bool> {
+    let done = sqlx::query(
+        "UPDATE person_requests SET state = 'waiting', answer = ?2 \
+         WHERE id = ?1 AND state = 'working'",
+    )
+    .bind(id)
+    .bind(answer)
+    .execute(pool)
+    .await?;
+    Ok(done.rows_affected() == 1)
+}
+
+/// How a request ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum End {
+    Sent,
+    Refused,
+    Withdrawn,
+    Failed,
+}
+
+impl End {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Sent => "sent",
+            Self::Refused => "refused",
+            Self::Withdrawn => "withdrawn",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+/// End request `id`, with `answer` in place of what was kept when there is
+/// one; false when it had ended.
+pub async fn close(pool: &SqlitePool, id: &str, end: End, answer: Option<&str>) -> Result<bool> {
+    let done = sqlx::query(
+        "UPDATE person_requests SET state = ?2, answer = COALESCE(?3, answer), \
+         closed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') \
+         WHERE id = ?1 AND state IN ('working', 'waiting')",
+    )
+    .bind(id)
+    .bind(end.as_str())
+    .bind(answer)
+    .execute(pool)
+    .await?;
+    Ok(done.rows_affected() == 1)
+}
+
+/// End what was being prepared when the gateway stopped: no one answers it
+/// any more.
+pub async fn close_unfinished(pool: &SqlitePool) -> Result<u64> {
+    let done = sqlx::query(
+        "UPDATE person_requests SET state = 'failed', \
+         closed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE state = 'working'",
+    )
+    .execute(pool)
+    .await?;
+    Ok(done.rows_affected())
+}
+
+/// Whether `user`'s agent answers `asker` without asking `user` each time.
+pub async fn allows(pool: &SqlitePool, user: UserId, asker: UserId) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM person_allows WHERE user_id = ?1 AND asker_id = ?2)",
+    )
+    .bind(user.to_string())
+    .bind(asker.to_string())
+    .fetch_one(pool)
+    .await?)
+}
+
+pub async fn allow(pool: &SqlitePool, user: UserId, asker: UserId) -> Result<()> {
+    sqlx::query("INSERT OR IGNORE INTO person_allows (user_id, asker_id) VALUES (?1, ?2)")
+        .bind(user.to_string())
+        .bind(asker.to_string())
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// False when it was not allowed.
+pub async fn disallow(pool: &SqlitePool, user: UserId, asker: UserId) -> Result<bool> {
+    let done = sqlx::query("DELETE FROM person_allows WHERE user_id = ?1 AND asker_id = ?2")
+        .bind(user.to_string())
+        .bind(asker.to_string())
+        .execute(pool)
+        .await?;
+    Ok(done.rows_affected() == 1)
+}
+
+/// Someone whose questions are answered without asking each time.
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct Allowed {
+    pub id: String,
+    pub display_name: String,
+    pub allowed_at: String,
+}
+
+pub async fn allowed_by(pool: &SqlitePool, user: UserId) -> Result<Vec<Allowed>> {
+    Ok(sqlx::query_as(
+        "SELECT u.id, u.display_name, p.allowed_at FROM person_allows p \
+         JOIN users u ON u.id = p.asker_id WHERE p.user_id = ?1 ORDER BY u.display_name, u.id",
+    )
+    .bind(user.to_string())
+    .fetch_all(pool)
+    .await?)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used, clippy::unwrap_used)]
+
+    use super::*;
+    use crate::connect_in_memory;
+    use crate::repo::agents::NewAgent;
+    use crate::repo::roles::NewRole;
+    use crate::repo::teams::NewTeam;
+    use crate::repo::{logins, roles, team_memberships, teams, users};
+
+    async fn person(pool: &SqlitePool, name: &str) -> UserId {
+        let id = UserId::new();
+        users::create_with_id(pool, id, name, Some(name))
+            .await
+            .expect("user");
+        id
+    }
+
+    async fn agent(pool: &SqlitePool, owner: UserId, name: &str) -> AgentId {
+        agents::create(
+            pool,
+            NewAgent {
+                owner_id: owner,
+                team_id: None,
+                name,
+                config: serde_json::json!({}),
+            },
+        )
+        .await
+        .expect("agent")
+        .id
+    }
+
+    async fn team(pool: &SqlitePool, name: &str, people: &[UserId]) {
+        let team = teams::create(pool, NewTeam { name }).await.expect("team");
+        let role = roles::create(
+            pool,
+            NewRole {
+                team_id: Some(team.id),
+                name: "member",
+                policy: &havn_core::Policy::default(),
+            },
+        )
+        .await
+        .expect("role");
+        for user in people {
+            team_memberships::add(pool, *user, team.id, role.id)
+                .await
+                .expect("member");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_people_of_ones_teams_with_an_agent_can_be_asked() {
+        let pool = connect_in_memory().await.expect("pool");
+        let (ada, bob, cyd, dan, eve) = (
+            person(&pool, "ada").await,
+            person(&pool, "bob").await,
+            person(&pool, "cyd").await,
+            person(&pool, "dan").await,
+            person(&pool, "eve").await,
+        );
+        for user in [ada, bob, cyd, eve] {
+            agent(&pool, user, "main").await;
+        }
+        team(&pool, "sales", &[ada, bob, dan, eve]).await;
+        team(&pool, "board", &[ada, bob]).await;
+        team(&pool, "finance", &[cyd]).await;
+        logins::set_disabled(&pool, eve, true, false)
+            .await
+            .expect("left");
+        let found = contacts(&pool, ada).await.expect("contacts");
+        assert_eq!(
+            found,
+            [Contact {
+                id: bob,
+                display_name: "bob".into(),
+                name: Some("bob".into()),
+                teams: vec!["board".into(), "sales".into()],
+            }],
+            "not one of no shared team, without an agent, or who left"
+        );
+        assert!(contacts(&pool, cyd).await.expect("contacts").is_empty());
+    }
+
+    #[tokio::test]
+    async fn someone_is_reached_through_the_agent_they_name_or_their_oldest() {
+        let pool = connect_in_memory().await.expect("pool");
+        let (ada, bob) = (person(&pool, "ada").await, person(&pool, "bob").await);
+        assert!(main_agent(&pool, ada).await.expect("none").is_none());
+        let first = agent(&pool, ada, "first").await;
+        let second = agent(&pool, ada, "second").await;
+        let theirs = agent(&pool, bob, "theirs").await;
+        let main = async || main_agent(&pool, ada).await.unwrap().unwrap().id;
+        assert_eq!(main().await, first);
+        assert!(!set_main_agent(&pool, ada, theirs).await.expect("not hers"));
+        assert!(set_main_agent(&pool, ada, second).await.expect("named"));
+        assert_eq!(main().await, second);
+        agents::delete(&pool, second).await.expect("deleted");
+        assert_eq!(main().await, first);
+    }
+
+    #[tokio::test]
+    async fn a_request_ends_once_and_is_seen_by_both() {
+        let pool = connect_in_memory().await.expect("pool");
+        let (ada, bob, cyd) = (
+            person(&pool, "ada").await,
+            person(&pool, "bob").await,
+            person(&pool, "cyd").await,
+        );
+        let (from, to) = (
+            agent(&pool, ada, "main").await,
+            agent(&pool, bob, "main").await,
+        );
+        let ask = async |question: &str| {
+            open(
+                &pool,
+                NewRequest {
+                    from_user: ada,
+                    from_agent: from,
+                    from_channel: Some("web"),
+                    from_chat: Some("chat"),
+                    to_user: bob,
+                    to_agent: to,
+                    question,
+                },
+                2,
+            )
+            .await
+            .expect("db")
+        };
+        let first = ask("how many?").await.expect("kept");
+        let second = ask("and now?").await.expect("kept");
+        assert_eq!(ask("a third").await, None, "two are open");
+        assert!(set_waiting(&pool, &first, "draft").await.expect("db"));
+        assert!(!set_waiting(&pool, &first, "again").await.expect("db"));
+        assert_eq!(waiting_for(&pool, bob).await.expect("db"), 1);
+        assert_eq!(waiting_for(&pool, ada).await.expect("db"), 0);
+        assert!(
+            close(&pool, &first, End::Sent, Some("42"))
+                .await
+                .expect("db")
+        );
+        assert!(!close(&pool, &first, End::Refused, None).await.expect("db"));
+        assert_eq!(close_unfinished(&pool).await.expect("db"), 1);
+        let seen = find(&pool, &second).await.expect("db").expect("kept");
+        assert_eq!(
+            (seen.state.as_str(), seen.to_name.as_str()),
+            ("failed", "bob")
+        );
+        for user in [ada, bob] {
+            assert_eq!(of_user(&pool, user).await.expect("db").len(), 2);
+        }
+        assert!(of_user(&pool, cyd).await.expect("db").is_empty());
+        assert_eq!(
+            sent_before(&pool, ada, bob, "chat", 5).await.expect("db"),
+            [("how many?".to_string(), "42".to_string())]
+        );
+        assert!(
+            sent_before(&pool, ada, bob, "other", 5)
+                .await
+                .expect("db")
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn what_was_given_stays_on_both_sides() {
+        let pool = connect_in_memory().await.expect("pool");
+        let (ada, bob, cyd) = (
+            person(&pool, "ada").await,
+            person(&pool, "bob").await,
+            person(&pool, "cyd").await,
+        );
+        let (hers, his, theirs) = (
+            agent(&pool, ada, "main").await,
+            agent(&pool, bob, "main").await,
+            agent(&pool, cyd, "main").await,
+        );
+        let ask = async |to: UserId, agent: AgentId| {
+            let id = open(
+                &pool,
+                NewRequest {
+                    from_user: ada,
+                    from_agent: hers,
+                    from_channel: None,
+                    from_chat: None,
+                    to_user: to,
+                    to_agent: agent,
+                    question: "q",
+                },
+                5,
+            )
+            .await
+            .expect("db")
+            .expect("kept");
+            close(&pool, &id, End::Withdrawn, None).await.expect("db");
+            id
+        };
+        let given = ask(bob, his).await;
+        for _ in 0..KEPT + 5 {
+            ask(cyd, theirs).await;
+        }
+        assert!(
+            of_user(&pool, bob)
+                .await
+                .expect("db")
+                .iter()
+                .any(|r| r.id == given),
+            "Bob keeps what he was asked"
+        );
+        agents::delete(&pool, his).await.expect("deleted");
+        let kept = find(&pool, &given).await.expect("db").expect("kept");
+        assert_eq!(kept.to_agent_id, None);
+    }
+
+    #[tokio::test]
+    async fn whose_questions_go_unasked_is_kept_until_taken_back() {
+        let pool = connect_in_memory().await.expect("pool");
+        let (ada, bob) = (person(&pool, "ada").await, person(&pool, "bob").await);
+        assert!(!allows(&pool, bob, ada).await.expect("db"));
+        for _ in 0..2 {
+            allow(&pool, bob, ada).await.expect("db");
+        }
+        assert!(allows(&pool, bob, ada).await.expect("db"));
+        assert!(!allows(&pool, ada, bob).await.expect("db"), "one way");
+        assert_eq!(
+            allowed_by(&pool, bob).await.expect("db")[0].display_name,
+            "ada"
+        );
+        assert!(disallow(&pool, bob, ada).await.expect("db"));
+        assert!(!disallow(&pool, bob, ada).await.expect("db"));
+    }
+}

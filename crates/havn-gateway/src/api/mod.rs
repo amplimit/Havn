@@ -32,6 +32,7 @@ pub mod media;
 pub mod members;
 pub mod memory;
 pub mod models;
+pub mod requests;
 pub mod roles;
 pub mod search;
 pub mod secrets;

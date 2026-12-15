@@ -2539,7 +2539,50 @@ function CapabilitiesEditor({ agentId }: { agentId: string }) {
           </div>
         ))}
       </div>
+      <MainAgent agentId={agentId} />
     </section>
+  );
+}
+
+/** Which agent others of the reader's teams reach them through (issue #463). */
+function MainAgent({ agentId }: { agentId: string }) {
+  const t = useTranslations("agentSettings");
+  const [agents, setAgents] = useState<AgentView[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const load = useCallback(
+    () => api.agents.list().then(setAgents, (e: unknown) => setError(e instanceof Error ? e.message : String(e))),
+    [],
+  );
+  useEffect(() => void load(), [load]);
+  const main = agents?.find((a) => a.main);
+  if (!main && !error) return null;
+  return (
+    <div className="mt-5 border-t pt-4 text-sm" style={{ borderColor: "var(--color-border-default)" }}>
+      <p className="font-medium">{t("capabilities.mainLabel")}</p>
+      {main && (
+        <p className="mt-1" style={{ color: "var(--color-body)" }}>
+          {main.id === agentId ? t("capabilities.mainThis") : t("capabilities.mainOther", { name: main.name })}
+        </p>
+      )}
+      {main && main.id !== agentId && (
+        <button
+          type="button"
+          className="btn-ghost mt-2"
+          onClick={() =>
+            void api.agents
+              .makeMain(agentId)
+              .then(load, (e: unknown) => setError(e instanceof Error ? e.message : String(e)))
+          }
+        >
+          {t("capabilities.makeMain")}
+        </button>
+      )}
+      {error && (
+        <p className="mt-2" role="alert" style={{ color: "var(--color-ruby)" }}>
+          {error}
+        </p>
+      )}
+    </div>
   );
 }
 

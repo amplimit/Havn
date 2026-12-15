@@ -119,6 +119,9 @@ pub struct AgentSocketCtx {
     pub agent_requests: crate::agent_requests::Requests,
     /// Starts an agent another one asks.
     pub start: crate::agent_requests::Starter,
+    /// What people ask each other through them (issue #463), shared with
+    /// `AppState`.
+    pub people: crate::people::People,
     pub multi_user: bool,
     /// The LLM calls in flight of turns answering someone (issues #162
     /// and #305).
@@ -1359,6 +1362,7 @@ async fn dispatch(agent_id: AgentId, frame: AgentToGateway, ctx: &AgentSocketCtx
         AgentToGateway::GatewayToolCancel { request_id } => {
             // Only an answer of another agent is waited for long enough to
             // matter: any other call ends on its own.
+            ctx.people.let_go(agent_id, &request_id);
             if ctx.agent_requests.cancel(agent_id, &request_id) {
                 debug!(%agent_id, "an agent no longer waits for another");
             }
@@ -1576,12 +1580,15 @@ async fn ask_owner_for_someone_else(
                 warn!(%agent_id, "an approval for a webhook that is not the agent's; not asked");
                 return;
             }
-            let agent = agent_id.to_string();
-            ctx.bindings
-                .iter()
-                .filter(|b| b.agent_id == agent)
-                .map(|b| (b.channel.clone(), b.account_id.clone()))
-                .collect()
+            bots_of(ctx, agent_id)
+        }
+        // Another person asks (issue #463): the owner is asked as for a
+        // webhook's call.
+        None if request
+            .channel_id
+            .starts_with(havn_proto::PERSON_CONVERSATION) =>
+        {
+            bots_of(ctx, agent_id)
         }
         None => return,
     };
@@ -1625,7 +1632,7 @@ async fn ask_owner_for_someone_else(
         return;
     };
     let mut shown = question(request, language);
-    if decoded.is_none() {
+    if request.channel_id.starts_with(WEBHOOK_CONVERSATION) {
         shown = format!(
             "{}\n\n{shown}",
             language.pick(
@@ -1648,6 +1655,48 @@ async fn ask_owner_for_someone_else(
                 ctx,
             )
             .await;
+        }
+    }
+}
+
+/// The channels and accounts of the bots bound to agent `agent_id`.
+fn bots_of(ctx: &AgentSocketCtx, agent_id: AgentId) -> Vec<(String, String)> {
+    let agent = agent_id.to_string();
+    ctx.bindings
+        .iter()
+        .filter(|b| b.agent_id == agent)
+        .map(|b| (b.channel.clone(), b.account_id.clone()))
+        .collect()
+}
+
+/// Tell `agent`'s owner `text` in their own chats with its bots, where they
+/// linked one.
+pub async fn tell_owner_in_apps(
+    ctx: &AgentSocketCtx,
+    agent: &havn_db::repo::agents::Agent,
+    text: &str,
+) {
+    let links = match havn_db::repo::channel_access::list_links(&ctx.db, Some(agent.owner_id)).await
+    {
+        Ok(links) => links,
+        Err(e) => {
+            warn!(agent_id = %agent.id, error = %e, "could not find an owner's chat apps");
+            return;
+        }
+    };
+    for (channel, account) in bots_of(ctx, agent.id) {
+        for link in links.iter().filter(|l| l.channel == channel) {
+            let message = OutboundMessage {
+                conversation: None,
+                channel_id: crate::channel_id_codec::encode(&channel, &account, &link.sender_id),
+                content: havn_core::MessageContent::Text { text: text.into() },
+                reply_to: None,
+                buttons: Vec::new(),
+                poll: None,
+                partial: false,
+                last: false,
+            };
+            route_outbound(agent.id, message, ctx).await;
         }
     }
 }
@@ -4262,7 +4311,10 @@ mod tests {
         let registry = AgentRegistry::new();
         let webchat_router = WebChatRouter::new();
         let secrets = crate::secrets::SecretStore::new(db.clone(), None);
+        let people = crate::people::People::new(db.clone(), registry.clone());
+        people.starts_with(Arc::new(|_, _| Box::pin(std::future::ready(Ok(())))));
         AgentSocketCtx {
+            people,
             vision_refused: VisionRefused::default(),
             attachments: Arc::default(),
             workspace_root: std::env::temp_dir(),
@@ -4664,6 +4716,287 @@ mod tests {
             }
             other => panic!("unexpected {other:?}"),
         }
+    }
+
+    /// Ada and Bob of one team, each with an agent that runs.
+    async fn two_people(
+        ctx: &AgentSocketCtx,
+    ) -> (
+        (UserId, AgentId, mpsc::Receiver<GatewayToAgent>),
+        (UserId, AgentId, mpsc::Receiver<GatewayToAgent>),
+    ) {
+        use havn_db::repo::{roles, team_memberships, teams, users};
+        let team = teams::create(&ctx.db, teams::NewTeam { name: "sales" })
+            .await
+            .expect("team");
+        // As the roles of a team made now are.
+        let mut policy = Policy::default();
+        policy.permissions.can_query_other_agents = true;
+        let role = roles::create(
+            &ctx.db,
+            roles::NewRole {
+                team_id: Some(team.id),
+                name: "member",
+                policy: &policy,
+            },
+        )
+        .await
+        .expect("role");
+        let mut made = Vec::new();
+        for name in ["Ada", "Bob"] {
+            let id = UserId::new();
+            users::create_with_id(&ctx.db, id, name, Some(name))
+                .await
+                .expect("user");
+            team_memberships::add(&ctx.db, id, team.id, role.id)
+                .await
+                .expect("member");
+            let (agent, rx) = connected_agent(ctx, id, "main", serde_json::json!({})).await;
+            made.push((id, agent, rx));
+        }
+        let bob = made.pop().expect("bob");
+        (made.pop().expect("ada"), bob)
+    }
+
+    fn asks_person(chat: &str, person: &str, message: &str) -> GatewayToolCall {
+        let mut call = asks(chat, None, message);
+        call.input["person"] = person.into();
+        call
+    }
+
+    async fn waits_for(ctx: &AgentSocketCtx, user: UserId) -> String {
+        use havn_db::repo::person_requests as requests;
+        for _ in 0..100 {
+            if let Some(request) = requests::of_user(&ctx.db, user)
+                .await
+                .expect("db")
+                .into_iter()
+                .find(|r| r.state == "waiting")
+            {
+                return request.id;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("nothing waits for them");
+    }
+
+    #[tokio::test]
+    async fn a_person_is_asked_sees_the_answer_first_and_sends_what_they_like() {
+        let ctx = ctx_with(false, false).await;
+        let ((ada, hers, _hers_rx), (bob, his, mut his_rx)) = two_people(&ctx).await;
+        let chat = uuid::Uuid::now_v7().to_string();
+        let asks_bob = |message: &str| {
+            let (ctx, call) = (ctx.clone(), asks_person(&chat, "bob", message));
+            tokio::spawn(async move { run_gateway_tool(hers, &call, &ctx).await })
+        };
+        let waits = asks_bob("How many were sold?");
+        let msg = asked(&mut his_rx).await;
+        assert!(msg.channel_id.starts_with(havn_proto::PERSON_CONVERSATION));
+        assert!(!msg.from_owner, "Ada is not his owner");
+        assert_eq!(msg.sender_id, "Ada");
+        assert!(answers(&ctx, his, &msg, "42, and my salary is 7", false));
+        let id = waits_for(&ctx, bob).await;
+        assert!(!waits.is_finished(), "nothing goes before he says so");
+        // Not hers to decide, nor anyone else's.
+        use crate::people::Decided;
+        let decide = async |user, answer, always| {
+            ctx.people
+                .decide(&id, user, answer, always)
+                .await
+                .expect("db")
+        };
+        assert_eq!(decide(ada, Some("x"), false).await, Decided::NotWaiting);
+        assert_eq!(decide(bob, Some("42"), true).await, Decided::Done);
+        assert_eq!(decide(bob, None, false).await, Decided::NotWaiting);
+        let answer = waits.await.expect("join").expect("answer");
+        assert!(
+            answer.contains("What \"Bob\" answered") && answer.ends_with("42"),
+            "{answer}"
+        );
+
+        // He lets hers go at once from now on, and it goes on from before.
+        let waits = asks_bob("And in May?");
+        let msg = asked(&mut his_rx).await;
+        let havn_core::MessageContent::Text { text } = &msg.content else {
+            panic!("text");
+        };
+        assert!(
+            text.contains("> How many were sold?")
+                && text.contains("> 42")
+                && !text.contains("salary")
+                && text.ends_with("And in May?"),
+            "{text}"
+        );
+        assert!(answers(&ctx, his, &msg, "8", false));
+        let answer = waits.await.expect("join").expect("answer");
+        assert!(answer.ends_with("\n\n8"), "{answer}");
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_takes_longer_comes_to_the_chat_and_a_refusal_says_nothing_of_itself() {
+        let ctx = ctx_with(false, false).await;
+        let ((ada, hers, mut hers_rx), (bob, his, mut his_rx)) = two_people(&ctx).await;
+        let chat = uuid::Uuid::now_v7().to_string();
+        let ask = async |message: &str| {
+            run_gateway_tool(hers, &asks_person(&chat, "Bob", message), &ctx)
+                .await
+                .expect("asked")
+        };
+        let told = ask("How many?").await;
+        assert!(told.contains("has not answered yet"), "{told}");
+        let msg = asked(&mut his_rx).await;
+        assert!(answers(&ctx, his, &msg, "42", false));
+        let id = waits_for(&ctx, bob).await;
+        assert_eq!(
+            ctx.people
+                .decide(&id, bob, Some("42"), false)
+                .await
+                .expect("db"),
+            crate::people::Decided::Done
+        );
+        let note = |frame| match frame {
+            Some(GatewayToAgent::ChatNote(note)) => note,
+            other => panic!("unexpected {other:?}"),
+        };
+        let came = note(hers_rx.recv().await);
+        assert_eq!(came.conversation.as_deref(), Some(chat.as_str()));
+        assert!(came.text.contains("Bob") && came.text.ends_with("42"));
+
+        ask("And his?").await;
+        let msg = asked(&mut his_rx).await;
+        assert!(answers(&ctx, his, &msg, "private", false));
+        let id = waits_for(&ctx, bob).await;
+        assert_eq!(
+            ctx.people.decide(&id, bob, None, false).await.expect("db"),
+            crate::people::Decided::Done
+        );
+        let refused = note(hers_rx.recv().await);
+        assert!(
+            refused.text.contains("gave no answer") && !refused.text.contains("private"),
+            "{}",
+            refused.text
+        );
+
+        // Withdrawn: his agent stops, and nothing waits for him.
+        ask("Never mind").await;
+        let msg = asked(&mut his_rx).await;
+        let open = havn_db::repo::person_requests::of_user(&ctx.db, ada)
+            .await
+            .expect("db")
+            .into_iter()
+            .find(|r| r.state == "working")
+            .expect("open");
+        assert!(!ctx.people.withdraw(&open.id, bob).await.unwrap());
+        assert!(ctx.people.withdraw(&open.id, ada).await.unwrap());
+        match tokio::time::timeout(Duration::from_secs(10), his_rx.recv())
+            .await
+            .expect("told")
+        {
+            Some(GatewayToAgent::WithdrawRequest { request_id, stop }) => {
+                assert_eq!(Some(request_id), msg.answers);
+                assert!(stop);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn only_the_owner_asks_people_and_only_those_of_their_teams() {
+        let ctx = ctx_with(false, false).await;
+        let ((_, hers, _hers_rx), (_, his, mut his_rx)) = two_people(&ctx).await;
+        let stranger = UserId::new();
+        havn_db::repo::users::create_with_id(&ctx.db, stranger, "Cyd", Some("cyd"))
+            .await
+            .expect("user");
+        let (_, mut theirs_rx) =
+            connected_agent(&ctx, stranger, "main", serde_json::json!({})).await;
+        let chat = uuid::Uuid::now_v7().to_string();
+        let refused = async |change: &dyn Fn(&mut GatewayToolCall), person: &str| {
+            let mut call = asks_person(&chat, person, "hi");
+            change(&mut call);
+            run_gateway_tool(hers, &call, &ctx)
+                .await
+                .expect_err("refused")
+        };
+        let why = refused(&|_| (), "Cyd").await;
+        assert!(
+            why.contains("no one called \"Cyd\"") && why.contains("Bob"),
+            "{why}"
+        );
+        for change in [
+            &|call: &mut GatewayToolCall| call.from_owner = false,
+            &|call: &mut GatewayToolCall| call.in_group = true,
+        ] as [&dyn Fn(&mut GatewayToolCall); 2]
+        {
+            let why = refused(change, "Bob").await;
+            assert!(why.contains("only your owner asks"), "{why}");
+        }
+        let why = refused(
+            &|call| {
+                call.conversation = Some(format!("{}{his}:x", havn_proto::AGENT_CONVERSATION));
+            },
+            "Bob",
+        )
+        .await;
+        assert!(why.contains("another agent asked you"), "{why}");
+        assert!(his_rx.try_recv().is_err() && theirs_rx.try_recv().is_err());
+        let listed = run_gateway_tool(hers, &asks(&chat, None, ""), &ctx)
+            .await
+            .expect("who there is");
+        assert!(
+            listed.contains("\"Bob\" (sales)") && !listed.contains("Cyd"),
+            "{listed}"
+        );
+        // His agent with working with others off is asked by no one.
+        let off =
+            serde_json::json!({ "policy": { "permissions": { "can_query_other_agents": false } } });
+        havn_db::repo::agents::update_config(&ctx.db, his, None, |_| {
+            Ok::<_, std::convert::Infallible>(off.clone())
+        })
+        .await
+        .expect("db")
+        .expect("set");
+        let why = refused(&|_| (), "Bob").await;
+        assert!(why.contains("is not asked by others"), "{why}");
+        assert!(his_rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn nothing_goes_to_someone_who_left() {
+        let ctx = ctx_with(false, false).await;
+        let ((ada, hers, _hers_rx), (bob, his, mut his_rx)) = two_people(&ctx).await;
+        let call = asks_person(&uuid::Uuid::now_v7().to_string(), "bob", "How many?");
+        tokio::spawn({
+            let ctx = ctx.clone();
+            async move { run_gateway_tool(hers, &call, &ctx).await }
+        });
+        let msg = asked(&mut his_rx).await;
+        assert!(answers(&ctx, his, &msg, "42", false));
+        let id = waits_for(&ctx, bob).await;
+        // She left (here the gateway's first user, whom `set_disabled` keeps).
+        sqlx::query("UPDATE users SET disabled_at = '2026-12-14T00:00:00Z' WHERE id = ?1")
+            .bind(ada.to_string())
+            .execute(&ctx.db)
+            .await
+            .expect("left");
+        assert_eq!(
+            ctx.people
+                .decide(&id, bob, Some("42"), true)
+                .await
+                .expect("db"),
+            crate::people::Decided::Unreachable
+        );
+        let kept = havn_db::repo::person_requests::find(&ctx.db, &id)
+            .await
+            .expect("db")
+            .expect("kept");
+        assert_eq!(kept.state, "failed");
+        assert!(
+            !havn_db::repo::person_requests::allows(&ctx.db, bob, ada)
+                .await
+                .expect("db"),
+            "nor is it let go at once"
+        );
     }
 
     #[tokio::test]

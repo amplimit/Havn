@@ -57,6 +57,13 @@ pub fn for_an_agent() -> bool {
         .unwrap_or(false)
 }
 
+/// Whether the turn answers another person's agent (issue #463).
+pub fn for_another_person() -> bool {
+    CONVERSATION
+        .try_with(|id| id.starts_with(havn_proto::PERSON_CONVERSATION))
+        .unwrap_or(false)
+}
+
 pub struct GatewayTool {
     spec: GatewayToolSpec,
     pending: PendingGatewayCalls,

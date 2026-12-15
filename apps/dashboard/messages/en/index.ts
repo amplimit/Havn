@@ -13,6 +13,7 @@ import credentials from "./credentials";
 import login from "./login";
 import media from "./media";
 import models from "./models";
+import requests from "./requests";
 import settings from "./settings";
 import usage from "./usage";
 import teams from "./teams";
@@ -35,6 +36,7 @@ const en = {
   login,
   media,
   models,
+  requests,
   settings,
   usage,
   teams,

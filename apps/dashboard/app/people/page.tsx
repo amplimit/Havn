@@ -136,12 +136,23 @@ export default function PeoplePage() {
                   </div>
                   <p className="mt-1 text-xs" style={muted}>
                     {[
-                      t("agents", { count: p.agents }),
+                      t("agents", { count: p.agents.length }),
                       p.last_seen_at === null ? t("never") : t("seen", { when: when(p.last_seen_at) }),
                       ...(p.has_password ? [] : [t("noPassword")]),
                       ...(p.link_until === null ? [] : [t("linkOpen", { when: when(p.link_until) })]),
                     ].join(" · ")}
                   </p>
+                  {p.agents.length > 0 && (
+                    <ul className="mt-2 flex flex-wrap gap-1.5" aria-label={t("agentsOf", { name: calls(p) })}>
+                      {p.agents.map((a) => (
+                        <li key={a.name} className="pill text-xs" style={PILL}>
+                          {a.name}
+                          {a.main && ` · ${t("main")}`}
+                          {` · ${a.running ? t("running") : t("stopped")}`}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                 </div>
                 {on && (
                   <div className="flex shrink-0 gap-2">
