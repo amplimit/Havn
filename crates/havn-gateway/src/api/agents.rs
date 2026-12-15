@@ -74,6 +74,9 @@ pub struct AgentView {
     /// (which only means the process was spawned). The smoke test polls
     /// this to know when the WebSocket endpoint will accept connections.
     pub connected: bool,
+    /// The one others reach its owner through (issue #463), in the list of
+    /// agents.
+    pub main: bool,
     /// While a running (or given up on) agent is not connected: the last
     /// lines its runtime wrote to stderr before it exited, which say why.
     pub failure: Option<String>,
@@ -83,6 +86,7 @@ impl AgentView {
     fn from_agent(a: Agent, connected: bool) -> Self {
         Self {
             failure: None,
+            main: false,
             id: a.id.to_string(),
             name: a.name,
             status: a.status.as_str().into(),
@@ -101,12 +105,16 @@ pub async fn list(
     user: AuthedUser,
 ) -> Result<Json<Vec<AgentView>>, ApiError> {
     let agents = repo::list_for_owner(&state.db, user.id).await?;
+    let main = havn_db::repo::person_requests::main_agent(&state.db, user.id)
+        .await?
+        .map(|agent| agent.id);
     let mut views = Vec::with_capacity(agents.len());
     for a in agents {
         let connected = state.registry.is_connected(a.id).await;
         let failure = failure(&state, &a, connected).await;
         views.push(AgentView {
             failure,
+            main: Some(a.id) == main,
             ..AgentView::from_agent(a, connected)
         });
     }
@@ -227,6 +235,73 @@ pub async fn create(
         StatusCode::CREATED,
         Json(AgentView::from_agent(agent, false)),
     ))
+}
+
+/// `PUT /agents/{id}/main`: others reach the caller through this agent of
+/// theirs (issue #463).
+pub async fn make_main(
+    State(state): State<AppState>,
+    user: AuthedUser,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    let agent = resolve_agent(&id, &user, &state).await?;
+    if !havn_db::repo::person_requests::set_main_agent(&state.db, user.id, agent.id).await? {
+        return Err(ApiError::NotFound);
+    }
+    audit::record_agent_action(
+        &state.db,
+        user.id,
+        agent.id,
+        "agent.made_main",
+        serde_json::json!({}),
+    )
+    .await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// An agent for `user`, shown as `display_name`, who has none: what their
+/// account comes with, and what others reach them through (issue #463).
+pub async fn first_agent(
+    state: &AppState,
+    user: havn_core::UserId,
+    display_name: &str,
+) -> Result<(), ApiError> {
+    if repo::count_for_owner(&state.db, user).await? > 0 {
+        return Ok(());
+    }
+    let language = havn_db::repo::users::language(&state.db, user).await?;
+    let config = match language {
+        Some(language) => serde_json::json!({ "language": language }),
+        None => serde_json::json!({}),
+    };
+    let most = policy_resolver::for_user(&state.db, user).await.max_agents;
+    let Some(agent) = repo::create_within_quota(
+        &state.db,
+        NewAgent {
+            owner_id: user,
+            team_id: None,
+            name: display_name,
+            config: policy_resolver::with_default_egress(config),
+        },
+        most,
+        0,
+    )
+    .await?
+    else {
+        return Ok(());
+    };
+    workspace::ensure(&workspace_for(state, agent.id))
+        .await
+        .map_err(|e| ApiError::Internal(format!("workspace: {e}")))?;
+    audit::record_agent_action(
+        &state.db,
+        user,
+        agent.id,
+        "agent.created",
+        serde_json::json!({ "name": agent.name, "with_account": true }),
+    )
+    .await;
+    Ok(())
 }
 
 /// `PATCH /agents/{id}` — rename + edit config (model, heartbeat,

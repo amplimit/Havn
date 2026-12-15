@@ -431,6 +431,7 @@ fn admin_default_policy() -> Policy {
     };
     p.permissions.can_use_shell = true;
     p.permissions.can_spawn_subagents = true;
+    p.permissions.can_query_other_agents = true;
     p.admin_visibility.can_view_audit_log = true;
     p
 }
@@ -442,6 +443,8 @@ fn member_default_policy() -> Policy {
     };
     p.permissions.can_use_shell = false;
     p.permissions.can_spawn_subagents = false;
+    // The people of a team ask each other through their agents (issue #463).
+    p.permissions.can_query_other_agents = true;
     p.admin_visibility.can_view_audit_log = false;
     p
 }

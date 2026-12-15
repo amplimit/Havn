@@ -630,6 +630,8 @@ async fn agent_chats(
     };
     Ok(chats
         .into_iter()
+        // What other people asked is on the requests page (issue #463).
+        .filter(|chat| !chat.scope.starts_with(havn_proto::PERSON_CONVERSATION))
         .filter_map(|AgentChat { chat, scope }| {
             let other = scope
                 .strip_prefix(havn_proto::AGENT_CONVERSATION)?

@@ -19,6 +19,7 @@ import {
   CircleUser,
   Contact,
   Image as ImageIcon,
+  Inbox,
   KeyRound,
   LogOut,
   Menu,
@@ -43,6 +44,7 @@ const POLL_MS = 5000;
 const DASHBOARD_VERSION = process.env.NEXT_PUBLIC_DASHBOARD_VERSION ?? "unknown";
 const SOURCE_URL = process.env.NEXT_PUBLIC_SOURCE_URL;
 
+const COUNT_STYLE = { backgroundColor: "var(--color-stripe-purple)", color: "#fff", border: "none" };
 const ACTIVE_BG = "rgba(83, 58, 253, 0.07)";
 /** Where the browser keeps whether the sidebar is narrowed to its icons. */
 const NARROW_KEY = "havn.sidebar.narrow";
@@ -110,6 +112,8 @@ function Bar() {
   const [gatewayVersion, setGatewayVersion] = useState<string | null>(null);
   const [newerRelease, setNewerRelease] = useState<string | null>(null);
   const [me, setMe] = useState<MeView | null>(null);
+  // Answers to other people that wait for the reader (issue #463).
+  const [waiting, setWaiting] = useState(0);
   // Below the md breakpoint the sidebar is a drawer behind a menu button.
   const [open, setOpen] = useState(false);
   // From md up it can be narrowed to its icons, as this browser remembers.
@@ -173,6 +177,12 @@ function Bar() {
         }
       } catch (e) {
         if (!cancelled) setError(e instanceof Error ? e.message : String(e));
+      }
+      try {
+        const requests = await api.requests.waiting();
+        if (!cancelled) setWaiting(requests.waiting);
+      } catch {
+        // A gateway from before requests has none.
       }
       // Polled with the rest, so a gateway restarted on another release
       // shows up without a reload.
@@ -386,6 +396,15 @@ function Bar() {
         <SectionTitle className={wideOnly}>{t("manage")}</SectionTitle>
         <nav aria-label={t("manage")} className="flex flex-col gap-0.5">
           <SidebarLink href="/" pathname={pathname} icon={Bot} label={t("allAgents")} narrow={narrow} />
+          <SidebarLink
+            href="/requests"
+            pathname={pathname}
+            icon={Inbox}
+            label={t("requests")}
+            count={waiting}
+            about={waiting > 0 ? t("requestsWaiting", { count: waiting }) : undefined}
+            narrow={narrow}
+          />
           <SidebarLink href="/models" pathname={pathname} icon={Boxes} label={t("models")} narrow={narrow} />
           <SidebarLink href="/media" pathname={pathname} icon={ImageIcon} label={t("media")} narrow={narrow} />
           <SidebarLink href="/skills" pathname={pathname} icon={BookOpen} label={t("skills")} narrow={narrow} />
@@ -499,6 +518,7 @@ function SidebarLink({
   icon: Icon,
   label,
   about,
+  count = 0,
   narrow,
 }: {
   href: string;
@@ -507,6 +527,8 @@ function SidebarLink({
   label: string;
   /** What it leads to, when the label does not say. */
   about?: string;
+  /** How much there waits for the reader. */
+  count?: number;
   /** Narrowed to its icon from md up. */
   narrow: boolean;
 }) {
@@ -526,6 +548,11 @@ function SidebarLink({
     >
       <Icon size={16} className="shrink-0" aria-hidden="true" />
       <span className={narrow ? "md:sr-only" : ""}>{label}</span>
+      {count > 0 && (
+        <span className={`pill ml-auto text-xs ${narrow ? "md:hidden" : ""}`} style={COUNT_STYLE} aria-hidden="true">
+          {count}
+        </span>
+      )}
     </Link>
   );
 }
@@ -536,9 +563,9 @@ function LanguageSelect() {
   const { language, chosen, choose } = useLanguage();
   return (
     <label className="mt-3 flex items-center gap-2 px-2 text-xs" style={{ color: "var(--color-body)" }}>
-      {t("language")}
+      <span className="shrink-0 whitespace-nowrap">{t("language")}</span>
       <select
-        className="input py-0.5 text-xs"
+        className="input min-w-0 py-0.5 text-xs"
         value={chosen ? language : ""}
         onChange={(e) => choose(e.target.value === "" ? null : (e.target.value as Language))}
       >

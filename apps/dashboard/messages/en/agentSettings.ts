@@ -299,9 +299,13 @@ const agentSettings = {
     subagentsAbout:
       "The agent can split work into tasks that run at once, each on a model and thinking it picks, with or without the chat so far. They show in the chat's steps, not as chats of their own. Each costs model calls.",
     subagentsLocked: "Your role has subagents off; a team admin can turn them on.",
-    queriesLabel: "work with your other agents",
+    queriesLabel: "work with other agents",
     queriesAbout:
-      "The agent can ask another agent of yours, by its name, when you tell it to or when that one has what it lacks, and can be asked by them. The one asked uses its own memory, files, tools and model, and shows what it was asked in its chats. Off, the agent neither asks nor is asked: turn it off for one that should keep to itself.",
+      "The agent can ask another agent of yours, by its name, when you tell it to or when that one has what it lacks, and the people of your teams through their main agents; and it can be asked by your other agents and, as your main agent, by those people, whose answers you see first. The one asked uses its own memory, files, tools and model. Off, the agent neither asks nor is asked: turn it off for one that should keep to itself.",
+    mainLabel: "the main agent",
+    mainThis: "Others of your teams reach you through this agent.",
+    mainOther: "Others of your teams reach you through your agent {name}.",
+    makeMain: "reach me through this one",
     queriesLocked: "Your role does not let agents work with each other; a team admin can allow it.",
   },
   approvals: {

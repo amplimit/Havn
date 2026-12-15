@@ -30,6 +30,7 @@ mod metrics;
 mod model_catalog;
 mod office;
 mod outbox;
+mod people;
 mod perm;
 mod policy_resolver;
 mod reload;
@@ -58,7 +59,7 @@ use axum::{
     extract::State,
     http::StatusCode,
     response::{IntoResponse, Response},
-    routing::{get, patch, post, put},
+    routing::{delete, get, patch, post, put},
 };
 use havn_core::UserId;
 use havn_spawner::{AgentSpawner, subprocess::SubprocessSpawner};
@@ -202,6 +203,8 @@ struct AppState {
     pub config_path: PathBuf,
     pub models_write: Arc<tokio::sync::Mutex<()>>,
     pub search: Arc<web_search::WebSearch>,
+    /// What people ask each other through their agents (issue #463).
+    pub people: people::People,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -665,7 +668,25 @@ async fn serve() -> anyhow::Result<()> {
         config_path: config_path.clone(),
         models_write: Arc::new(tokio::sync::Mutex::new(())),
         search: Arc::clone(&search),
+        people: people::People::new(db.clone(), registry.clone()),
     };
+    let start: agent_requests::Starter = {
+        let state = state.clone();
+        Arc::new(move |user, agent| {
+            let state = state.clone();
+            Box::pin(async move {
+                api::agents::ensure_running(&state, user, agent)
+                    .await
+                    .map_err(|e| e.to_string())
+            })
+        })
+    };
+    state.people.starts_with(Arc::clone(&start));
+    match havn_db::repo::person_requests::close_unfinished(&db).await {
+        Ok(0) => {}
+        Ok(n) => info!(n, "requests between people that a restart cut short ended"),
+        Err(e) => warn!(error = %e, "could not end requests a restart cut short"),
+    }
 
     // Background task: agent socket listener.
     //
@@ -716,17 +737,8 @@ async fn serve() -> anyhow::Result<()> {
         cron_scheduler: cron_scheduler.clone(),
         admin_rpc,
         agent_requests: agent_requests::Requests::default(),
-        start: {
-            let state = state.clone();
-            Arc::new(move |user, agent| {
-                let state = state.clone();
-                Box::pin(async move {
-                    api::agents::ensure_running(&state, user, agent)
-                        .await
-                        .map_err(|e| e.to_string())
-                })
-            })
-        },
+        start,
+        people: state.people.clone(),
         multi_user: cfg.trust_header.enabled,
         reply_streams: agent_socket::ReplyStreams::default(),
         chat_replies: agent_socket::ChatReplies::default(),
@@ -1001,6 +1013,11 @@ fn management() -> Router<AppState> {
             "/people",
             get(api::login::people).post(api::login::add_person),
         )
+        .route("/requests", get(api::requests::list))
+        .route("/requests/waiting", get(api::requests::waiting))
+        .route("/requests/{id}", delete(api::requests::withdraw))
+        .route("/requests/{id}/decision", post(api::requests::decide))
+        .route("/requests/allowed/{user}", delete(api::requests::disallow))
         .route("/people/{id}/link", post(api::login::person_link))
         .route("/people/{id}/disabled", put(api::login::disable_person))
         .route(
@@ -1030,6 +1047,7 @@ fn management() -> Router<AppState> {
         )
         .route("/agents/{id}/start", post(api::agents::start))
         .route("/agents/{id}/stop", post(api::agents::stop))
+        .route("/agents/{id}/main", put(api::agents::make_main))
         .route(
             "/agents/{id}/cron",
             get(api::cron::list).post(api::cron::create),

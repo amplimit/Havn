@@ -52,6 +52,8 @@ export type AgentView = {
   updated_at: string;
   /** Set after the runtime completes its Hello/Welcome handshake. */
   connected: boolean;
+  /** The one others reach its owner through, in the list of agents. */
+  main: boolean;
   /** Why an agent that should be up is not: the last lines its runtime
    * wrote to stderr before it exited. */
   failure: string | null;
@@ -104,6 +106,34 @@ export type LoginSession = {
   this: boolean;
 };
 
+/** An agent of someone's, as the operator sees it. */
+export type PersonAgent = {
+  name: string;
+  /** Others reach them through it. */
+  main: boolean;
+  running: boolean;
+};
+
+/** What one person asked another through their agents (issue #463). */
+export type PersonRequest = {
+  id: string;
+  /** The reader asked; else they were asked. */
+  mine: boolean;
+  /** The other person. */
+  person: string;
+  question: string;
+  answer: string | null;
+  state: "open" | "working" | "waiting" | "sent" | "refused" | "unanswered" | "withdrawn" | "failed";
+  asked_at: string;
+  closed_at: string | null;
+};
+
+export type RequestsView = {
+  requests: PersonRequest[];
+  /** Whose questions the reader's agent answers without asking them. */
+  allowed: { id: string; person: string; allowed_at: string }[];
+};
+
 /** Someone with an account; times in Unix seconds. */
 export type PersonView = {
   id: string;
@@ -113,7 +143,7 @@ export type PersonView = {
   disabled: boolean;
   has_password: boolean;
   link_until: number | null;
-  agents: number;
+  agents: PersonAgent[];
   last_seen_at: number | null;
   this: boolean;
 };
@@ -1240,6 +1270,19 @@ export const api = {
     setDisabled: (id: string, disabled: boolean) =>
       request<void>(`/people/${id}/disabled`, { method: "PUT", body: JSON.stringify({ disabled }) }),
   },
+  requests: {
+    list: () => request<RequestsView>("/requests"),
+    waiting: () => request<{ waiting: number }>("/requests/waiting"),
+    /** Send `answer`, or nothing for `null`. */
+    decide: (id: string, answer: string | null, always: boolean) =>
+      request<void>(`/requests/${id}/decision`, {
+        method: "POST",
+        body: JSON.stringify(answer === null ? {} : { answer, always }),
+      }),
+    withdraw: (id: string) => request<void>(`/requests/${id}`, { method: "DELETE" }),
+    /** Ask the reader again before an answer goes to this person. */
+    disallow: (user: string) => request<void>(`/requests/allowed/${user}`, { method: "DELETE" }),
+  },
   timezone: () => request<TimezoneView>("/me/timezone"),
   channels: {
     pair: (agentId: string) =>
@@ -1470,6 +1513,8 @@ export const api = {
 
   agents: {
     list: () => request<AgentView[]>("/agents"),
+    /** Others reach the reader through this agent. */
+    makeMain: (id: string) => request<void>(`/agents/${id}/main`, { method: "PUT" }),
     get: (id: string) => request<AgentView>(`/agents/${id}`),
     create: (
       name: string,

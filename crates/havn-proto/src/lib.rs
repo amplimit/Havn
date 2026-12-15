@@ -498,6 +498,10 @@ pub enum GatewayToAgent {
     /// Stop the turn running in a conversation (the user pressed stop or
     /// sent `/stop`). Messages queued behind it still run.
     StopTurn(StopTurn),
+    /// Something to tell in a chat that no message of it asked for just
+    /// then, such as what another person answered (issue #463): kept there
+    /// as the agent's, and shown.
+    ChatNote(ChatNote),
     /// No one waits any longer for the answer to this request of another
     /// agent's (issue #460): it is dropped when it is still queued, and,
     /// with `stop`, its turn ends when it runs.
@@ -1133,6 +1137,21 @@ pub const BROADCAST_TO: &str = "broadcast:";
 /// #460). What that agent asks comes as an `InboundMessage` whose `answers`
 /// names the request, and is answered with an [`AgentToGateway::AgentAnswer`].
 pub const AGENT_CONVERSATION: &str = "from-agent:";
+
+/// How the one of [`AGENT_CONVERSATION`] starts in which another person's
+/// agent asks (issue #463): the owner sees the answer before it goes.
+pub const PERSON_CONVERSATION: &str = "from-agent:person:";
+
+/// See [`GatewayToAgent::ChatNote`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ChatNote {
+    /// The conversation, as in [`InboundMessage::channel_id`].
+    pub channel_id: String,
+    /// Its chat; the active one when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<String>,
+    pub text: String,
+}
 
 /// A call of one of the agent's webhooks (issue #236).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

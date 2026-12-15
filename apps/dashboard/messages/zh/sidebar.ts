@@ -20,6 +20,8 @@ const sidebar = {
   skills: "技能",
   credentials: "凭据",
   usage: "用量",
+  requests: "请求",
+  requestsWaiting: "{count, plural, other {# 条等你确认}}",
   teamsLink: "团队",
   settings: "设置",
   people: "账号",
