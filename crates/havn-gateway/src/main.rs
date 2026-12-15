@@ -743,6 +743,7 @@ async fn serve() -> anyhow::Result<()> {
         agent_requests: agent_requests::Requests::default(),
         start,
         people: state.people.clone(),
+        tasks_enabled: state.tasks_enabled.clone(),
         multi_user: cfg.trust_header.enabled,
         reply_streams: agent_socket::ReplyStreams::default(),
         chat_replies: agent_socket::ChatReplies::default(),
@@ -1029,6 +1030,16 @@ fn management() -> Router<AppState> {
         .route("/tasks/{id}/withdraw", post(api::tasks::withdraw))
         .route("/tasks/{id}/reopen", post(api::tasks::reopen))
         .route("/tasks/{id}/remind", post(api::tasks::remind))
+        .route("/tasks/drafts/{batch}/send", post(api::tasks::send_draft))
+        .route("/tasks/drafts/{batch}/drop", post(api::tasks::drop_draft))
+        .route(
+            "/tasks/answer-drafts/{id}/send",
+            post(api::tasks::send_answer_draft),
+        )
+        .route(
+            "/tasks/answer-drafts/{id}/drop",
+            post(api::tasks::drop_answer_draft),
+        )
         .route(
             "/settings/tasks",
             get(api::tasks::switch_get).put(api::tasks::switch_put),

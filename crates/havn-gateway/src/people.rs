@@ -330,7 +330,7 @@ async fn asked_by_others(
 /// The one of `contacts` called `wanted`: by the name shown, or the one they
 /// sign in with, whatever its case; or by the start of the name shown, when
 /// no one else's starts so.
-fn named<'a>(contacts: &'a [Contact], wanted: &str) -> Result<&'a Contact, String> {
+pub(crate) fn named<'a>(contacts: &'a [Contact], wanted: &str) -> Result<&'a Contact, String> {
     let lower = wanted.trim().to_lowercase();
     let pick = |same: &dyn Fn(&Contact) -> bool| -> Vec<&'a Contact> {
         contacts.iter().filter(|c| same(c)).collect()
