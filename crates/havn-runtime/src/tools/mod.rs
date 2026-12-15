@@ -316,8 +316,9 @@ impl ToolRegistry {
         {
             return true;
         }
-        // The owner's other agents are asked for the owner alone.
-        if tool_name == "agent_query" && !for_owner_alone() {
+        // The owner's other agents are asked, and their tasks handled, for
+        // the owner alone.
+        if matches!(tool_name, "agent_query" | "todo") && !for_owner_alone() {
             return true;
         }
         // What is read for another person is looked at by the owner before it
@@ -331,6 +332,7 @@ impl ToolRegistry {
             && matches!(
                 tool_name,
                 "ask_choice"
+                    | "todo"
                     | "schedule"
                     | "secret_request"
                     | "send_file"

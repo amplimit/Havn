@@ -1454,6 +1454,26 @@ async fn handle_inbound(state: &AppState, channel: &str, mut inb: ChannelInbound
                     crate::commands::Action::Say { text, question } => {
                         said = Some((text, question));
                     }
+                    crate::commands::Action::Ask { text, buttons } => {
+                        if let Err(e) = state
+                            .channel_router
+                            .deliver_with(
+                                channel,
+                                &inb.account_id,
+                                &peer,
+                                Some(inb.channel_message_id.clone()),
+                                ChannelMessageContent::Text { text },
+                                buttons,
+                                None,
+                                false,
+                                None,
+                            )
+                            .await
+                        {
+                            warn!(error = %e, "channel inbound: could not answer a command");
+                        }
+                        return;
+                    }
                 }
             }
         },

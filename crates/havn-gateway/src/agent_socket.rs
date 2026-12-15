@@ -122,6 +122,8 @@ pub struct AgentSocketCtx {
     /// What people ask each other through them (issue #463), shared with
     /// `AppState`.
     pub people: crate::people::People,
+    /// `[tasks] enabled` (issue #465), shared with `AppState`.
+    pub tasks_enabled: Arc<std::sync::atomic::AtomicBool>,
     pub multi_user: bool,
     /// The LLM calls in flight of turns answering someone (issues #162
     /// and #305).
@@ -2011,7 +2013,11 @@ fn minted_file_url(url: &str, prefix: &str, agent_id: AgentId) -> bool {
 
 /// Route `msg` to its conversation; whether it reached it (an open tab, a
 /// connected adapter).
-async fn deliver_outbound(agent_id: AgentId, msg: OutboundMessage, ctx: &AgentSocketCtx) -> bool {
+pub(crate) async fn deliver_outbound(
+    agent_id: AgentId,
+    msg: OutboundMessage,
+    ctx: &AgentSocketCtx,
+) -> bool {
     // Dispatch by channel_id shape:
     //  1. "broadcast" sentinel — fan out to all open WebChat
     //     sessions for this agent (heartbeat/cron output).
@@ -2267,6 +2273,9 @@ async fn gateway_tools_for(
     {
         tools.push(crate::secrets::spec());
     }
+    if ctx.tasks_enabled.load(std::sync::atomic::Ordering::Relaxed) {
+        tools.push(crate::tasks::spec());
+    }
     tools.extend(
         crate::agent_requests::spec(
             &ctx.db,
@@ -2314,6 +2323,10 @@ async fn run_gateway_tool(
         crate::video::TOOL_NAME => run_watch_video(agent_id, call, ctx).await,
         crate::images::TOOL_NAME => run_generate_image(agent_id, call, ctx).await,
         crate::agent_requests::TOOL_NAME => run_agent_query(agent_id, call, ctx).await,
+        crate::tasks::TOOL_NAME => {
+            let on = ctx.tasks_enabled.load(std::sync::atomic::Ordering::Relaxed);
+            crate::tasks::run_tool(ctx, on, agent_id, call).await
+        }
         other => Err(format!("the gateway has no tool named {other:?}")),
     }
 }
@@ -4324,6 +4337,7 @@ mod tests {
         people.starts_with(Arc::new(|_, _| Box::pin(std::future::ready(Ok(())))));
         AgentSocketCtx {
             people,
+            tasks_enabled: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             vision_refused: VisionRefused::default(),
             attachments: Arc::default(),
             workspace_root: std::env::temp_dir(),
@@ -5140,22 +5154,250 @@ mod tests {
         // He answers with a button; it is his alone to.
         let language = havn_core::Language::English;
         let args = format!("done {}", task.id);
-        let not_his =
-            crate::tasks::answer_from_chat(&ctx.db, true, Some(ada), &args, language).await;
+        let not_his = crate::tasks::from_chat(&ctx.db, true, Some(ada), &args, language)
+            .await
+            .0;
         assert!(not_his.contains("not yours"), "{not_his}");
-        let stuck = crate::tasks::answer_from_chat(
+        let stuck = crate::tasks::from_chat(
             &ctx.db,
             true,
             Some(bob),
             &format!("stuck {}", task.id),
             language,
         )
-        .await;
+        .await
+        .0;
         assert!(stuck.contains("Say why"), "{stuck}");
-        let off = crate::tasks::answer_from_chat(&ctx.db, false, Some(bob), &args, language).await;
+        let off = crate::tasks::from_chat(&ctx.db, false, Some(bob), &args, language)
+            .await
+            .0;
         assert!(off.contains("turned off"), "{off}");
-        let done = crate::tasks::answer_from_chat(&ctx.db, true, Some(bob), &args, language).await;
+        let done = crate::tasks::from_chat(&ctx.db, true, Some(bob), &args, language)
+            .await
+            .0;
         assert!(done.contains("Noted"), "{done}");
+    }
+
+    #[tokio::test]
+    async fn an_agent_drafts_a_task_and_only_its_owner_sends_it() {
+        use havn_db::repo::tasks;
+        let ctx = ctx_with(false, false).await;
+        let ((ada, hers, _hers_rx), (bob, his, _his_rx)) = two_people(&ctx).await;
+        let call = |input: serde_json::Value,
+                    conversation: Option<String>,
+                    from_owner: bool,
+                    in_group: bool| GatewayToolCall {
+            request_id: "t1".into(),
+            name: crate::tasks::TOOL_NAME.into(),
+            input,
+            conversation,
+            chat: None,
+            sender: None,
+            from_owner,
+            in_group,
+        };
+        let web = || Some("web:1".to_string());
+        let drafting = serde_json::json!({
+            "action": "draft", "to": ["Bob"], "text": "the weekly report", "remind_minutes": 15
+        });
+        // Not in another's turn, a group, or a talk between agents.
+        for refused in [
+            call(drafting.clone(), web(), false, false),
+            call(drafting.clone(), web(), true, true),
+            call(
+                drafting.clone(),
+                Some(format!("{}x", havn_proto::AGENT_CONVERSATION)),
+                true,
+                false,
+            ),
+        ] {
+            assert!(run_gateway_tool(hers, &refused, &ctx).await.is_err());
+        }
+        let said = run_gateway_tool(hers, &call(drafting.clone(), web(), true, false), &ctx)
+            .await
+            .expect("drafted");
+        assert!(said.contains("not sent"), "{said}");
+        // Drafted in another chat, the first stays.
+        run_gateway_tool(
+            hers,
+            &call(drafting.clone(), Some("web:other".into()), true, false),
+            &ctx,
+        )
+        .await
+        .expect("drafted");
+        let batches: Vec<String> = tasks::of_user(&ctx.db, ada)
+            .await
+            .expect("hers")
+            .into_iter()
+            .map(|t| t.batch_id)
+            .collect();
+        assert_eq!(batches.len(), 2, "both kept");
+        // Replaced, the second goes.
+        let mut replacing = drafting.clone();
+        replacing["replaces"] = batches[1].clone().into();
+        let said = run_gateway_tool(hers, &call(replacing, web(), true, false), &ctx)
+            .await
+            .expect("drafted");
+        assert!(said.contains(&batches[1]), "{said}");
+        crate::tasks::from_chat(
+            &ctx.db,
+            true,
+            Some(ada),
+            &format!("drop {}", batches[0]),
+            havn_core::Language::English,
+        )
+        .await;
+        assert!(
+            tasks::of_user(&ctx.db, bob).await.expect("his").is_empty(),
+            "he sees nothing yet"
+        );
+        let batch = tasks::of_user(&ctx.db, ada).await.expect("hers")[0]
+            .batch_id
+            .clone();
+        let language = havn_core::Language::English;
+        let chat = |who: UserId, args: String| {
+            let db = ctx.db.clone();
+            async move { crate::tasks::from_chat(&db, true, Some(who), &args, language).await }
+        };
+        let (not_his, _) = chat(bob, format!("send {batch}")).await;
+        assert!(not_his.contains("sent or dropped"), "{not_his}");
+        let (sent, buttons) = chat(ada, format!("send {batch}")).await;
+        assert!(sent.contains("Sent to Bob") && buttons.is_empty(), "{sent}");
+        let task = tasks::of_user(&ctx.db, bob).await.expect("his").remove(0);
+        assert_eq!(task.state, "open");
+
+        // A day old, it is confirmed again.
+        run_gateway_tool(hers, &call(drafting.clone(), web(), true, false), &ctx)
+            .await
+            .expect("drafted");
+        let stale: String = sqlx::query_scalar("SELECT batch_id FROM tasks WHERE state = 'draft'")
+            .fetch_one(&ctx.db)
+            .await
+            .expect("the draft");
+        sqlx::query("UPDATE tasks SET created_at = '2000-01-01T00:00:00.000Z' WHERE batch_id = ?1")
+            .bind(&stale)
+            .execute(&ctx.db)
+            .await
+            .expect("aged");
+        let (ask, buttons) = chat(ada, format!("send {stale}")).await;
+        assert!(
+            ask.contains("confirming again")
+                && format!("{buttons:?}").contains(&format!("/task send {stale} again")),
+            "{ask}"
+        );
+        let (sent, _) = chat(ada, format!("send {stale} again")).await;
+        assert!(sent.contains("Sent"), "{sent}");
+
+        // His agent marks it: a state alone goes, words wait for him.
+        let mark = |input: serde_json::Value| call(input, Some("web:2".into()), true, false);
+        let marked = run_gateway_tool(
+            his,
+            &mark(serde_json::json!({
+                "action": "mark", "task": task.id, "answer": "acknowledged"
+            })),
+            &ctx,
+        )
+        .await
+        .expect("marked");
+        assert!(marked.contains("Marked"), "{marked}");
+        let again = run_gateway_tool(
+            his,
+            &mark(serde_json::json!({
+                "action": "mark", "task": task.id, "answer": "acknowledged"
+            })),
+            &ctx,
+        )
+        .await;
+        assert!(
+            again
+                .expect_err("on it already")
+                .contains("nothing changed"),
+            "said so"
+        );
+        assert!(
+            run_gateway_tool(
+                his,
+                &mark(serde_json::json!({ "action": "mark", "task": task.id, "answer": "stuck" })),
+                &ctx,
+            )
+            .await
+            .is_err(),
+            "stuck says why"
+        );
+        // Not in a chat with him, even a state alone waits for him.
+        let unasked = run_gateway_tool(
+            his,
+            &call(
+                serde_json::json!({ "action": "mark", "task": task.id, "answer": "done" }),
+                None,
+                true,
+                false,
+            ),
+            &ctx,
+        )
+        .await
+        .expect("drafted");
+        assert!(unasked.contains("tasks page"), "{unasked}");
+        let worded = run_gateway_tool(
+            his,
+            &mark(serde_json::json!({
+                "action": "mark", "task": task.id, "answer": "done", "text": "sent it"
+            })),
+            &ctx,
+        )
+        .await
+        .expect("drafted");
+        assert!(worded.contains("do not say it was marked or sent"), "{worded}");
+        let now = tasks::find(&ctx.db, &task.id)
+            .await
+            .expect("db")
+            .expect("kept");
+        assert_eq!(now.state, "acknowledged");
+        let drafted = tasks::answer_drafts(&ctx.db, bob).await.expect("drafts");
+        let (said, _) = chat(bob, format!("say {}", drafted[0].id)).await;
+        assert!(said.contains("Sent"), "{said}");
+        let record = tasks::events(&ctx.db, std::slice::from_ref(&task.id))
+            .await
+            .expect("record");
+        let kinds: Vec<(&str, Option<&str>)> = record
+            .iter()
+            .map(|e| (e.kind.as_str(), e.text.as_deref()))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                ("sent", None),
+                ("acknowledged_by_agent", None),
+                ("done", Some("sent it"))
+            ]
+        );
+
+        // Her own list needs no confirming, from a scheduled task too.
+        let own = run_gateway_tool(
+            hers,
+            &call(
+                serde_json::json!({ "action": "draft", "to": ["me"], "text": "call the bank" }),
+                None,
+                true,
+                false,
+            ),
+            &ctx,
+        )
+        .await
+        .expect("added");
+        assert!(own.contains("own list"), "{own}");
+        let listed = run_gateway_tool(
+            hers,
+            &call(serde_json::json!({ "action": "list" }), web(), true, false),
+            &ctx,
+        )
+        .await
+        .expect("listed");
+        assert!(
+            listed.contains("call the bank")
+                && listed.contains("to \"Bob\": \"the weekly report\" | done"),
+            "{listed}"
+        );
     }
 
     #[tokio::test]
@@ -5347,8 +5589,11 @@ mod tests {
                     .await
                     .into_iter()
                     .map(|t| t.name)
-                    // Offered for there being two agents, with or without.
-                    .filter(|name| name != crate::agent_requests::TOOL_NAME)
+                    // Offered for there being two agents, with or without, and
+                    // for tasks being on.
+                    .filter(|name| {
+                        name != crate::agent_requests::TOOL_NAME && name != crate::tasks::TOOL_NAME
+                    })
                     .collect::<Vec<_>>()
             }
         };

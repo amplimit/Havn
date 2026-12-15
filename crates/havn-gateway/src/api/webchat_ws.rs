@@ -274,6 +274,16 @@ async fn web_command(
                 .into(),
             _ => match crate::commands::run(state, &asker, command, args).await {
                 crate::commands::Action::Reply(text) => text,
+                // A notice has no buttons: what they would send, to send.
+                crate::commands::Action::Ask { text, buttons } => std::iter::once(text)
+                    .chain(
+                        buttons
+                            .into_iter()
+                            .flatten()
+                            .map(|b| format!("{}: {}", b.label, b.data)),
+                    )
+                    .collect::<Vec<_>>()
+                    .join("\n"),
                 crate::commands::Action::Say { text, question } => {
                     return Some((text, question));
                 }

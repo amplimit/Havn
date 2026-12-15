@@ -49,10 +49,18 @@ export default function TasksPage() {
     return true;
   }
 
-  const tasks = view?.tasks ?? [];
+  const all = view?.tasks ?? [];
+  const tasks = all.filter((task) => task.state !== "draft");
   const forMe = tasks.filter((task) => task.for_me && !task.mine);
   const sent = tasks.filter((task) => task.mine && !task.for_me);
   const own = tasks.filter((task) => task.mine && task.for_me);
+  const batches: TaskItem[][] = [];
+  for (const task of all) {
+    if (task.state !== "draft" || !task.mine) continue;
+    const batch = batches.find((b) => b[0].batch_id === task.batch_id);
+    if (batch) batch.push(task);
+    else batches.push([task]);
+  }
   return (
     <div className="mx-auto max-w-4xl px-4 py-8 sm:px-8 sm:py-12">
       <header className="mb-8">
@@ -70,6 +78,23 @@ export default function TasksPage() {
       {view && !view.enabled && <p style={muted}>{t("off")}</p>}
       {view?.enabled && (
         <>
+          {batches.length > 0 && (
+            <section className="mb-10" aria-labelledby="drafts-title">
+              <h2 id="drafts-title" className="display-h3">
+                {t("draftsTitle")}
+              </h2>
+              <p className="mb-3 text-sm" style={muted}>
+                {t("draftsIntro")}
+              </p>
+              <ul className="grid gap-3">
+                {batches.map((batch) => (
+                  <li key={batch[0].batch_id}>
+                    <Draft batch={batch} act={act} load={load} onError={(e) => setError(said(e))} />
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
           <Compose people={view.people} onSend={(body) => act(() => api.tasks.send(body))} />
           {[
             { key: "for-me", title: t("forMeTitle"), none: t("forMeNone"), rows: forMe },
@@ -209,6 +234,80 @@ function Compose({ people, onSend }: { people: TasksView["people"]; onSend: (bod
   );
 }
 
+/** What the reader's agent drafted for some people: it goes when they press send. */
+function Draft({
+  batch,
+  act,
+  load,
+  onError,
+}: {
+  batch: TaskItem[];
+  act: (work: () => Promise<unknown>) => Promise<boolean>;
+  load: () => Promise<void>;
+  onError: (e: unknown) => void;
+}) {
+  const t = useTranslations("tasks");
+  const format = useFormatter();
+  const first = batch[0];
+  // Known to want confirming again: said before the first press.
+  const [stale, setStale] = useState<"due" | "old" | null>(() =>
+    first.stale ? (first.due_at && Date.parse(first.due_at) <= Date.now() ? "due" : "old") : null,
+  );
+  const [busy, setBusy] = useState(false);
+  async function send(again: boolean) {
+    setBusy(true);
+    try {
+      const sent = await api.tasks.sendDraft(first.batch_id, again);
+      if (sent.stale) {
+        setStale(sent.stale);
+      } else {
+        await load();
+      }
+    } catch (e) {
+      onError(e);
+      await load();
+    }
+    setBusy(false);
+  }
+  return (
+    <div className="card px-5 py-4 text-sm">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="font-medium wrap-anywhere">{t("draftFor", { people: batch.map((task) => task.to).join(", ") })}</span>
+        <span className="pill" style={PILL}>
+          {t("state.draft")}
+        </span>
+      </div>
+      <p className="mt-2 wrap-anywhere" style={{ whiteSpace: "pre-wrap" }}>
+        {first.text}
+      </p>
+      <p className="mt-1 text-xs" style={muted}>
+        {first.due_at && `${t("dueAt", { when: format.dateTime(new Date(first.due_at), { dateStyle: "medium", timeStyle: "short" }) })} · `}
+        {first.remind_minutes === null
+          ? t("noReminders")
+          : t("reminderPlan", { minutes: first.remind_minutes, most: first.remind_most })}
+      </p>
+      {stale && (
+        <p className="mt-3" role="alert" style={{ color: "var(--color-ruby)" }}>
+          {stale === "due" ? t("staleDue") : t("staleOld")}
+        </p>
+      )}
+      <div className="mt-3 flex flex-wrap gap-2">
+        <button type="button" className="btn-primary" disabled={busy} onClick={() => void send(stale !== null)}>
+          {stale ? t("sendAnyway") : t("sendDraft")}
+        </button>
+        <button
+          type="button"
+          className="btn-ghost"
+          disabled={busy}
+          onClick={() => void act(() => api.tasks.dropDraft(first.batch_id))}
+        >
+          {t("dropDraft")}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 /** One task, with what the reader can do to it and its record. */
 function Row({ task, act }: { task: TaskItem; act: (work: () => Promise<unknown>) => Promise<boolean> }) {
   const t = useTranslations("tasks");
@@ -225,6 +324,13 @@ function Row({ task, act }: { task: TaskItem; act: (work: () => Promise<unknown>
     task.events.findLastIndex((e) => ["sent", "reopened", "remind_again"].includes(e.kind)),
   );
   const unreached = round.some((e) => e.kind === "gave_up" && e.reached === false);
+  const drafted = task.answer_draft;
+  const [deciding, setDeciding] = useState(false);
+  const decide = async (work: () => Promise<unknown>) => {
+    setDeciding(true);
+    await act(work);
+    setDeciding(false);
+  };
   return (
     <div className="card px-5 py-4 text-sm">
       <div className="flex flex-wrap items-center gap-2">
@@ -255,6 +361,34 @@ function Row({ task, act }: { task: TaskItem; act: (work: () => Promise<unknown>
         <p className="mt-1 text-xs" style={muted}>
           {t("dueAt", { when: when(task.due_at) })}
         </p>
+      )}
+      {drafted && (
+        <div className="mt-3 rounded-md px-3 py-2" style={{ border: "1px solid var(--color-border-default)" }}>
+          <p style={muted}>{t("answerDraft", { answer: t(`event.${drafted.answer}`) })}</p>
+          {drafted.text && (
+            <p className="mt-1 wrap-anywhere" style={{ whiteSpace: "pre-wrap" }}>
+              {drafted.text}
+            </p>
+          )}
+          <div className="mt-2 flex flex-wrap gap-2">
+            <button
+              type="button"
+              className="btn-primary"
+              disabled={deciding}
+              onClick={() => void decide(() => api.tasks.sendAnswerDraft(drafted.id))}
+            >
+              {t("sendDraft")}
+            </button>
+            <button
+              type="button"
+              className="btn-ghost"
+              disabled={deciding}
+              onClick={() => void decide(() => api.tasks.dropAnswerDraft(drafted.id))}
+            >
+              {t("dropDraft")}
+            </button>
+          </div>
+        </div>
       )}
       <div className="mt-3 flex flex-wrap gap-2">
         {task.for_me && task.state === "open" && (

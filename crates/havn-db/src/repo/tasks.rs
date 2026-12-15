@@ -20,6 +20,8 @@ const SHOWN: i64 = 300;
 const EVENTS_SHOWN: i64 = 100;
 /// A task closed this long ago goes.
 const KEPT_CLOSED_DAYS: i64 = 365;
+/// Days a draft waits to be sent.
+const KEPT_DRAFT_DAYS: i64 = 7;
 
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct Task {
@@ -159,12 +161,17 @@ pub async fn send(pool: &SqlitePool, new: NewTask<'_>, now: DateTime<Utc>) -> Re
     Ok(ids)
 }
 
-/// Let go of the tasks closed long enough ago.
+/// Let go of the tasks closed long enough ago, and of drafts not sent
+/// within a week.
 pub async fn forget_closed(pool: &SqlitePool, now: DateTime<Utc>) -> Result<u64> {
-    let done = sqlx::query("DELETE FROM tasks WHERE closed_at IS NOT NULL AND closed_at < ?1")
-        .bind(stamp(now - Duration::days(KEPT_CLOSED_DAYS)))
-        .execute(pool)
-        .await?;
+    let done = sqlx::query(
+        "DELETE FROM tasks WHERE (closed_at IS NOT NULL AND closed_at < ?1) \
+         OR (state = 'draft' AND created_at < ?2)",
+    )
+    .bind(stamp(now - Duration::days(KEPT_CLOSED_DAYS)))
+    .bind(stamp(now - Duration::days(KEPT_DRAFT_DAYS)))
+    .execute(pool)
+    .await?;
     Ok(done.rows_affected())
 }
 
@@ -236,15 +243,228 @@ pub async fn events(pool: &SqlitePool, tasks: &[String]) -> Result<Vec<Event>> {
     .await?)
 }
 
-/// How many tasks wait for `user`: sent to them and not answered done or
-/// stuck.
+/// How many things wait for `user`: tasks sent to them and not answered
+/// done or stuck (an answer their agent drafted is on one of those), and
+/// batches their agent drafted.
 pub async fn waiting_for(pool: &SqlitePool, user: UserId) -> Result<i64> {
     Ok(sqlx::query_scalar(
-        "SELECT COUNT(*) FROM tasks WHERE to_user_id = ?1 AND state IN ('open', 'acknowledged')",
+        "SELECT (SELECT COUNT(*) FROM tasks WHERE to_user_id = ?1 \
+                 AND state IN ('open', 'acknowledged')) \
+              + (SELECT COUNT(DISTINCT batch_id) FROM tasks WHERE from_user_id = ?1 \
+                 AND state = 'draft')",
     )
     .bind(user.to_string())
     .fetch_one(pool)
     .await?)
+}
+
+/// Keep what an agent drafted for its owner `new.from_user`, in conversation
+/// unsent: one row for each person, as one batch. Its draft `replaces`, of
+/// theirs, goes.
+pub async fn draft(
+    pool: &SqlitePool,
+    new: NewTask<'_>,
+    replaces: Option<&str>,
+    now: DateTime<Utc>,
+) -> Result<String> {
+    let batch = Uuid::now_v7().to_string();
+    let at = stamp(now);
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    if let Some(batch) = replaces {
+        sqlx::query(
+            "DELETE FROM tasks WHERE from_user_id = ?1 AND state = 'draft' AND batch_id = ?2",
+        )
+        .bind(new.from_user.to_string())
+        .bind(batch)
+        .execute(&mut *tx)
+        .await?;
+    }
+    for to in new.to_users {
+        sqlx::query(
+            "INSERT INTO tasks (id, batch_id, from_user_id, to_user_id, drafted_by, agent_id, \
+             text, due_at, remind_minutes, remind_most, state, created_at) \
+             VALUES (?1, ?2, ?3, ?4, 'agent', ?5, ?6, ?7, ?8, ?9, 'draft', ?10)",
+        )
+        .bind(Uuid::now_v7().to_string())
+        .bind(&batch)
+        .bind(new.from_user.to_string())
+        .bind(to.to_string())
+        .bind(new.agent.map(|a| a.to_string()))
+        .bind(new.text)
+        .bind(new.due_at.map(stamp))
+        .bind(new.remind_minutes)
+        .bind(new.remind_most)
+        .bind(&at)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(batch)
+}
+
+/// The drafts of batch `batch` that `user` drafted, as they are.
+pub async fn drafts(pool: &SqlitePool, batch: &str, user: UserId) -> Result<Vec<Task>> {
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "{SELECT} WHERE t.batch_id = ?1 AND t.from_user_id = ?2 AND t.state = 'draft' \
+         ORDER BY o.display_name, t.id"
+    )))
+    .bind(batch)
+    .bind(user.to_string())
+    .fetch_all(pool)
+    .await?)
+}
+
+/// Whether a draft wants confirming again: written more than a day before
+/// `now`, or due by then.
+#[must_use]
+pub fn stale(task: &Task, now: DateTime<Utc>) -> bool {
+    task.created_at < stamp(now - Duration::days(1))
+        || task
+            .due_at
+            .as_deref()
+            .is_some_and(|due| due <= stamp(now).as_str())
+}
+
+/// Send the drafts of batch `batch`, as `user` confirmed them: their ids;
+/// none when there were none, or they changed meanwhile.
+pub async fn confirm(
+    pool: &SqlitePool,
+    batch: &str,
+    user: UserId,
+    now: DateTime<Utc>,
+) -> Result<Vec<String>> {
+    let at = stamp(now);
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let rows: Vec<Task> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "{SELECT} WHERE t.batch_id = ?1 AND t.from_user_id = ?2 AND t.state = 'draft'"
+    )))
+    .bind(batch)
+    .bind(user.to_string())
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut ids = Vec::with_capacity(rows.len());
+    for mut task in rows {
+        task.state = "open".into();
+        // Sent past its due time, as its owner confirmed: no "it is due".
+        task.due_told = task.due_at.as_deref().is_some_and(|due| due <= at.as_str());
+        let next = task.next_after(now);
+        sqlx::query(
+            "UPDATE tasks SET state = 'open', sent_at = ?2, next_remind_at = ?3, due_told = ?4 \
+             WHERE id = ?1 AND state = 'draft'",
+        )
+        .bind(&task.id)
+        .bind(&at)
+        .bind(&next)
+        .bind(task.due_told)
+        .execute(&mut *tx)
+        .await?;
+        add_event(&mut tx, &task.id, &at, Some(user), "sent", None, None).await?;
+        ids.push(task.id);
+    }
+    tx.commit().await?;
+    Ok(ids)
+}
+
+/// Let go of the drafts of batch `batch` of `user`'s; whether there were.
+pub async fn drop_drafts(pool: &SqlitePool, batch: &str, user: UserId) -> Result<bool> {
+    let done = sqlx::query(
+        "DELETE FROM tasks WHERE batch_id = ?1 AND from_user_id = ?2 AND state = 'draft'",
+    )
+    .bind(batch)
+    .bind(user.to_string())
+    .execute(pool)
+    .await?;
+    Ok(done.rows_affected() > 0)
+}
+
+/// An answer with words an agent drafted for its owner.
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct AnswerDraft {
+    pub id: String,
+    pub task_id: String,
+    pub answer: String,
+    pub text: String,
+}
+
+/// Keep what `user`'s agent would answer to task `task` with `text`, in
+/// place of one drafted before for it.
+pub async fn draft_answer(
+    pool: &SqlitePool,
+    task: &str,
+    user: UserId,
+    answer: Answer,
+    text: &str,
+    now: DateTime<Utc>,
+) -> Result<String> {
+    let id = Uuid::now_v7().to_string();
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    sqlx::query("DELETE FROM task_answer_drafts WHERE task_id = ?1 AND user_id = ?2")
+        .bind(task)
+        .bind(user.to_string())
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "INSERT INTO task_answer_drafts (id, task_id, user_id, answer, text, created_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+    )
+    .bind(&id)
+    .bind(task)
+    .bind(user.to_string())
+    .bind(answer.as_str())
+    .bind(text)
+    .bind(stamp(now))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(id)
+}
+
+/// The answers `user`'s agent drafted, waiting for them.
+pub async fn answer_drafts(pool: &SqlitePool, user: UserId) -> Result<Vec<AnswerDraft>> {
+    Ok(sqlx::query_as(
+        "SELECT id, task_id, answer, text FROM task_answer_drafts WHERE user_id = ?1",
+    )
+    .bind(user.to_string())
+    .fetch_all(pool)
+    .await?)
+}
+
+/// Take answer draft `id` of `user`'s out: send it with `send`. Whether it
+/// went; false when it is not theirs, or the task was answered meanwhile.
+pub async fn decide_answer(
+    pool: &SqlitePool,
+    id: &str,
+    user: UserId,
+    send: bool,
+    now: DateTime<Utc>,
+) -> Result<bool> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let draft: Option<AnswerDraft> = sqlx::query_as(
+        "DELETE FROM task_answer_drafts WHERE id = ?1 AND user_id = ?2 \
+         RETURNING id, task_id, answer, text",
+    )
+    .bind(id)
+    .bind(user.to_string())
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(draft) = draft else {
+        return Ok(false);
+    };
+    let sent = if send {
+        let answer = match draft.answer.as_str() {
+            "acknowledged" => Answer::Acknowledged,
+            "done" => Answer::Done,
+            _ => Answer::Stuck,
+        };
+        // The words are theirs: they confirmed them.
+        let text = Some(draft.text.as_str()).filter(|text| !text.is_empty());
+        answer_in(&mut tx, &draft.task_id, user, answer, text, false, now).await?
+    } else {
+        true
+    };
+    // Kept or not, the draft is done with: the task was answered meanwhile.
+    tx.commit().await?;
+    Ok(sent)
 }
 
 /// What the person a task is for says of it.
@@ -279,7 +499,23 @@ pub async fn answer(
     now: DateTime<Utc>,
 ) -> Result<bool> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    let Some(task) = in_tx(&mut tx, id).await? else {
+    let answered = answer_in(&mut tx, id, user, answer, text, by_agent, now).await?;
+    if answered {
+        tx.commit().await?;
+    }
+    Ok(answered)
+}
+
+async fn answer_in(
+    tx: &mut sqlx::SqliteConnection,
+    id: &str,
+    user: UserId,
+    answer: Answer,
+    text: Option<&str>,
+    by_agent: bool,
+    now: DateTime<Utc>,
+) -> Result<bool> {
+    let Some(task) = in_tx(&mut *tx, id).await? else {
         return Ok(false);
     };
     let to_them = task.to_user_id == user.to_string();
@@ -309,8 +545,14 @@ pub async fn answer(
     } else {
         answer.as_str().to_string()
     };
-    add_event(&mut tx, id, &stamp(now), Some(user), &kind, None, text).await?;
-    tx.commit().await?;
+    add_event(&mut *tx, id, &stamp(now), Some(user), &kind, None, text).await?;
+    if closed.is_some() {
+        // Answered: what their agent drafted for it no longer applies.
+        sqlx::query("DELETE FROM task_answer_drafts WHERE task_id = ?1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+    }
     Ok(true)
 }
 
@@ -392,6 +634,12 @@ pub async fn change(
     };
     if done.rows_affected() == 0 {
         return Ok(false);
+    }
+    if change == Change::Withdraw {
+        sqlx::query("DELETE FROM task_answer_drafts WHERE task_id = ?1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
     }
     add_event(&mut tx, id, &at, Some(user), kind, None, None).await?;
     tx.commit().await?;
@@ -712,6 +960,136 @@ mod tests {
                 .await
                 .unwrap()
         );
+    }
+
+    #[tokio::test]
+    async fn a_draft_waits_unseen_until_its_writer_sends_it_or_one_replaces_it() {
+        let pool = connect_in_memory().await.expect("pool");
+        let (ada, bob, cem) = (
+            person(&pool, "ada").await,
+            person(&pool, "bob").await,
+            person(&pool, "cem").await,
+        );
+        let draft_for = async |to: &[UserId], text: &str, replaces: Option<&str>| {
+            draft(
+                &pool,
+                NewTask {
+                    from_user: ada,
+                    to_users: to,
+                    agent: None,
+                    text,
+                    due_at: None,
+                    remind_minutes: Some(15),
+                    remind_most: 8,
+                },
+                replaces,
+                at(0),
+            )
+            .await
+            .expect("drafted")
+        };
+        let first = draft_for(&[bob, cem], "the weekly report", None).await;
+        let other = draft_for(&[cem], "the price list", None).await;
+        let batch = draft_for(&[bob, cem], "the weekly report, by five", Some(&first)).await;
+        assert!(
+            drafts(&pool, &first, ada).await.unwrap().is_empty(),
+            "replaced"
+        );
+        assert_eq!(drafts(&pool, &batch, ada).await.unwrap().len(), 2);
+        assert_eq!(
+            drafts(&pool, &other, ada).await.unwrap().len(),
+            1,
+            "another stays"
+        );
+        assert!(drop_drafts(&pool, &other, ada).await.unwrap());
+        assert!(!drop_drafts(&pool, &other, ada).await.unwrap());
+        assert!(
+            of_user(&pool, bob).await.unwrap().is_empty(),
+            "he sees no draft"
+        );
+        assert_eq!(waiting_for(&pool, ada).await.unwrap(), 1);
+        assert!(
+            confirm(&pool, &batch, bob, at(1)).await.unwrap().is_empty(),
+            "not his"
+        );
+        let draft_now = &drafts(&pool, &batch, ada).await.unwrap()[0];
+        assert!(!stale(draft_now, at(60)));
+        assert!(!stale(draft_now, at(24 * 60)), "a day, not more");
+        assert!(stale(draft_now, at(24 * 60 + 1)));
+        let sent = confirm(&pool, &batch, ada, at(1)).await.unwrap();
+        assert_eq!(sent.len(), 2);
+        assert!(
+            confirm(&pool, &batch, ada, at(2)).await.unwrap().is_empty(),
+            "once"
+        );
+        let his = of_user(&pool, bob).await.unwrap();
+        assert_eq!(
+            (his[0].state.as_str(), his[0].drafted_by.as_str()),
+            ("open", "agent")
+        );
+        assert_eq!(
+            his[0].next_remind_at.as_deref(),
+            Some(stamp(at(16)).as_str())
+        );
+
+        // His agent drafts an answer with words; he sends it.
+        let id = draft_answer(&pool, &sent[0], bob, Answer::Stuck, "no data", at(3))
+            .await
+            .unwrap();
+        assert!(
+            !decide_answer(&pool, &id, ada, true, at(4)).await.unwrap(),
+            "not hers"
+        );
+        assert!(decide_answer(&pool, &id, bob, true, at(4)).await.unwrap());
+        let task = find(&pool, &sent[0]).await.unwrap().unwrap();
+        assert_eq!(task.state, "stuck");
+        assert!(answer_drafts(&pool, bob).await.unwrap().is_empty());
+        // Answered without it, what her agent drafted goes.
+        draft_answer(&pool, &sent[1], cem, Answer::Stuck, "away", at(5))
+            .await
+            .unwrap();
+        assert!(
+            answer(&pool, &sent[1], cem, Answer::Done, None, false, at(6))
+                .await
+                .unwrap()
+        );
+        assert!(answer_drafts(&pool, cem).await.unwrap().is_empty());
+
+        // Sent past its due time, as she confirmed: no "it is due" now.
+        let late = draft(
+            &pool,
+            NewTask {
+                from_user: ada,
+                to_users: &[bob],
+                agent: None,
+                text: "the late one",
+                due_at: Some(at(10)),
+                remind_minutes: Some(15),
+                remind_most: 8,
+            },
+            None,
+            at(0),
+        )
+        .await
+        .unwrap();
+        let late = confirm(&pool, &late, ada, at(20)).await.unwrap().remove(0);
+        let task = find(&pool, &late).await.unwrap().unwrap();
+        assert!(task.due_told);
+        assert_eq!(task.next_remind_at.as_deref(), Some(stamp(at(35)).as_str()));
+        // Withdrawn, what his agent drafted for it goes.
+        draft_answer(&pool, &late, bob, Answer::Done, "later", at(21))
+            .await
+            .unwrap();
+        assert!(
+            change(&pool, &late, ada, Change::Withdraw, at(22))
+                .await
+                .unwrap()
+        );
+        assert!(answer_drafts(&pool, bob).await.unwrap().is_empty());
+        // A draft not sent within a week goes.
+        let old = draft_for(&[cem], "never mind", None).await;
+        forget_closed(&pool, at(8 * 24 * 60)).await.unwrap();
+        assert!(drafts(&pool, &old, ada).await.unwrap().is_empty());
     }
 
     #[tokio::test]

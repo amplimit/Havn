@@ -154,6 +154,10 @@ export type TaskItem = {
   sent_at: string | null;
   closed_at: string | null;
   events: { at: string; by: string | null; kind: string; reached: boolean | null; text: string | null }[];
+  /** A draft of the reader's agent that wants confirming again on sending. */
+  stale: boolean;
+  /** The answer with words the reader's agent drafted for it, waiting for them. */
+  answer_draft: { id: string; answer: "acknowledged" | "done" | "stuck"; text: string } | null;
 };
 
 export type TasksView = {
@@ -1309,6 +1313,15 @@ export const api = {
     withdraw: (id: string) => request<void>(`/tasks/${id}/withdraw`, { method: "POST" }),
     reopen: (id: string) => request<void>(`/tasks/${id}/reopen`, { method: "POST" }),
     remind: (id: string) => request<void>(`/tasks/${id}/remind`, { method: "POST" }),
+    /** Send what the reader's agent drafted; `stale` when it wants `again`. */
+    sendDraft: (batch: string, again: boolean) =>
+      request<{ sent?: string[]; stale?: "due" | "old" }>(`/tasks/drafts/${batch}/send`, {
+        method: "POST",
+        body: JSON.stringify({ again }),
+      }),
+    dropDraft: (batch: string) => request<void>(`/tasks/drafts/${batch}/drop`, { method: "POST" }),
+    sendAnswerDraft: (id: string) => request<void>(`/tasks/answer-drafts/${id}/send`, { method: "POST" }),
+    dropAnswerDraft: (id: string) => request<void>(`/tasks/answer-drafts/${id}/drop`, { method: "POST" }),
     switch: () => request<{ enabled: boolean; editable: boolean }>("/settings/tasks"),
     setSwitch: (enabled: boolean) =>
       request<{ enabled: boolean; editable: boolean }>("/settings/tasks", {

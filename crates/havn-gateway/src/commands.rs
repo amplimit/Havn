@@ -257,9 +257,10 @@ pub const CHOOSE: Command = Command {
 pub const TASK: Command = Command {
     name: "task",
     aliases: &[],
-    args: "<acknowledged | done | stuck> <id> [why]",
-    about: "Answer a task you were handed",
-    about_zh: "回复交给你的任务",
+    args: "<acknowledged | done | stuck> <id> [why] | send <draft> [again] | drop <draft> | \
+           say <id> | unsay <id>",
+    about: "Answer a task you were handed, or confirm what your agent drafted",
+    about_zh: "回复交给你的任务，或确认 Agent 起草的内容",
     admin: false,
 };
 
@@ -410,6 +411,12 @@ pub enum Action {
     /// Send this to the agent as the sender's message: the answer to
     /// question `question`, forgotten once it reached the agent.
     Say { text: String, question: String },
+    /// Show the sender this, with the gateway's buttons where the chat shows
+    /// them (issue #465).
+    Ask {
+        text: String,
+        buttons: Vec<Vec<havn_core::Button>>,
+    },
 }
 
 /// What to tell the sender when `frame` cannot reach the agent but did
@@ -529,18 +536,17 @@ pub async fn run(state: &AppState, asker: &Asker, command: &Command, args: &str)
             } else {
                 None
             };
-            Action::Reply(
-                crate::tasks::answer_from_chat(
-                    &state.db,
-                    state
-                        .tasks_enabled
-                        .load(std::sync::atomic::Ordering::Relaxed),
-                    owner,
-                    args,
-                    language,
-                )
-                .await,
+            let (text, buttons) = crate::tasks::from_chat(
+                &state.db,
+                state
+                    .tasks_enabled
+                    .load(std::sync::atomic::Ordering::Relaxed),
+                owner,
+                args,
+                language,
             )
+            .await;
+            Action::Ask { text, buttons }
         }
         other => {
             warn!(command = other, "a chat command with no handler");

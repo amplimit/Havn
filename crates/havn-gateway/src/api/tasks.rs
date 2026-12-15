@@ -18,7 +18,7 @@ use crate::api::ApiError;
 use crate::audit;
 use crate::auth::AuthedUser;
 
-const MAX_TEXT_CHARS: usize = 4000;
+pub const MAX_TEXT_CHARS: usize = 4000;
 use crate::tasks::MAX_WHY_CHARS;
 /// People one task is sent to at once, at most.
 const MAX_PEOPLE: usize = 50;
@@ -69,11 +69,31 @@ pub struct TaskView {
     pub sent_at: Option<String>,
     pub closed_at: Option<String>,
     pub events: Vec<EventView>,
+    /// A draft the caller's agent wrote that wants confirming again on
+    /// sending: written over a day ago, or due already.
+    pub stale: bool,
+    /// The answer with words the caller's agent drafted for it, waiting.
+    pub answer_draft: Option<AnswerDraftView>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AnswerDraftView {
+    pub id: String,
+    pub answer: String,
+    pub text: String,
 }
 
 impl TaskView {
-    fn of(task: Task, me: &str, events: Vec<EventView>) -> Self {
+    fn of(
+        task: Task,
+        me: &str,
+        events: Vec<EventView>,
+        answer_draft: Option<AnswerDraftView>,
+        now: DateTime<Utc>,
+    ) -> Self {
         Self {
+            stale: task.state == "draft" && tasks::stale(&task, now),
+            answer_draft,
             mine: task.from_user_id == me,
             for_me: task.to_user_id == me,
             id: task.id,
@@ -125,6 +145,8 @@ pub async fn list(
     let found = tasks::of_user(&state.db, user.id).await?;
     let ids: Vec<String> = found.iter().map(|t| t.id.clone()).collect();
     let mut events = tasks::events(&state.db, &ids).await?;
+    let mut drafted = tasks::answer_drafts(&state.db, user.id).await?;
+    let now = Utc::now();
     let mut views = Vec::with_capacity(found.len());
     for task in found {
         let (its, rest): (Vec<Event>, Vec<Event>) =
@@ -140,7 +162,16 @@ pub async fn list(
                 text: e.text,
             })
             .collect();
-        views.push(TaskView::of(task, &me, its));
+        let answer_draft = drafted
+            .iter()
+            .position(|d| d.task_id == task.id && task.is_open())
+            .map(|at| drafted.swap_remove(at))
+            .map(|d| AnswerDraftView {
+                id: d.id,
+                answer: d.answer,
+                text: d.text,
+            });
+        views.push(TaskView::of(task, &me, its, answer_draft, now));
     }
     let people = person_requests::teammates(&state.db, user.id)
         .await?
@@ -315,6 +346,108 @@ pub async fn answer(
             "this task is not yours to answer now: it was answered or withdrawn".into(),
         ))
     }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SendDraftBody {
+    /// Send it though it wants confirming again.
+    #[serde(default)]
+    pub again: bool,
+}
+
+/// `POST /tasks/drafts/{batch}/send`: the caller sends what their agent
+/// drafted: `{"sent": ids}`, or `{"stale": "due" | "old"}` when it wants
+/// confirming again with `again`.
+pub async fn send_draft(
+    State(state): State<AppState>,
+    user: AuthedUser,
+    Path(batch): Path<String>,
+    Json(req): Json<SendDraftBody>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    on(&state)?;
+    let drafted = crate::tasks::send_drafts(&state.db, user.id, &batch, req.again, Utc::now())
+        .await
+        .map_err(|e| ApiError::Internal(format!("{e:#}")))?;
+    match drafted {
+        crate::tasks::Drafted::Sent(ids, _) => {
+            audit::record_user_action(
+                &state.db,
+                user.id,
+                "task.sent",
+                serde_json::json!({ "tasks": ids, "drafted": true }),
+            )
+            .await;
+            Ok(Json(serde_json::json!({ "sent": ids })))
+        }
+        crate::tasks::Drafted::Stale(due_passed) => Ok(Json(
+            serde_json::json!({ "stale": if due_passed { "due" } else { "old" } }),
+        )),
+        crate::tasks::Drafted::Gone => Err(ApiError::Conflict(
+            "that draft was sent or dropped already, or a later one took its place".into(),
+        )),
+        crate::tasks::Drafted::Unreachable(name) => Err(ApiError::Conflict(format!(
+            "nothing was sent: {name} can no longer be handed tasks by you"
+        ))),
+    }
+}
+
+/// `POST /tasks/drafts/{batch}/drop`: the caller does not send it.
+pub async fn drop_draft(
+    State(state): State<AppState>,
+    user: AuthedUser,
+    Path(batch): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    on(&state)?;
+    if tasks::drop_drafts(&state.db, &batch, user.id).await? {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::Conflict("that draft is gone already".into()))
+    }
+}
+
+async fn decided(
+    state: &AppState,
+    user: &AuthedUser,
+    id: &str,
+    send: bool,
+) -> Result<StatusCode, ApiError> {
+    on(state)?;
+    if tasks::decide_answer(&state.db, id, user.id, send, Utc::now()).await? {
+        if send {
+            audit::record_user_action(
+                &state.db,
+                user.id,
+                "task.answered",
+                serde_json::json!({ "answer_draft": id }),
+            )
+            .await;
+        }
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::Conflict(
+            "that answer is gone, or the task was answered meanwhile".into(),
+        ))
+    }
+}
+
+/// `POST /tasks/answer-drafts/{id}/send`: the caller sends the answer their
+/// agent drafted, words and all.
+pub async fn send_answer_draft(
+    State(state): State<AppState>,
+    user: AuthedUser,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    decided(&state, &user, &id, true).await
+}
+
+/// `POST /tasks/answer-drafts/{id}/drop`: the caller does not send it.
+pub async fn drop_answer_draft(
+    State(state): State<AppState>,
+    user: AuthedUser,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    decided(&state, &user, &id, false).await
 }
 
 async fn changed(
@@ -563,6 +696,82 @@ mod tests {
         let states: Vec<&str> = hers.tasks.iter().map(|t| t.state.as_str()).collect();
         assert_eq!(states.iter().filter(|s| **s == "open").count(), 1);
         assert!(states.contains(&"withdrawn"));
+    }
+
+    #[tokio::test]
+    async fn a_draft_is_sent_from_the_page_and_a_stale_one_is_confirmed_again() {
+        let (state, _) = crate::auth::tests::state_with(false).await;
+        let (ada, bob) = (person(&state, "ada").await, person(&state, "bob").await);
+        team(&state, &[&ada, &bob]).await;
+        let batch = tasks::draft(
+            &state.db,
+            NewTask {
+                from_user: ada.id,
+                to_users: &[bob.id],
+                agent: None,
+                text: "the weekly report",
+                due_at: None,
+                remind_minutes: Some(15),
+                remind_most: 8,
+            },
+            None,
+            Utc::now() - chrono::Duration::days(2),
+        )
+        .await
+        .expect("drafted");
+        let Json(hers) = list(State(state.clone()), ada.clone()).await.expect("list");
+        assert!(hers.tasks[0].state == "draft" && hers.tasks[0].stale);
+        let Json(bobs) = list(State(state.clone()), bob.clone()).await.expect("list");
+        assert!(bobs.tasks.is_empty(), "he sees no draft");
+        let sending = |who: &AuthedUser, again: bool| {
+            send_draft(
+                State(state.clone()),
+                who.clone(),
+                Path(batch.clone()),
+                Json(SendDraftBody { again }),
+            )
+        };
+        let Json(asked) = sending(&ada, false).await.expect("asked");
+        assert_eq!(asked["stale"], "old");
+        assert!(matches!(
+            sending(&bob, true).await,
+            Err(ApiError::Conflict(_))
+        ));
+        let Json(sent) = sending(&ada, true).await.expect("sent");
+        let id = sent["sent"][0].as_str().expect("an id").to_string();
+        assert!(matches!(
+            sending(&ada, true).await,
+            Err(ApiError::Conflict(_))
+        ));
+
+        // His agent drafts an answer with words; he sends it from the page.
+        let drafted =
+            tasks::draft_answer(&state.db, &id, bob.id, Answer::Done, "sent it", Utc::now())
+                .await
+                .expect("drafted");
+        let Json(his) = list(State(state.clone()), bob.clone()).await.expect("list");
+        assert_eq!(
+            his.tasks[0].answer_draft.as_ref().map(|d| d.text.as_str()),
+            Some("sent it")
+        );
+        assert!(matches!(
+            send_answer_draft(State(state.clone()), ada.clone(), Path(drafted.clone())).await,
+            Err(ApiError::Conflict(_))
+        ));
+        send_answer_draft(State(state.clone()), bob.clone(), Path(drafted.clone()))
+            .await
+            .expect("sent");
+        assert!(matches!(
+            drop_answer_draft(State(state.clone()), bob.clone(), Path(drafted)).await,
+            Err(ApiError::Conflict(_))
+        ));
+        let Json(his) = list(State(state.clone()), bob.clone()).await.expect("list");
+        assert_eq!(his.tasks[0].state, "done");
+        assert!(his.tasks[0].answer_draft.is_none());
+        assert_eq!(
+            his.tasks[0].events.last().and_then(|e| e.text.as_deref()),
+            Some("sent it")
+        );
     }
 
     #[tokio::test]
