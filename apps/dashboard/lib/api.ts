@@ -181,6 +181,9 @@ export type PersonView = {
   agents: PersonAgent[];
   last_seen_at: number | null;
   this: boolean;
+  /** Only those on their list ask them, hand them tasks or send them notices. */
+  reached_by_list: boolean;
+  reach_list: string[];
 };
 
 export type CredentialView = {
@@ -1304,6 +1307,8 @@ export const api = {
     newLink: (id: string) => request<NewLink>(`/people/${id}/link`, { method: "POST" }),
     setDisabled: (id: string, disabled: boolean) =>
       request<void>(`/people/${id}/disabled`, { method: "PUT", body: JSON.stringify({ disabled }) }),
+    setReach: (id: string, by_list: boolean, allowed: string[]) =>
+      request<void>(`/people/${id}/reach`, { method: "PUT", body: JSON.stringify({ by_list, allowed }) }),
   },
   tasks: {
     list: () => request<TasksView>("/tasks"),

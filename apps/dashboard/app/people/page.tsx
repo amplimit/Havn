@@ -133,6 +133,13 @@ export default function PeoplePage() {
                         {t("disabled")}
                       </span>
                     )}
+                    {p.reached_by_list && (
+                      <span className="pill" style={PILL}>
+                        {t("reachOn", {
+                          count: p.reach_list.filter((id) => people.some((o) => o.id === id && !o.disabled)).length,
+                        })}
+                      </span>
+                    )}
                   </div>
                   <p className="mt-1 text-xs" style={muted}>
                     {[
@@ -142,6 +149,7 @@ export default function PeoplePage() {
                       ...(p.link_until === null ? [] : [t("linkOpen", { when: when(p.link_until) })]),
                     ].join(" · ")}
                   </p>
+                  <Reach person={p} people={people} onSaved={load} />
                   {p.agents.length > 0 && (
                     <ul className="mt-2 flex flex-wrap gap-1.5" aria-label={t("agentsOf", { name: calls(p) })}>
                       {p.agents.map((a) => (
@@ -183,6 +191,75 @@ export default function PeoplePage() {
         </section>
       )}
     </div>
+  );
+}
+
+/** Whether only the people on a list reach someone, and who is on it. */
+function Reach({ person, people, onSaved }: { person: PersonView; people: PersonView[]; onSaved: () => Promise<void> }) {
+  const t = useTranslations("login.people");
+  const [byList, setByList] = useState(person.reached_by_list);
+  const [allowed, setAllowed] = useState<string[]>(person.reach_list);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  // Who left stays listed while on it, to be taken off.
+  const others = people.filter(
+    (other) => other.id !== person.id && (!other.disabled || person.reach_list.includes(other.id)),
+  );
+  const toggle = (id: string) => setAllowed((now) => (now.includes(id) ? now.filter((x) => x !== id) : [...now, id]));
+  async function save() {
+    setBusy(true);
+    setNote(null);
+    try {
+      await api.login.setReach(person.id, byList, allowed);
+      setNote(t("reachSaved"));
+      await onSaved();
+    } catch (e) {
+      setNote(said(e));
+    }
+    setBusy(false);
+  }
+  return (
+    <details className="mt-2">
+      <summary className="cursor-pointer text-xs" style={muted}>
+        {t("reach")}
+      </summary>
+      <div className="mt-2 grid gap-2 text-sm">
+        <label className="inline-flex items-center gap-2">
+          <input type="checkbox" checked={byList} onChange={(e) => setByList(e.target.checked)} />
+          {t("reachBy")}
+        </label>
+        <p className="text-xs" style={muted}>
+          {t("reachHint")}
+        </p>
+        {byList && (
+          <fieldset className="grid gap-1">
+            <legend className="text-xs" style={muted}>
+              {t("reachList")}
+            </legend>
+            {others.length === 0 && <p style={muted}>{t("reachNone")}</p>}
+            <div className="flex flex-wrap gap-x-5 gap-y-1">
+              {others.map((other) => (
+                <label key={other.id} className="inline-flex items-center gap-2">
+                  <input type="checkbox" checked={allowed.includes(other.id)} onChange={() => toggle(other.id)} />
+                  {calls(other)}
+                  {other.disabled && ` (${t("reachLeft")})`}
+                </label>
+              ))}
+            </div>
+          </fieldset>
+        )}
+        <div className="flex items-center gap-3">
+          <button type="button" className="btn-ghost" disabled={busy} onClick={() => void save()}>
+            {t("reachSave")}
+          </button>
+          {note && (
+            <span className="text-xs" style={muted} role="status">
+              {note}
+            </span>
+          )}
+        </div>
+      </div>
+    </details>
   );
 }
 

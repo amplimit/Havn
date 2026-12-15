@@ -96,7 +96,7 @@ const tasks = {
     delivered: "送出通知",
     received: "收到",
     received_by_agent: "收到（由 Agent 代标）",
-    stopped: "停止提醒：双方已不在同一个团队，或有一方已停用",
+    stopped: "停止提醒：双方已不能再联系（不在同一个团队、有一方已停用，或按名单联系）",
   },
 } as const satisfies Dictionary["tasks"];
 

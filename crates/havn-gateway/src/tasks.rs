@@ -30,7 +30,9 @@ pub const MAX_WHY_CHARS: usize = 1000;
 const SHOWN_CHARS: usize = 1500;
 
 /// Whether `asked` can be handed a task by `asker`: they are one person, or
-/// in a team together, and neither left.
+/// in a team together, neither left, and `asked`'s list, if only those on
+/// it reach them, has `asker`. A list of `asker`'s does not keep `asked`
+/// from answering, nor `asker`'s reminders from them.
 pub async fn reach(db: &SqlitePool, asker: UserId, asked: UserId) -> havn_db::Result<bool> {
     if asker == asked {
         let left: Option<bool> =
@@ -40,13 +42,15 @@ pub async fn reach(db: &SqlitePool, asker: UserId, asked: UserId) -> havn_db::Re
                 .await?;
         return Ok(left == Some(false));
     }
-    let knows = async |one: UserId, other: UserId| -> havn_db::Result<bool> {
-        Ok(person_requests::teammates(db, one)
-            .await?
-            .iter()
-            .any(|(c, _)| c.id == other))
-    };
-    Ok(knows(asker, asked).await? && knows(asked, asker).await?)
+    let reaches = person_requests::reachable(db, asker)
+        .await?
+        .iter()
+        .any(|(c, _)| c.id == asked);
+    let knows = person_requests::teammates(db, asked)
+        .await?
+        .iter()
+        .any(|(c, _)| c.id == asker);
+    Ok(reaches && knows)
 }
 
 /// Look for the reminders due, while `enabled`, until the gateway stops. When
@@ -606,7 +610,7 @@ async fn draft_for_tool(
     if names.is_empty() || names.len() > 50 {
         return Err("to: 1 to 50 names".into());
     }
-    let contacts: Vec<person_requests::Contact> = person_requests::teammates(&ctx.db, owner)
+    let contacts: Vec<person_requests::Contact> = person_requests::reachable(&ctx.db, owner)
         .await
         .map_err(|e| e.to_string())?
         .into_iter()

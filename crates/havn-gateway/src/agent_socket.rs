@@ -5022,6 +5022,50 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn someone_reached_by_a_list_is_kept_from_others_and_still_answered() {
+        use havn_db::repo::person_requests::{ReachList, set_reach_list};
+        let ctx = ctx_with(false, false).await;
+        let ((ada, hers, _hers_rx), (bob, his, mut his_rx)) = two_people(&ctx).await;
+        // Only those on her list reach her; Bob is not on it.
+        assert!(
+            set_reach_list(
+                &ctx.db,
+                ada,
+                &ReachList {
+                    by_list: true,
+                    allowed: Vec::new(),
+                },
+                "2026-12-15T00:00:00.000Z",
+            )
+            .await
+            .expect("set")
+        );
+        let chat = uuid::Uuid::now_v7().to_string();
+        let why = run_gateway_tool(his, &asks_person(&chat, "Ada", "hi"), &ctx)
+            .await
+            .expect_err("kept out");
+        assert!(why.contains("no one"), "{why}");
+        assert!(!crate::tasks::reach(&ctx.db, bob, ada).await.expect("db"));
+        // She asks him, and his answer comes back to her.
+        assert!(crate::tasks::reach(&ctx.db, ada, bob).await.expect("db"));
+        let call = asks_person(&chat, "bob", "How many?");
+        tokio::spawn({
+            let ctx = ctx.clone();
+            async move { run_gateway_tool(hers, &call, &ctx).await }
+        });
+        let msg = asked(&mut his_rx).await;
+        assert!(answers(&ctx, his, &msg, "42", false));
+        let id = waits_for(&ctx, bob).await;
+        assert_eq!(
+            ctx.people
+                .decide(&id, bob, Some("42"), true)
+                .await
+                .expect("db"),
+            crate::people::Decided::Done
+        );
+    }
+
     /// A task from Ada to Bob, reminded every 5 minutes at most twice.
     async fn task_for(
         ctx: &AgentSocketCtx,

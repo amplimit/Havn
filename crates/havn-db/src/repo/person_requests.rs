@@ -24,10 +24,10 @@ pub struct Contact {
     pub teams: Vec<String>,
 }
 
-/// The people `user` can ask: those in a team with them, who did not leave
-/// and have an agent.
+/// The people `user` can ask: those in a team with them, who did not leave,
+/// have an agent, and are not reached by a list `user` is not on.
 pub async fn contacts(pool: &SqlitePool, user: UserId) -> Result<Vec<Contact>> {
-    Ok(teammates(pool, user)
+    Ok(reachable(pool, user)
         .await?
         .into_iter()
         .filter(|(_, has_agent)| *has_agent)
@@ -70,6 +70,101 @@ pub async fn teammates(pool: &SqlitePool, user: UserId) -> Result<Vec<(Contact, 
         }
     }
     Ok(out)
+}
+
+/// Of the people in a team with `user`, those `user` reaches: not those only
+/// the people on their list reach, `user` not among them.
+pub async fn reachable(pool: &SqlitePool, user: UserId) -> Result<Vec<(Contact, bool)>> {
+    let closed: Vec<String> = sqlx::query_scalar(
+        "SELECT u.id FROM users u WHERE u.reached_by_list = 1 AND NOT EXISTS \
+         (SELECT 1 FROM reach_lists l WHERE l.user_id = u.id AND l.allowed_id = ?1)",
+    )
+    .bind(user.to_string())
+    .fetch_all(pool)
+    .await?;
+    Ok(teammates(pool, user)
+        .await?
+        .into_iter()
+        .filter(|(c, _)| !closed.contains(&c.id.to_string()))
+        .collect())
+}
+
+/// Who may reach someone: whether only those on their list, and the list.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ReachList {
+    pub by_list: bool,
+    pub allowed: Vec<UserId>,
+}
+
+pub async fn reach_list(pool: &SqlitePool, user: UserId) -> Result<ReachList> {
+    let by_list: Option<bool> =
+        sqlx::query_scalar("SELECT reached_by_list = 1 FROM users WHERE id = ?1")
+            .bind(user.to_string())
+            .fetch_optional(pool)
+            .await?;
+    let allowed: Vec<String> = sqlx::query_scalar(
+        "SELECT allowed_id FROM reach_lists WHERE user_id = ?1 ORDER BY added_at, allowed_id",
+    )
+    .bind(user.to_string())
+    .fetch_all(pool)
+    .await?;
+    Ok(ReachList {
+        by_list: by_list == Some(true),
+        allowed: allowed
+            .iter()
+            .map(|id| parse_db_uuid(id, "reach_lists.allowed_id").map(UserId::from_uuid))
+            .collect::<Result<_>>()?,
+    })
+}
+
+/// Set who may reach `user`; those on the list stay on it while it is off.
+/// The open tasks and notices for them whose reminders stopped for the two
+/// no longer reaching each other are looked at again from `at`: reminded,
+/// or stopped again, as it now stands.
+pub async fn set_reach_list(
+    pool: &SqlitePool,
+    user: UserId,
+    list: &ReachList,
+    at: &str,
+) -> Result<bool> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let done = sqlx::query("UPDATE users SET reached_by_list = ?2 WHERE id = ?1")
+        .bind(user.to_string())
+        .bind(list.by_list)
+        .execute(&mut *tx)
+        .await?;
+    if done.rows_affected() == 0 {
+        return Ok(false);
+    }
+    sqlx::query("DELETE FROM reach_lists WHERE user_id = ?1")
+        .bind(user.to_string())
+        .execute(&mut *tx)
+        .await?;
+    for allowed in list.allowed.iter().filter(|a| **a != user) {
+        sqlx::query(
+            "INSERT OR IGNORE INTO reach_lists (user_id, allowed_id, added_at) \
+             SELECT ?1, id, ?3 FROM users WHERE id = ?2",
+        )
+        .bind(user.to_string())
+        .bind(allowed.to_string())
+        .bind(at)
+        .execute(&mut *tx)
+        .await?;
+    }
+    sqlx::query(
+        "UPDATE tasks SET next_remind_at = ?2 WHERE to_user_id = ?1 \
+         AND state IN ('open', 'acknowledged') AND next_remind_at IS NULL \
+         AND ((SELECT reached_by_list FROM users WHERE id = ?1) = 0 \
+              OR from_user_id IN (SELECT allowed_id FROM reach_lists WHERE user_id = ?1)) \
+         AND (SELECT e.kind FROM task_events e WHERE e.task_id = tasks.id \
+              ORDER BY e.at DESC, e.id DESC LIMIT 1) = 'stopped'",
+    )
+    .bind(user.to_string())
+    .bind(at)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(true)
 }
 
 /// The agent `user` is reached through: the one they named, else their
@@ -462,6 +557,109 @@ mod tests {
             "not one of no shared team, without an agent, or who left"
         );
         assert!(contacts(&pool, cyd).await.expect("contacts").is_empty());
+    }
+
+    #[tokio::test]
+    async fn someone_reached_by_a_list_is_reached_by_those_on_it_alone() {
+        let pool = connect_in_memory().await.expect("pool");
+        let (ada, bob, cyd) = (
+            person(&pool, "ada").await,
+            person(&pool, "bob").await,
+            person(&pool, "cyd").await,
+        );
+        for user in [ada, bob, cyd] {
+            agent(&pool, user, "main").await;
+        }
+        team(&pool, "sales", &[ada, bob, cyd]).await;
+        let reached = async |from: UserId| -> Vec<UserId> {
+            reachable(&pool, from)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|(c, _)| c.id)
+                .collect()
+        };
+        assert!(
+            set_reach_list(
+                &pool,
+                bob,
+                &ReachList {
+                    by_list: true,
+                    allowed: vec![cyd, bob],
+                },
+                "2026-12-15T00:00:00.000Z",
+            )
+            .await
+            .unwrap()
+        );
+        assert_eq!(
+            reach_list(&pool, bob).await.unwrap(),
+            ReachList {
+                by_list: true,
+                allowed: vec![cyd],
+            },
+            "not oneself"
+        );
+        assert_eq!(reached(ada).await, [cyd], "not him");
+        assert!(
+            !contacts(&pool, ada)
+                .await
+                .unwrap()
+                .iter()
+                .any(|c| c.id == bob)
+        );
+        assert_eq!(reached(cyd).await, [ada, bob], "on his list");
+        assert_eq!(
+            reached(bob).await,
+            [ada, cyd],
+            "he reaches others as before"
+        );
+        // A task of Ada's to him stopped while she was kept out.
+        let task = crate::repo::tasks::send(
+            &pool,
+            crate::repo::tasks::NewTask {
+                from_user: ada,
+                to_users: &[bob],
+                agent: None,
+                text: "the weekly report",
+                due_at: None,
+                remind_minutes: Some(15),
+                remind_most: 8,
+                notice: false,
+            },
+            chrono::Utc::now(),
+        )
+        .await
+        .unwrap()
+        .remove(0);
+        assert!(
+            crate::repo::tasks::stop_reminding(&pool, &task, chrono::Utc::now())
+                .await
+                .unwrap()
+        );
+        // Off, the list is kept and holds nothing back, and what stopped is
+        // looked at again.
+        set_reach_list(
+            &pool,
+            bob,
+            &ReachList {
+                by_list: false,
+                allowed: vec![cyd],
+            },
+            "2026-12-15T00:00:01.000Z",
+        )
+        .await
+        .unwrap();
+        assert_eq!(reached(ada).await, [bob, cyd]);
+        assert_eq!(reach_list(&pool, bob).await.unwrap().allowed, [cyd]);
+        let task = crate::repo::tasks::find(&pool, &task)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            task.next_remind_at.as_deref(),
+            Some("2026-12-15T00:00:01.000Z")
+        );
     }
 
     #[tokio::test]

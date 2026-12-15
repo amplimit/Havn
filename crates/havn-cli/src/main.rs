@@ -294,6 +294,19 @@ enum UserAction {
         /// The name they sign in with (their external id), or their user id.
         user: String,
     },
+    /// Who may reach someone (issue #465). With `--only`, only the people
+    /// named ask them through their agents, hand them tasks or send them
+    /// notices (`--only ""` for nobody); `--off` lets their teams reach them
+    /// again and keeps the list. Without either, says how it is.
+    Reach {
+        /// The name they sign in with (their external id), or their user id.
+        user: String,
+        /// Those on the list, by name or id, separated by commas.
+        #[arg(long, value_delimiter = ',', conflicts_with = "off")]
+        only: Option<Vec<String>>,
+        #[arg(long)]
+        off: bool,
+    },
     /// Let someone change the gateway's own settings (models, media, skills
     /// for everyone, accounts) on the dashboard. Not with `trust_header`.
     Operator {
@@ -687,6 +700,7 @@ async fn run_user(action: UserAction) -> anyhow::Result<()> {
         UserAction::Disable { user } => login::set_disabled(&user, true).await,
         UserAction::Enable { user } => login::set_disabled(&user, false).await,
         UserAction::Operator { user, remove } => login::set_operator(&user, !remove).await,
+        UserAction::Reach { user, only, off } => login::reach(&user, only, off).await,
         UserAction::Add {
             id,
             external_id,

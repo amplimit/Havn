@@ -493,6 +493,11 @@ pub struct PersonView {
     pub last_seen_at: Option<i64>,
     /// The caller.
     pub this: bool,
+    /// Only the people on their list ask them, hand them tasks or send them
+    /// notices (issue #465).
+    pub reached_by_list: bool,
+    /// The ids of those on it.
+    pub reach_list: Vec<String>,
 }
 
 /// An agent of someone's, as the operator sees it: that it is there, not what
@@ -528,7 +533,10 @@ pub async fn people(
                 });
             }
         }
+        let list = havn_db::repo::person_requests::reach_list(&state.db, person(&p.id)?).await?;
         out.push(PersonView {
+            reached_by_list: list.by_list,
+            reach_list: list.allowed.iter().map(ToString::to_string).collect(),
             this: p.id == me,
             id: p.id,
             name: p.name,
@@ -667,6 +675,78 @@ pub async fn person_link(
         .await?
         .ok_or(ApiError::NotFound)?;
     Ok(Json(new_link(&state, &user, id, &headers).await?))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReachPut {
+    /// Only those on the list reach them.
+    pub by_list: bool,
+    /// The ids of those on it; the list as it is when left out.
+    #[serde(default)]
+    pub allowed: Option<Vec<String>>,
+}
+
+/// People on one list, at most.
+const MOST_ON_A_LIST: usize = 500;
+
+/// `PUT /people/:id/reach`: whether only the people on their list ask
+/// someone, hand them tasks or send them notices, and who is on it. It
+/// holds at once, also for what was asked or handed them before and is
+/// still open; they reach others as before.
+pub async fn set_reach(
+    State(state): State<AppState>,
+    user: AuthedUser,
+    Path(id): Path<String>,
+    Json(req): Json<ReachPut>,
+) -> Result<StatusCode, ApiError> {
+    user.must_operate(PEOPLE)?;
+    let id = person(&id)?;
+    let allowed = match req.allowed {
+        Some(given) => {
+            if given.len() > MOST_ON_A_LIST {
+                return Err(ApiError::BadRequest(format!(
+                    "at most {MOST_ON_A_LIST} people on a list"
+                )));
+            }
+            let mut allowed = Vec::new();
+            for one in &given {
+                let one = UserId::from_str(one)
+                    .map_err(|_| ApiError::BadRequest(format!("{one:?} is not a user id")))?;
+                if one != id && !allowed.contains(&one) {
+                    allowed.push(one);
+                }
+            }
+            allowed
+        }
+        None => {
+            havn_db::repo::person_requests::reach_list(&state.db, id)
+                .await?
+                .allowed
+        }
+    };
+    let list = havn_db::repo::person_requests::ReachList {
+        by_list: req.by_list,
+        allowed,
+    };
+    let at = havn_db::repo::tasks::stamp(chrono::Utc::now());
+    if !havn_db::repo::person_requests::set_reach_list(&state.db, id, &list, &at).await? {
+        return Err(ApiError::NotFound);
+    }
+    // As it was kept: who is not here is not on it.
+    let list = havn_db::repo::person_requests::reach_list(&state.db, id).await?;
+    audit::record_user_action(
+        &state.db,
+        user.id,
+        "user.reach_list.updated",
+        json!({
+            "user_id": id.to_string(),
+            "by_list": list.by_list,
+            "allowed": list.allowed.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        }),
+    )
+    .await;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Debug, Deserialize)]
@@ -1259,5 +1339,67 @@ mod tests {
         let me = anyone.get("/api/me").await;
         assert_eq!(me.status, StatusCode::OK);
         assert_eq!(me.body["signed_in"], false);
+    }
+
+    #[tokio::test]
+    async fn the_operator_alone_sets_who_reaches_someone_and_the_log_has_the_list() {
+        let (state, _) = crate::auth::tests::state_with(false).await;
+        let made = async |name: &str, operator: bool| {
+            let id = UserId::new();
+            users::create_with_id(&state.db, id, name, Some(name))
+                .await
+                .expect("user");
+            AuthedUser {
+                id,
+                display_name: name.into(),
+                operator,
+            }
+        };
+        let (ada, bob, cyd) = (
+            made("ada", true).await,
+            made("bob", false).await,
+            made("cyd", false).await,
+        );
+        let put = |who: &AuthedUser, allowed: Option<Vec<String>>| {
+            set_reach(
+                State(state.clone()),
+                who.clone(),
+                Path(bob.id.to_string()),
+                Json(ReachPut {
+                    by_list: true,
+                    allowed,
+                }),
+            )
+        };
+        assert!(matches!(
+            put(&cyd, Some(Vec::new())).await,
+            Err(ApiError::Forbidden(_))
+        ));
+        assert!(matches!(
+            put(&ada, Some(vec!["not an id".into()])).await,
+            Err(ApiError::BadRequest(_))
+        ));
+        let nobody = UserId::new().to_string();
+        put(&ada, Some(vec![cyd.id.to_string(), nobody.clone()]))
+            .await
+            .expect("set");
+        // Left out, the list stays as it is.
+        put(&ada, None).await.expect("set");
+        let list = havn_db::repo::person_requests::reach_list(&state.db, bob.id)
+            .await
+            .expect("list");
+        assert_eq!((list.by_list, list.allowed), (true, vec![cyd.id]));
+        let logged: Vec<String> = sqlx::query_scalar(
+            "SELECT details FROM audit_log WHERE action = 'user.reach_list.updated' ORDER BY rowid",
+        )
+        .fetch_all(&state.db)
+        .await
+        .expect("audit");
+        assert_eq!(logged.len(), 2);
+        assert!(
+            logged[0].contains(&cyd.id.to_string()) && !logged[0].contains(&nobody),
+            "{}",
+            logged[0]
+        );
     }
 }
