@@ -42,6 +42,9 @@ export type ServerMessage =
        * `memory`: what memory search found for someone else, as JSON
        * `{from, said, query, found}` in `input`. */
       kind?: string;
+      /** For `network` (issue #461): the hosts, and the tool the agent ran
+       * last, which may be what wants them. */
+      network?: { hosts: string[]; source?: string; tool?: string; detail?: string; chat?: string };
     }
   /** The approval request was decided elsewhere or ended. */
   | { type: "approval_closed"; id: string }

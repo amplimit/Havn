@@ -710,7 +710,7 @@ async fn serve() -> anyhow::Result<()> {
             ),
         }
     });
-    if let Some(pool) = egress_proxy_pool {
+    let egress = if let Some(pool) = egress_proxy_pool {
         let proxy = egress_proxy::EgressProxy::new(
             db.clone(),
             webchat_router.clone(),
@@ -725,8 +725,11 @@ async fn serve() -> anyhow::Result<()> {
         let listener = egress_proxy::EgressProxy::bind(port)
             .await
             .with_context(|| format!("the egress proxy cannot listen on port {port}"))?;
-        tokio::spawn(proxy.serve(listener));
-    }
+        tokio::spawn(Arc::clone(&proxy).serve(listener));
+        Some(proxy)
+    } else {
+        None
+    };
     let socket_ctx = AgentSocketCtx {
         vision_refused: agent_socket::VisionRefused::default(),
         attachments: reload_handles.attachments.clone(),
@@ -773,6 +776,9 @@ async fn serve() -> anyhow::Result<()> {
         images: reload_handles.images.clone(),
         images_rate: Arc::new(web_search::UserRate::new(images::TOOL_PER_USER_PER_MINUTE)),
     };
+    if let Some(proxy) = &egress {
+        proxy.ask_in_apps(socket_ctx.clone());
+    }
     // Background task: the reminders of tasks (issue #465).
     let tasks_task = tokio::spawn(tasks::remind(
         socket_ctx.clone(),

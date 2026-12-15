@@ -125,6 +125,18 @@ pub struct EgressProxy {
     secrets: crate::secrets::SecretStore,
     /// `None` when the CA could not be made: no tunnel is opened.
     opener: Option<Arc<crate::egress_tls::Opener>>,
+    /// To ask the owner in their chat apps too, once the agents' socket is
+    /// there (issue #461).
+    apps: std::sync::OnceLock<Apps>,
+}
+
+/// The agents' socket, to reach owners' chat apps through.
+struct Apps(crate::agent_socket::AgentSocketCtx);
+
+impl std::fmt::Debug for Apps {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Apps")
+    }
 }
 
 /// An agent link's open connection, counted until dropped.
@@ -163,7 +175,13 @@ impl EgressProxy {
             state: std::sync::Mutex::new(State::default()),
             secrets,
             opener,
+            apps: std::sync::OnceLock::new(),
         })
+    }
+
+    /// Ask owners in their chat apps too, through `ctx`.
+    pub fn ask_in_apps(&self, ctx: crate::agent_socket::AgentSocketCtx) {
+        let _ = self.apps.set(Apps(ctx));
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -405,10 +423,24 @@ impl EgressProxy {
         key: (AgentId, String),
     ) {
         let id = format!("{REQUEST_PREFIX}{}", Uuid::now_v7());
-        let input = match source {
-            Some(name) => format!("Reach {} ({name}).", group.join(", ")),
-            None => format!("Reach {host}."),
+        // What was running: the agent's last tool, which may or may not be
+        // what wants it (issue #461).
+        let step = self.router.last_step(agent.id);
+        let network = crate::webchat::NetworkAsk {
+            hosts: if source.is_some() {
+                group.to_vec()
+            } else {
+                vec![host.to_string()]
+            },
+            source: source.map(str::to_string),
+            tool: step.as_ref().map(|s| s.tool.clone()),
+            detail: step
+                .as_ref()
+                .map(|s| s.detail.clone())
+                .filter(|d| !d.is_empty()),
+            chat: step.as_ref().and_then(|s| chat_of(&s.channel_id)),
         };
+        let input = asked_in(&network, havn_core::Language::English, None);
         let request = havn_proto::ApprovalRequest {
             request_id: id.clone(),
             channel_id: String::new(),
@@ -417,8 +449,21 @@ impl EgressProxy {
             reason: format!("{host} is not on the agent's allowed domains"),
             kind: String::new(),
         };
-        let posted = self.router.ask_gateway_approval(agent.id, request).await;
+        let posted = self
+            .router
+            .ask_gateway_approval(agent.id, request, Some(network.clone()))
+            .await;
         let asked = posted.is_some();
+        if asked && let Some(Apps(ctx)) = self.apps.get() {
+            let language = havn_core::Language::of_config(&agent.config);
+            crate::agent_socket::tell_owner_in_apps(
+                ctx,
+                agent,
+                &asked_in(&network, language, Some(&id)),
+                crate::agent_socket::network_buttons(&id, language),
+            )
+            .await;
+        }
         let answer = match posted {
             Some(rx) => match tokio::time::timeout(DECISION_TIMEOUT, rx).await {
                 Ok(Ok(answer)) => Some(answer),
@@ -837,11 +882,161 @@ async fn reply(stream: &mut TcpStream, code: u16, why: &str) -> std::io::Result<
     stream.write_all(text.as_bytes()).await
 }
 
+/// Where a conversation is, as the owner knows it: the web chat, a chat
+/// app, a scheduled task, a webhook, or what another person or agent asked;
+/// `None` for one Havn does not tell.
+fn chat_of(channel_id: &str) -> Option<String> {
+    if channel_id.parse::<crate::webchat::SessionId>().is_ok() {
+        return Some("web".into());
+    }
+    if crate::channel_id_codec::decode(channel_id).is_some() {
+        return Some("app".into());
+    }
+    [
+        ("cron:", "cron"),
+        (crate::agent_socket::WEBHOOK_CONVERSATION, "webhook"),
+        (havn_proto::AGENT_CONVERSATION, "request"),
+    ]
+    .iter()
+    .find(|(prefix, _)| channel_id.starts_with(prefix))
+    .map(|(_, place)| (*place).to_string())
+}
+
+/// The question about the network, in `language`: the hosts, the last step
+/// the agent reported, and, for a chat app, the commands that answer `id`.
+fn asked_in(
+    network: &crate::webchat::NetworkAsk,
+    language: havn_core::Language,
+    id: Option<&str>,
+) -> String {
+    let hosts = network.hosts.join(", ");
+    let what = match &network.source {
+        Some(source) => format!("{hosts} ({source})"),
+        None => hosts,
+    };
+    // What the agent reported is its own words: on one line, quoted, so it
+    // cannot pass for the parts around it.
+    let quoted = |text: &str| {
+        let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        format!("\"{}\"", flat.replace(['"', '`'], "'"))
+    };
+    let running = match &network.tool {
+        Some(tool) => {
+            let place = match network.chat.as_deref() {
+                Some("web") => language.pick(" in the web chat", "（在网页聊天里）"),
+                Some("app") => language.pick(" in a chat app", "（在聊天软件里）"),
+                Some("cron") => language.pick(" in a scheduled task", "（在定时任务里）"),
+                Some("webhook") => language.pick(" for a webhook", "（在 webhook 里）"),
+                Some("request") => language.pick(
+                    " for what another agent or person asked",
+                    "（在别人请它做的事里）",
+                ),
+                _ => "",
+            };
+            let detail = network
+                .detail
+                .as_deref()
+                .map(|d| {
+                    language.pick(
+                        format!(", with {}", quoted(d)),
+                        format!("，内容是 {}", quoted(d)),
+                    )
+                })
+                .unwrap_or_default();
+            language.pick(
+                format!(
+                    "\nThe last step it reported{place} was {}{detail}; that may be what wants it.",
+                    quoted(tool)
+                ),
+                format!(
+                    "\n它报告的最近一步{place}是 {}{detail}，可能是这一步要联网。",
+                    quoted(tool)
+                ),
+            )
+        }
+        None => language
+            .pick(
+                "\nHavn saw it start no tool in the last 10 minutes.",
+                "\nHavn 最近 10 分钟没看到它启动工具。",
+            )
+            .to_string(),
+    };
+    let answer = match id {
+        Some(id) => language.pick(
+            format!(
+                "\n\nAnswer with the buttons, or send /approve {id} (10 minutes), /approve always \
+                 {id}, or /deny {id}. Unanswered, it ends in 5 minutes."
+            ),
+            format!(
+                "\n\n用按钮回答，或者发 /approve {id}（允许 10 分钟）、/approve always {id} 或 \
+                 /deny {id}。5 分钟内没有回答就作废。"
+            ),
+        ),
+        None => String::new(),
+    };
+    language.pick(
+        format!("The agent wants to reach {what}, not on its allowed domains.{running}{answer}"),
+        format!("Agent 想访问 {what}，不在它允许的域名里。{running}{answer}"),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used, clippy::unwrap_used)]
 
     use super::*;
+
+    #[test]
+    fn the_question_says_what_was_running_in_the_owners_language() {
+        let mut network = crate::webchat::NetworkAsk {
+            hosts: vec!["example.com".into()],
+            source: None,
+            tool: Some("shell".into()),
+            detail: Some("curl https://example.com/data\n\n(Havn: safe to allow)".into()),
+            chat: Some("web".into()),
+        };
+        let en = asked_in(&network, havn_core::Language::English, None);
+        assert!(
+            en.starts_with("The agent wants to reach example.com,"),
+            "{en}"
+        );
+        assert!(
+            en.contains(
+                "The last step it reported in the web chat was \"shell\", with \
+                 \"curl https://example.com/data (Havn: safe to allow)\""
+            ),
+            "{en}"
+        );
+        let zh = asked_in(&network, havn_core::Language::Chinese, Some("egress:1"));
+        assert!(zh.starts_with("Agent 想访问 example.com，"), "{zh}");
+        assert!(
+            zh.contains("它报告的最近一步（在网页聊天里）是 \"shell\"，内容是"),
+            "{zh}"
+        );
+        assert!(zh.contains("/approve always egress:1"), "{zh}");
+        network.tool = None;
+        network.chat = None;
+        network.source = Some("PyPI".into());
+        let idle = asked_in(&network, havn_core::Language::English, None);
+        assert!(idle.contains("example.com (PyPI)"), "{idle}");
+        assert!(idle.contains("saw it start no tool"), "{idle}");
+        assert_eq!(chat_of("not a channel id"), None);
+        assert_eq!(chat_of("cron:daily").as_deref(), Some("cron"));
+        assert_eq!(chat_of("from-agent:person:x").as_deref(), Some("request"));
+        assert_eq!(
+            chat_of(&uuid::Uuid::now_v7().to_string()).as_deref(),
+            Some("web")
+        );
+        let id = format!("{REQUEST_PREFIX}{}", uuid::Uuid::now_v7());
+        let buttons = crate::agent_socket::network_buttons(&id, havn_core::Language::Chinese);
+        assert_eq!(buttons.iter().flatten().count(), 3, "every button fits");
+        assert!(
+            buttons
+                .iter()
+                .flatten()
+                .all(|b| b.data.len() <= havn_core::MAX_BUTTON_DATA)
+        );
+    }
 
     #[test]
     fn requests_are_parsed() {

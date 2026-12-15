@@ -1118,6 +1118,24 @@ async fn decide(state: &AppState, asker: &Asker, approve: bool, args: &str) -> S
             )
             .into();
     }
+    // The egress proxy's question (issue #461).
+    if request
+        .request_id
+        .starts_with(crate::egress_proxy::REQUEST_PREFIX)
+    {
+        return match (approve, remember) {
+            (true, true) => language.pick(
+                "(Always allowed: added to the agent's allowed domains.)",
+                "（已始终允许：已加入 Agent 允许的域名。）",
+            ),
+            (true, false) => language.pick("(Allowed for 10 minutes.)", "（已允许 10 分钟。）"),
+            (false, _) => language.pick(
+                "(Refused; it is asked again in 10 minutes at the earliest.)",
+                "（已拒绝；最早 10 分钟后才会再问。）",
+            ),
+        }
+        .into();
+    }
     match (approve, remember) {
         (true, true) if request.kind == "result" => language.pick(
             format!(
