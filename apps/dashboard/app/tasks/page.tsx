@@ -50,7 +50,9 @@ export default function TasksPage() {
   }
 
   const all = view?.tasks ?? [];
-  const tasks = all.filter((task) => task.state !== "draft");
+  const sentOnes = all.filter((task) => task.state !== "draft");
+  const tasks = sentOnes.filter((task) => task.kind === "task");
+  const notices = sentOnes.filter((task) => task.kind === "notice");
   const forMe = tasks.filter((task) => task.for_me && !task.mine);
   const sent = tasks.filter((task) => task.mine && !task.for_me);
   const own = tasks.filter((task) => task.mine && task.for_me);
@@ -100,6 +102,18 @@ export default function TasksPage() {
             { key: "for-me", title: t("forMeTitle"), none: t("forMeNone"), rows: forMe },
             { key: "sent", title: t("sentTitle"), none: t("sentNone"), rows: sent },
             { key: "own", title: t("ownTitle"), none: t("ownNone"), rows: own },
+            {
+              key: "notices-in",
+              title: t("noticesInTitle"),
+              none: t("noticesInNone"),
+              rows: notices.filter((task) => task.for_me),
+            },
+            {
+              key: "notices-out",
+              title: t("noticesOutTitle"),
+              none: t("noticesOutNone"),
+              rows: notices.filter((task) => task.mine),
+            },
           ].map((group) => (
             <section key={group.key} className="mt-10" aria-labelledby={`${group.key}-title`}>
               <h2 id={`${group.key}-title`} className="display-h3 mb-3">
@@ -131,8 +145,11 @@ type Body = Parameters<typeof api.tasks.send>[0];
 /** A task written here: sent as it is when the reader presses send. */
 function Compose({ people, onSend }: { people: TasksView["people"]; onSend: (body: Body) => Promise<boolean> }) {
   const t = useTranslations("tasks");
+  const [kind, setKind] = useState<"task" | "notice">("task");
   const [to, setTo] = useState<string[]>([]);
-  const [own, setOwn] = useState(false);
+  const [ownBox, setOwn] = useState(false);
+  const notice = kind === "notice";
+  const own = ownBox && !notice;
   const [text, setText] = useState("");
   const [due, setDue] = useState("");
   const [every, setEvery] = useState(15);
@@ -147,13 +164,17 @@ function Compose({ people, onSend }: { people: TasksView["people"]; onSend: (bod
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
-    const sent = await onSend({
-      to: whom,
-      text,
-      due_at: due ? new Date(due).toISOString() : undefined,
-      remind_minutes: every > 0 ? every : undefined,
-      remind_most: most,
-    });
+    const sent = await onSend(
+      notice
+        ? { to: whom, text, kind }
+        : {
+            to: whom,
+            text,
+            due_at: due ? new Date(due).toISOString() : undefined,
+            remind_minutes: every > 0 ? every : undefined,
+            remind_most: most,
+          },
+    );
     setBusy(false);
     if (sent) {
       setText("");
@@ -164,17 +185,30 @@ function Compose({ people, onSend }: { people: TasksView["people"]; onSend: (bod
   return (
     <section className="card px-5 py-4" aria-labelledby="compose-title">
       <h2 id="compose-title" className="display-h3 mb-3">
-        {t("composeTitle")}
+        {notice ? t("noticeComposeTitle") : t("composeTitle")}
       </h2>
       <form onSubmit={submit} className="grid gap-4">
+        <div className="grid gap-1 text-sm">
+          <div className="flex flex-wrap gap-x-5 gap-y-2" role="radiogroup">
+            {(["task", "notice"] as const).map((k) => (
+              <label key={k} className="inline-flex items-center gap-2">
+                <input type="radio" name="kind" checked={kind === k} onChange={() => setKind(k)} />
+                {k === "task" ? t("kindTask") : t("kindNotice")}
+              </label>
+            ))}
+          </div>
+          {notice && <p style={muted}>{t("noticeHint")}</p>}
+        </div>
         <fieldset className="grid gap-2 text-sm">
           <legend className="mb-1" style={muted}>
-            {t("to")}
+            {notice ? t("noticeTo") : t("to")}
           </legend>
-          <label className="inline-flex items-center gap-2">
-            <input type="checkbox" checked={own} onChange={(e) => setOwn(e.target.checked)} />
-            {t("toMyself")}
-          </label>
+          {!notice && (
+            <label className="inline-flex items-center gap-2">
+              <input type="checkbox" checked={own} onChange={(e) => setOwn(e.target.checked)} />
+              {t("toMyself")}
+            </label>
+          )}
           {!own && people.length === 0 && <p style={muted}>{t("noPeople")}</p>}
           {!own && (
             <div className="flex flex-wrap gap-x-5 gap-y-2">
@@ -188,40 +222,46 @@ function Compose({ people, onSend }: { people: TasksView["people"]; onSend: (bod
           )}
         </fieldset>
         <label className="grid gap-1 text-sm">
-          <span style={muted}>{t("what")}</span>
+          <span style={muted}>{notice ? t("noticeWhat") : t("what")}</span>
           <textarea className="input" rows={3} maxLength={4000} value={text} onChange={(e) => setText(e.target.value)} />
         </label>
-        <div className="grid gap-4 sm:grid-cols-3">
-          <label className="grid gap-1 text-sm">
-            <span style={muted}>{t("due")}</span>
-            <input className="input" type="datetime-local" value={due} onChange={(e) => setDue(e.target.value)} />
-          </label>
-          <label className="grid gap-1 text-sm">
-            <span style={muted}>{t("every")}</span>
-            <select className="input" value={every} onChange={(e) => setEvery(Number(e.target.value))}>
-              {EVERY.map((minutes) => (
-                <option key={minutes} value={minutes}>
-                  {minutes === 0 ? t("never") : t("everyMinutes", { minutes })}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="grid gap-1 text-sm">
-            <span style={muted}>{t("most")}</span>
-            <input
-              className="input"
-              type="number"
-              min={1}
-              max={20}
-              value={most}
-              disabled={every === 0}
-              onChange={(e) => setMost(Math.min(20, Math.max(1, Number(e.target.value) || 1)))}
-            />
-          </label>
-        </div>
+        {!notice && (
+          <div className="grid gap-4 sm:grid-cols-3">
+            <label className="grid gap-1 text-sm">
+              <span style={muted}>{t("due")}</span>
+              <input className="input" type="datetime-local" value={due} onChange={(e) => setDue(e.target.value)} />
+            </label>
+            <label className="grid gap-1 text-sm">
+              <span style={muted}>{t("every")}</span>
+              <select className="input" value={every} onChange={(e) => setEvery(Number(e.target.value))}>
+                {EVERY.map((minutes) => (
+                  <option key={minutes} value={minutes}>
+                    {minutes === 0 ? t("never") : t("everyMinutes", { minutes })}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="grid gap-1 text-sm">
+              <span style={muted}>{t("most")}</span>
+              <input
+                className="input"
+                type="number"
+                min={1}
+                max={20}
+                value={most}
+                disabled={every === 0}
+                onChange={(e) => setMost(Math.min(20, Math.max(1, Number(e.target.value) || 1)))}
+              />
+            </label>
+          </div>
+        )}
         <div className="flex items-center gap-3">
           <button type="submit" className="btn-primary" disabled={busy || !text.trim() || whom.length === 0}>
-            {own ? t("note") : t("send", { count: whom.length })}
+            {own
+              ? t("note")
+              : notice
+                ? t("sendNotice", { count: whom.length })
+                : t("send", { count: whom.length })}
           </button>
           {!own && whom.length > 0 && (
             <span className="text-xs" style={muted}>
@@ -249,6 +289,7 @@ function Draft({
   const t = useTranslations("tasks");
   const format = useFormatter();
   const first = batch[0];
+  const notice = first.kind === "notice";
   // Known to want confirming again: said before the first press.
   const [stale, setStale] = useState<"due" | "old" | null>(() =>
     first.stale ? (first.due_at && Date.parse(first.due_at) <= Date.now() ? "due" : "old") : null,
@@ -272,7 +313,9 @@ function Draft({
   return (
     <div className="card px-5 py-4 text-sm">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="font-medium wrap-anywhere">{t("draftFor", { people: batch.map((task) => task.to).join(", ") })}</span>
+        <span className="font-medium wrap-anywhere">
+          {t(notice ? "noticeFor" : "draftFor", { people: batch.map((task) => task.to).join(", ") })}
+        </span>
         <span className="pill" style={PILL}>
           {t("state.draft")}
         </span>
@@ -280,7 +323,7 @@ function Draft({
       <p className="mt-2 wrap-anywhere" style={{ whiteSpace: "pre-wrap" }}>
         {first.text}
       </p>
-      <p className="mt-1 text-xs" style={muted}>
+      <p className="mt-1 text-xs" style={muted} hidden={notice}>
         {first.due_at && `${t("dueAt", { when: format.dateTime(new Date(first.due_at), { dateStyle: "medium", timeStyle: "short" }) })} · `}
         {first.remind_minutes === null
           ? t("noReminders")
@@ -318,12 +361,20 @@ function Row({ task, act }: { task: TaskItem; act: (work: () => Promise<unknown>
   const open = task.state === "open" || task.state === "acknowledged";
   const answer = (what: "acknowledged" | "done" | "stuck", text?: string) =>
     act(() => api.tasks.answer(task.id, what, text));
-  const who = task.mine && task.for_me ? null : task.mine ? t("toPerson", { person: task.to }) : t("fromPerson", { person: task.from });
+  const notice = task.kind === "notice";
+  const who =
+    task.mine && task.for_me
+      ? null
+      : task.mine
+        ? t(notice ? "noticeToPerson" : "toPerson", { person: task.to })
+        : t("fromPerson", { person: task.from });
   // Of this round: since it was sent, reopened or reminded again last.
   const round = task.events.slice(
     task.events.findLastIndex((e) => ["sent", "reopened", "remind_again"].includes(e.kind)),
   );
-  const unreached = round.some((e) => e.kind === "gave_up" && e.reached === false);
+  // A notice read was seen, however it got there.
+  const unreached =
+    (open || !notice) && round.some((e) => (e.kind === "gave_up" || e.kind === "delivered") && e.reached === false);
   const drafted = task.answer_draft;
   const [deciding, setDeciding] = useState(false);
   const decide = async (work: () => Promise<unknown>) => {
@@ -336,21 +387,21 @@ function Row({ task, act }: { task: TaskItem; act: (work: () => Promise<unknown>
       <div className="flex flex-wrap items-center gap-2">
         {who && <span className="font-medium wrap-anywhere">{who}</span>}
         <span className="pill" style={PILL}>
-          {t(`state.${task.state as "open"}`)}
+          {notice ? t(`noticeState.${task.state as "open"}`) : t(`state.${task.state as "open"}`)}
         </span>
         {task.drafted_by === "agent" && (
           <span className="pill" style={PILL}>
             {t("byAgent")}
           </span>
         )}
-        {task.remind_minutes !== null && open && (
+        {!notice && task.remind_minutes !== null && open && (
           <span className="text-xs" style={muted}>
             {t("reminded", { n: task.reminded, most: task.remind_most })}
           </span>
         )}
         {unreached && (
           <span className="text-xs" style={{ color: "var(--color-ruby)" }}>
-            {t("notDelivered")}
+            {notice ? t("noticeNotDelivered") : t("notDelivered")}
           </span>
         )}
       </div>
@@ -364,7 +415,9 @@ function Row({ task, act }: { task: TaskItem; act: (work: () => Promise<unknown>
       )}
       {drafted && (
         <div className="mt-3 rounded-md px-3 py-2" style={{ border: "1px solid var(--color-border-default)" }}>
-          <p style={muted}>{t("answerDraft", { answer: t(`event.${drafted.answer}`) })}</p>
+          <p style={muted}>
+            {t("answerDraft", { answer: notice ? t("gotIt") : t(`event.${drafted.answer}`) })}
+          </p>
           {drafted.text && (
             <p className="mt-1 wrap-anywhere" style={{ whiteSpace: "pre-wrap" }}>
               {drafted.text}
@@ -391,12 +444,17 @@ function Row({ task, act }: { task: TaskItem; act: (work: () => Promise<unknown>
         </div>
       )}
       <div className="mt-3 flex flex-wrap gap-2">
-        {task.for_me && task.state === "open" && (
+        {notice && task.for_me && open && (
+          <button type="button" className="btn-primary" onClick={() => void answer("done")}>
+            {t("gotIt")}
+          </button>
+        )}
+        {!notice && task.for_me && task.state === "open" && (
           <button type="button" className="btn-ghost" onClick={() => void answer("acknowledged")}>
             {t("acknowledge")}
           </button>
         )}
-        {task.for_me && open && (
+        {!notice && task.for_me && open && (
           <>
             <button type="button" className="btn-primary" onClick={() => void answer("done")}>
               {t("done")}
@@ -406,7 +464,7 @@ function Row({ task, act }: { task: TaskItem; act: (work: () => Promise<unknown>
             </button>
           </>
         )}
-        {task.mine && !task.for_me && open && (
+        {!notice && task.mine && !task.for_me && open && (
           <>
             <button type="button" className="btn-ghost" onClick={() => void act(() => api.tasks.remind(task.id))}>
               {t("remindAgain")}
@@ -416,7 +474,7 @@ function Row({ task, act }: { task: TaskItem; act: (work: () => Promise<unknown>
             </button>
           </>
         )}
-        {task.mine && (task.state === "stuck" || task.state === "done") && (
+        {!notice && task.mine && (task.state === "stuck" || task.state === "done") && (
           <button type="button" className="btn-ghost" onClick={() => void act(() => api.tasks.reopen(task.id))}>
             {t("reopen")}
           </button>

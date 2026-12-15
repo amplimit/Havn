@@ -5039,6 +5039,7 @@ mod tests {
                 due_at: None,
                 remind_minutes: Some(5),
                 remind_most: 2,
+                notice: false,
             },
             chrono::Utc::now(),
         )
@@ -5404,6 +5405,123 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_notice_is_delivered_once_and_answered_got_it() {
+        use havn_db::repo::tasks;
+        let ctx = ctx_with(false, false).await;
+        let ((ada, hers, _hers_rx), (bob, his, _his_rx)) = two_people(&ctx).await;
+        let call = |input: serde_json::Value| GatewayToolCall {
+            request_id: "n1".into(),
+            name: crate::tasks::TOOL_NAME.into(),
+            input,
+            conversation: Some("web:1".into()),
+            chat: None,
+            sender: None,
+            from_owner: true,
+            in_group: false,
+        };
+        for refused in [
+            serde_json::json!({
+                "action": "draft", "kind": "notice", "to": ["Bob"], "text": "x", "remind_minutes": 15
+            }),
+            serde_json::json!({ "action": "draft", "kind": "notice", "to": ["me"], "text": "x" }),
+        ] {
+            assert!(run_gateway_tool(hers, &call(refused), &ctx).await.is_err());
+        }
+        run_gateway_tool(
+            hers,
+            &call(serde_json::json!({
+                "action": "draft", "kind": "notice", "to": ["Bob"],
+                "text": "the meeting moves to ten"
+            })),
+            &ctx,
+        )
+        .await
+        .expect("drafted");
+        let batch = tasks::of_user(&ctx.db, ada).await.expect("hers")[0]
+            .batch_id
+            .clone();
+        let language = havn_core::Language::English;
+        crate::tasks::from_chat(&ctx.db, true, Some(ada), &format!("send {batch}"), language).await;
+        let notice = tasks::of_user(&ctx.db, bob).await.expect("his").remove(0);
+        assert_eq!(
+            (notice.kind.as_str(), notice.state.as_str()),
+            ("notice", "open")
+        );
+        // Delivered once: he has no chat app linked, so it did not reach him.
+        let after = reminded(&ctx, &notice.id).await;
+        assert_eq!((after.reminded, after.next_remind_at), (1, None));
+        assert_eq!(
+            record(&ctx, &notice.id).await,
+            [
+                ("sent".to_string(), None),
+                ("delivered".to_string(), Some(false)),
+            ]
+        );
+        let not_so = crate::tasks::from_chat(
+            &ctx.db,
+            true,
+            Some(bob),
+            &format!("acknowledged {}", notice.id),
+            language,
+        )
+        .await
+        .0;
+        assert!(not_so.contains("not yours"), "{not_so}");
+        // His agent does not read it, and "got it" waits for him.
+        let listed = run_gateway_tool(
+            his,
+            &call(serde_json::json!({ "action": "list", "which": "notices" })),
+            &ctx,
+        )
+        .await
+        .expect("listed");
+        assert!(
+            listed.contains(&notice.id) && !listed.contains("meeting moves"),
+            "{listed}"
+        );
+        let marked = run_gateway_tool(
+            his,
+            &call(serde_json::json!({ "action": "mark", "task": notice.id, "answer": "done" })),
+            &ctx,
+        )
+        .await
+        .expect("drafted");
+        assert!(marked.contains("Nothing is marked"), "{marked}");
+        let waiting = tasks::find(&ctx.db, &notice.id)
+            .await
+            .expect("db")
+            .expect("kept");
+        assert_eq!(waiting.state, "open");
+        let drafted = tasks::answer_drafts(&ctx.db, bob).await.expect("drafts");
+        let got = crate::tasks::from_chat(
+            &ctx.db,
+            true,
+            Some(bob),
+            &format!("say {}", drafted[0].id),
+            language,
+        )
+        .await
+        .0;
+        assert!(got.contains("Sent"), "{got}");
+        let details: String =
+            sqlx::query_scalar("SELECT details FROM audit_log WHERE action = 'notice.received'")
+                .fetch_one(&ctx.db)
+                .await
+                .expect("kept");
+        assert!(details.contains(&notice.id), "{details}");
+        let actions: Vec<String> = sqlx::query_scalar(
+            "SELECT action FROM audit_log WHERE action LIKE 'notice.%' ORDER BY rowid",
+        )
+        .fetch_all(&ctx.db)
+        .await
+        .expect("audit");
+        assert_eq!(
+            actions,
+            ["notice.drafted", "notice.sent", "notice.received"]
+        );
+    }
+
+    #[tokio::test]
     async fn reminding_again_what_is_on_it_ends_nothing() {
         use havn_db::repo::tasks;
         let ctx = ctx_with(false, false).await;
@@ -5418,6 +5536,7 @@ mod tests {
                 due_at: None,
                 remind_minutes: Some(5),
                 remind_most: 1,
+                notice: false,
             },
             chrono::Utc::now(),
         )

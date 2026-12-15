@@ -146,6 +146,8 @@ export type TaskItem = {
   to: string;
   text: string;
   drafted_by: "person" | "agent";
+  /** A notice (issue #468) is one-way: delivered once, answered "got it". */
+  kind: "task" | "notice";
   due_at: string | null;
   remind_minutes: number | null;
   remind_most: number;
@@ -1306,7 +1308,14 @@ export const api = {
   tasks: {
     list: () => request<TasksView>("/tasks"),
     waiting: () => request<{ enabled: boolean; waiting: number }>("/tasks/waiting"),
-    send: (body: { to: string[]; text: string; due_at?: string; remind_minutes?: number; remind_most?: number }) =>
+    send: (body: {
+      to: string[];
+      text: string;
+      due_at?: string;
+      remind_minutes?: number;
+      remind_most?: number;
+      kind?: "task" | "notice";
+    }) =>
       request<{ ids: string[] }>("/tasks", { method: "POST", body: JSON.stringify(body) }),
     answer: (id: string, answer: "acknowledged" | "done" | "stuck", text?: string) =>
       request<void>(`/tasks/${id}/answer`, { method: "POST", body: JSON.stringify({ answer, text }) }),

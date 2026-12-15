@@ -61,6 +61,8 @@ pub struct TaskView {
     pub to: String,
     pub text: String,
     pub drafted_by: String,
+    /// `task`, or `notice` (issue #468).
+    pub kind: String,
     pub due_at: Option<String>,
     pub remind_minutes: Option<i64>,
     pub remind_most: i64,
@@ -102,6 +104,7 @@ impl TaskView {
             to: task.to_name,
             text: task.text,
             drafted_by: task.drafted_by,
+            kind: task.kind,
             due_at: task.due_at,
             remind_minutes: task.remind_minutes,
             remind_most: task.remind_most,
@@ -219,6 +222,10 @@ pub struct NewTaskBody {
     pub remind_minutes: Option<i64>,
     #[serde(default)]
     pub remind_most: Option<i64>,
+    /// `task` (the default), or `notice`: one-way, for others, without a
+    /// due time or reminders.
+    #[serde(default)]
+    pub kind: Option<String>,
 }
 
 /// `POST /tasks`: what the caller wrote, sent: one task for each person.
@@ -228,6 +235,16 @@ pub async fn send(
     Json(req): Json<NewTaskBody>,
 ) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
     on(&state)?;
+    let notice = match req.kind.as_deref().unwrap_or("task") {
+        "task" => false,
+        "notice" => true,
+        _ => return Err(ApiError::BadRequest("kind: task or notice".into())),
+    };
+    if notice && (req.due_at.is_some() || req.remind_minutes.is_some()) {
+        return Err(ApiError::BadRequest(
+            "a notice has no due time and no reminders".into(),
+        ));
+    }
     let text = req.text.trim();
     if text.is_empty() || text.chars().count() > MAX_TEXT_CHARS {
         return Err(ApiError::BadRequest(format!(
@@ -275,6 +292,11 @@ pub async fn send(
             to.push(person);
         }
     }
+    if notice && to.contains(&user.id) {
+        return Err(ApiError::BadRequest(
+            "a notice is for others, not for oneself".into(),
+        ));
+    }
     let ids = tasks::send(
         &state.db,
         NewTask {
@@ -285,6 +307,7 @@ pub async fn send(
             due_at: req.due_at,
             remind_minutes: req.remind_minutes,
             remind_most: most,
+            notice,
         },
         now,
     )
@@ -292,7 +315,7 @@ pub async fn send(
     audit::record_user_action(
         &state.db,
         user.id,
-        "task.sent",
+        &crate::tasks::action(notice, "sent"),
         serde_json::json!({ "tasks": ids, "people": to.len() }),
     )
     .await;
@@ -329,6 +352,14 @@ pub async fn answer(
             "at most {MAX_WHY_CHARS} characters"
         )));
     }
+    let notice = tasks::find(&state.db, &id)
+        .await?
+        .is_some_and(|task| task.is_notice());
+    if notice && answer != Answer::Done {
+        return Err(ApiError::BadRequest(
+            "a notice is answered done alone, which says it was read".into(),
+        ));
+    }
     if answer == Answer::Stuck && text.is_none() {
         return Err(ApiError::BadRequest("say why it is stuck".into()));
     }
@@ -336,7 +367,7 @@ pub async fn answer(
         audit::record_user_action(
             &state.db,
             user.id,
-            "task.answered",
+            &crate::tasks::action(notice, "answered"),
             serde_json::json!({ "task": id, "answer": answer.as_str() }),
         )
         .await;
@@ -370,16 +401,8 @@ pub async fn send_draft(
         .await
         .map_err(|e| ApiError::Internal(format!("{e:#}")))?;
     match drafted {
-        crate::tasks::Drafted::Sent(ids, _) => {
-            audit::record_user_action(
-                &state.db,
-                user.id,
-                "task.sent",
-                serde_json::json!({ "tasks": ids, "drafted": true }),
-            )
-            .await;
-            Ok(Json(serde_json::json!({ "sent": ids })))
-        }
+        // The audit log has it from sending.
+        crate::tasks::Drafted::Sent(ids, _) => Ok(Json(serde_json::json!({ "sent": ids }))),
         crate::tasks::Drafted::Stale(due_passed) => Ok(Json(
             serde_json::json!({ "stale": if due_passed { "due" } else { "old" } }),
         )),
@@ -413,16 +436,7 @@ async fn decided(
     send: bool,
 ) -> Result<StatusCode, ApiError> {
     on(state)?;
-    if tasks::decide_answer(&state.db, id, user.id, send, Utc::now()).await? {
-        if send {
-            audit::record_user_action(
-                &state.db,
-                user.id,
-                "task.answered",
-                serde_json::json!({ "answer_draft": id }),
-            )
-            .await;
-        }
+    if crate::tasks::decide(&state.db, user.id, id, send).await? {
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(ApiError::Conflict(
@@ -605,6 +619,7 @@ mod tests {
             due_at: None,
             remind_minutes: Some(15),
             remind_most: None,
+            kind: None,
         })
     }
 
@@ -713,6 +728,7 @@ mod tests {
                 due_at: None,
                 remind_minutes: Some(15),
                 remind_most: 8,
+                notice: false,
             },
             None,
             Utc::now() - chrono::Duration::days(2),
@@ -772,6 +788,77 @@ mod tests {
             his.tasks[0].events.last().and_then(|e| e.text.as_deref()),
             Some("sent it")
         );
+    }
+
+    #[tokio::test]
+    async fn a_notice_goes_to_others_without_reminders_and_is_kept_with_its_trail() {
+        let (state, _) = crate::auth::tests::state_with(false).await;
+        let (ada, bob) = (person(&state, "ada").await, person(&state, "bob").await);
+        team(&state, &[&ada, &bob]).await;
+        let notice = |to: &[&AuthedUser], reminded: bool| {
+            let mut it = body(to);
+            it.0.text = "the meeting moves to ten".into();
+            it.0.kind = Some("notice".into());
+            if !reminded {
+                it.0.remind_minutes = None;
+            }
+            send(State(state.clone()), ada.clone(), it)
+        };
+        assert!(matches!(
+            notice(&[&bob], true).await,
+            Err(ApiError::BadRequest(_))
+        ));
+        assert!(matches!(
+            notice(&[&ada], false).await,
+            Err(ApiError::BadRequest(_))
+        ));
+        let mut to_herself = body(&[]);
+        to_herself.0.to = vec![ada.id.to_string().to_uppercase()];
+        to_herself.0.kind = Some("notice".into());
+        to_herself.0.remind_minutes = None;
+        assert!(
+            matches!(
+                send(State(state.clone()), ada.clone(), to_herself).await,
+                Err(ApiError::BadRequest(_))
+            ),
+            "however her id is written"
+        );
+        let (_, Json(sent)) = notice(&[&bob], false).await.expect("sent");
+        let id = sent["ids"][0].as_str().expect("an id").to_string();
+        let Json(his) = list(State(state.clone()), bob.clone()).await.expect("list");
+        assert_eq!(
+            (his.tasks[0].kind.as_str(), his.tasks[0].state.as_str()),
+            ("notice", "open")
+        );
+        let answer_it = |what: &str| {
+            answer(
+                State(state.clone()),
+                bob.clone(),
+                Path(id.clone()),
+                Json(AnswerBody {
+                    answer: what.into(),
+                    text: None,
+                }),
+            )
+        };
+        assert!(matches!(
+            answer_it("acknowledged").await,
+            Err(ApiError::BadRequest(_))
+        ));
+        answer_it("done").await.expect("got it");
+        assert!(
+            withdraw(State(state.clone()), ada.clone(), Path(id.clone()))
+                .await
+                .is_err(),
+            "sent, it stays"
+        );
+        let actions: Vec<String> = sqlx::query_scalar(
+            "SELECT action FROM audit_log WHERE action LIKE 'notice.%' ORDER BY rowid",
+        )
+        .fetch_all(&state.db)
+        .await
+        .expect("audit");
+        assert_eq!(actions, ["notice.sent", "notice.received"]);
     }
 
     #[tokio::test]

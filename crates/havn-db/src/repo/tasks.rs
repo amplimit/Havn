@@ -30,6 +30,8 @@ pub struct Task {
     pub from_user_id: String,
     pub to_user_id: String,
     pub drafted_by: String,
+    /// `task`, or `notice` (issue #468).
+    pub kind: String,
     pub agent_id: Option<String>,
     pub text: String,
     pub due_at: Option<String>,
@@ -49,6 +51,11 @@ pub struct Task {
 
 impl Task {
     #[must_use]
+    pub fn is_notice(&self) -> bool {
+        self.kind == "notice"
+    }
+
+    #[must_use]
     pub fn is_open(&self) -> bool {
         matches!(self.state.as_str(), "open" | "acknowledged")
     }
@@ -61,6 +68,10 @@ impl Task {
         if !self.is_open() {
             return None;
         }
+        // A notice is delivered once, at once.
+        if self.is_notice() {
+            return (self.state == "open" && self.reminded == 0).then(|| stamp(now));
+        }
         let every = self
             .remind_minutes
             .filter(|_| self.state == "open" && self.reminded < self.remind_most)
@@ -70,7 +81,7 @@ impl Task {
     }
 }
 
-const SELECT: &str = "SELECT t.id, t.batch_id, t.from_user_id, t.to_user_id, t.drafted_by, \
+const SELECT: &str = "SELECT t.id, t.batch_id, t.from_user_id, t.to_user_id, t.drafted_by, t.kind, \
      t.agent_id, t.text, t.due_at, t.remind_minutes, t.remind_most, t.reminded, t.due_told, \
      t.next_remind_at, t.state, t.created_at, t.sent_at, t.closed_at, \
      f.display_name AS from_name, o.display_name AS to_name \
@@ -97,6 +108,14 @@ pub struct NewTask<'a> {
     pub due_at: Option<DateTime<Utc>>,
     pub remind_minutes: Option<i64>,
     pub remind_most: i64,
+    /// A notice: no due time, no reminders.
+    pub notice: bool,
+}
+
+impl NewTask<'_> {
+    fn kind(&self) -> &'static str {
+        if self.notice { "notice" } else { "task" }
+    }
 }
 
 /// Send `new` as `from_user` wrote it, one task for each person: their ids,
@@ -119,11 +138,12 @@ pub async fn send(pool: &SqlitePool, new: NewTask<'_>, now: DateTime<Utc>) -> Re
                 "person"
             }
             .into(),
+            kind: new.kind().into(),
             agent_id: new.agent.map(|a| a.to_string()),
             text: new.text.into(),
-            due_at: new.due_at.map(stamp),
-            remind_minutes: new.remind_minutes,
-            remind_most: new.remind_most,
+            due_at: new.due_at.filter(|_| !new.notice).map(stamp),
+            remind_minutes: new.remind_minutes.filter(|_| !new.notice),
+            remind_most: if new.notice { 1 } else { new.remind_most },
             reminded: 0,
             due_told: false,
             next_remind_at: None,
@@ -138,7 +158,8 @@ pub async fn send(pool: &SqlitePool, new: NewTask<'_>, now: DateTime<Utc>) -> Re
         sqlx::query(
             "INSERT INTO tasks (id, batch_id, from_user_id, to_user_id, drafted_by, agent_id, \
              text, due_at, remind_minutes, remind_most, next_remind_at, state, created_at, \
-             sent_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'open', ?12, ?12)",
+             sent_at, kind) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'open', ?12, ?12, ?13)",
         )
         .bind(&task.id)
         .bind(&task.batch_id)
@@ -152,6 +173,7 @@ pub async fn send(pool: &SqlitePool, new: NewTask<'_>, now: DateTime<Utc>) -> Re
         .bind(task.remind_most)
         .bind(&task.next_remind_at)
         .bind(&at)
+        .bind(&task.kind)
         .execute(&mut *tx)
         .await?;
         add_event(&mut tx, &id, &at, Some(new.from_user), "sent", None, None).await?;
@@ -212,15 +234,24 @@ pub async fn find(pool: &SqlitePool, id: &str) -> Result<Option<Task>> {
 /// The tasks `user` sent or was sent, drafts of others aside, the open first
 /// and then the latest.
 pub async fn of_user(pool: &SqlitePool, user: UserId) -> Result<Vec<Task>> {
-    Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "{SELECT} WHERE (t.from_user_id = ?1 OR (t.to_user_id = ?1 AND t.state <> 'draft')) \
-         ORDER BY t.state IN ('open', 'acknowledged') DESC, t.created_at DESC, t.id DESC \
-         LIMIT ?2"
-    )))
-    .bind(user.to_string())
-    .bind(SHOWN * 2)
-    .fetch_all(pool)
-    .await?)
+    // Tasks and notices each up to their own number: notices nobody
+    // confirmed do not push tasks out.
+    let mut found = Vec::new();
+    for (kind, most) in [("task", SHOWN * 2), ("notice", SHOWN)] {
+        let some: Vec<Task> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "{SELECT} WHERE (t.from_user_id = ?1 OR (t.to_user_id = ?1 AND t.state <> 'draft')) \
+             AND t.kind = ?3 \
+             ORDER BY t.state IN ('open', 'acknowledged') DESC, t.created_at DESC, t.id DESC \
+             LIMIT ?2"
+        )))
+        .bind(user.to_string())
+        .bind(most)
+        .bind(kind)
+        .fetch_all(pool)
+        .await?;
+        found.extend(some);
+    }
+    Ok(found)
 }
 
 /// What happened to `tasks`, each its latest, the oldest first.
@@ -282,8 +313,8 @@ pub async fn draft(
     for to in new.to_users {
         sqlx::query(
             "INSERT INTO tasks (id, batch_id, from_user_id, to_user_id, drafted_by, agent_id, \
-             text, due_at, remind_minutes, remind_most, state, created_at) \
-             VALUES (?1, ?2, ?3, ?4, 'agent', ?5, ?6, ?7, ?8, ?9, 'draft', ?10)",
+             text, due_at, remind_minutes, remind_most, state, created_at, kind) \
+             VALUES (?1, ?2, ?3, ?4, 'agent', ?5, ?6, ?7, ?8, ?9, 'draft', ?10, ?11)",
         )
         .bind(Uuid::now_v7().to_string())
         .bind(&batch)
@@ -291,10 +322,11 @@ pub async fn draft(
         .bind(to.to_string())
         .bind(new.agent.map(|a| a.to_string()))
         .bind(new.text)
-        .bind(new.due_at.map(stamp))
-        .bind(new.remind_minutes)
-        .bind(new.remind_most)
+        .bind(new.due_at.filter(|_| !new.notice).map(stamp))
+        .bind(new.remind_minutes.filter(|_| !new.notice))
+        .bind(if new.notice { 1 } else { new.remind_most })
         .bind(&at)
+        .bind(new.kind())
         .execute(&mut *tx)
         .await?;
     }
@@ -419,6 +451,17 @@ pub async fn draft_answer(
     Ok(id)
 }
 
+/// The task answer draft `id` of `user`'s is for, while it waits.
+pub async fn answer_draft_task(pool: &SqlitePool, id: &str, user: UserId) -> Result<Option<Task>> {
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "{SELECT} JOIN task_answer_drafts d ON d.task_id = t.id WHERE d.id = ?1 AND d.user_id = ?2"
+    )))
+    .bind(id)
+    .bind(user.to_string())
+    .fetch_optional(pool)
+    .await?)
+}
+
 /// The answers `user`'s agent drafted, waiting for them.
 pub async fn answer_drafts(pool: &SqlitePool, user: UserId) -> Result<Vec<AnswerDraft>> {
     Ok(sqlx::query_as(
@@ -519,6 +562,10 @@ async fn answer_in(
         return Ok(false);
     };
     let to_them = task.to_user_id == user.to_string();
+    // A notice is answered "got it", and only that.
+    if task.is_notice() && answer != Answer::Done {
+        return Ok(false);
+    }
     // "On it" again changes nothing.
     let open =
         task.state == "open" || (task.state == "acknowledged" && answer != Answer::Acknowledged);
@@ -540,10 +587,15 @@ async fn answer_in(
     .bind(&task.state)
     .execute(&mut *tx)
     .await?;
-    let kind = if by_agent {
-        format!("{}_by_agent", answer.as_str())
+    let said = if task.is_notice() {
+        "received"
     } else {
-        answer.as_str().to_string()
+        answer.as_str()
+    };
+    let kind = if by_agent {
+        format!("{said}_by_agent")
+    } else {
+        said.to_string()
     };
     add_event(&mut *tx, id, &stamp(now), Some(user), &kind, None, text).await?;
     if closed.is_some() {
@@ -589,7 +641,8 @@ pub async fn change(
     let Some(task) = in_tx(&mut tx, id).await? else {
         return Ok(false);
     };
-    if task.from_user_id != user.to_string() {
+    // Sent, a notice stays as it is.
+    if task.from_user_id != user.to_string() || task.is_notice() {
         return Ok(false);
     }
     let at = stamp(now);
@@ -667,6 +720,8 @@ pub enum Due {
     AtDue,
     /// The one of reminding again what is "on it": not counted.
     Again,
+    /// A notice's one delivery.
+    Notice,
 }
 
 /// Take the reminder `task` is due, as it was read: its next one is moved
@@ -678,7 +733,10 @@ pub async fn take_due(pool: &SqlitePool, task: &Task, now: DateTime<Utc>) -> Res
         .as_deref()
         .is_some_and(|due| !task.due_told && due <= stamp(now).as_str());
     let mut after = task.clone();
-    let due = if at_due {
+    let due = if task.is_notice() {
+        after.reminded = 1;
+        Due::Notice
+    } else if at_due {
         after.due_told = true;
         Due::AtDue
     } else if task.state == "acknowledged" {
@@ -808,6 +866,7 @@ mod tests {
                 due_at: due.map(at),
                 remind_minutes: Some(15),
                 remind_most: 2,
+                notice: false,
             },
             at(0),
         )
@@ -981,6 +1040,7 @@ mod tests {
                     due_at: None,
                     remind_minutes: Some(15),
                     remind_most: 8,
+                    notice: false,
                 },
                 replaces,
                 at(0),
@@ -1066,6 +1126,7 @@ mod tests {
                 due_at: Some(at(10)),
                 remind_minutes: Some(15),
                 remind_most: 8,
+                notice: false,
             },
             None,
             at(0),
@@ -1090,6 +1151,102 @@ mod tests {
         let old = draft_for(&[cem], "never mind", None).await;
         forget_closed(&pool, at(8 * 24 * 60)).await.unwrap();
         assert!(drafts(&pool, &old, ada).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_notice_goes_once_at_once_and_is_answered_got_it_alone() {
+        let pool = connect_in_memory().await.expect("pool");
+        let (ada, bob) = (person(&pool, "ada").await, person(&pool, "bob").await);
+        let id = send(
+            &pool,
+            NewTask {
+                from_user: ada,
+                to_users: &[bob],
+                agent: None,
+                text: "the meeting moves to ten",
+                due_at: Some(at(60)),
+                remind_minutes: Some(15),
+                remind_most: 8,
+                notice: true,
+            },
+            at(0),
+        )
+        .await
+        .unwrap()
+        .remove(0);
+        let notice = find(&pool, &id).await.unwrap().unwrap();
+        assert_eq!(
+            (
+                notice.kind.as_str(),
+                notice.due_at.clone(),
+                notice.remind_minutes,
+                notice.next_remind_at.as_deref()
+            ),
+            ("notice", None, None, Some(stamp(at(0)).as_str())),
+            "no due time, no reminders, delivered at once"
+        );
+        assert_eq!(
+            take_due(&pool, &notice, at(0)).await.unwrap(),
+            Some(Due::Notice)
+        );
+        let notice = find(&pool, &id).await.unwrap().unwrap();
+        assert_eq!((notice.reminded, notice.next_remind_at), (1, None), "once");
+        for change_it in [Change::Withdraw, Change::Reopen, Change::RemindAgain] {
+            assert!(
+                !change(&pool, &id, ada, change_it, at(1)).await.unwrap(),
+                "sent, it stays"
+            );
+        }
+        for answer in [Answer::Acknowledged, Answer::Stuck] {
+            assert!(
+                !self::answer(&pool, &id, bob, answer, Some("x"), false, at(2))
+                    .await
+                    .unwrap()
+            );
+        }
+        assert!(
+            self::answer(&pool, &id, bob, Answer::Done, None, false, at(3))
+                .await
+                .unwrap()
+        );
+        let notice = find(&pool, &id).await.unwrap().unwrap();
+        assert_eq!(notice.state, "done");
+        assert_eq!(waiting_for(&pool, bob).await.unwrap(), 0);
+        // Got before it was delivered, it is not delivered.
+        let early = send(
+            &pool,
+            NewTask {
+                from_user: ada,
+                to_users: &[bob],
+                agent: None,
+                text: "early",
+                due_at: None,
+                remind_minutes: None,
+                remind_most: 8,
+                notice: true,
+            },
+            at(4),
+        )
+        .await
+        .unwrap()
+        .remove(0);
+        assert!(
+            self::answer(&pool, &early, bob, Answer::Done, None, false, at(4))
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            find(&pool, &early).await.unwrap().unwrap().next_remind_at,
+            None
+        );
+        assert!(due(&pool, at(5), 10).await.unwrap().is_empty());
+        let kinds: Vec<String> = events(&pool, std::slice::from_ref(&id))
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|e| e.kind)
+            .collect();
+        assert_eq!(kinds, ["sent", "received"]);
     }
 
     #[tokio::test]
