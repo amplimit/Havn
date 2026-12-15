@@ -449,7 +449,11 @@ pub(crate) mod tests {
             dummy_path.clone(),
         );
         let secrets = crate::secrets::SecretStore::new(pool.clone(), None);
-        let people = crate::people::People::new(pool.clone(), registry.clone());
+        let people = crate::people::People::new(
+            pool.clone(),
+            registry.clone(),
+            std::env::temp_dir().join("havn-test-workspaces"),
+        );
         let app = AppState {
             people,
             db: pool,

@@ -672,7 +672,7 @@ async fn serve() -> anyhow::Result<()> {
         config_path: config_path.clone(),
         models_write: Arc::new(tokio::sync::Mutex::new(())),
         search: Arc::clone(&search),
-        people: people::People::new(db.clone(), registry.clone()),
+        people: people::People::new(db.clone(), registry.clone(), cfg.workspace_root.clone()),
     };
     let start: agent_requests::Starter = {
         let state = state.clone();
@@ -1053,6 +1053,10 @@ fn management() -> Router<AppState> {
         .route("/requests", get(api::requests::list))
         .route("/requests/waiting", get(api::requests::waiting))
         .route("/requests/{id}", delete(api::requests::withdraw))
+        .route(
+            "/requests/{id}/files/{file}",
+            get(api::requests::file).delete(api::requests::drop_file),
+        )
         .route("/requests/{id}/decision", post(api::requests::decide))
         .route("/requests/allowed/{user}", delete(api::requests::disallow))
         .route("/people/{id}/link", post(api::login::person_link))

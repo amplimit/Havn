@@ -2729,6 +2729,76 @@ async fn run_send_file(
     send_out(agent_id, call, ctx, Outgoing::Named { path, caption }).await
 }
 
+/// Files one answer for another person carries, at most.
+const MOST_ANSWER_FILES: i64 = 5;
+
+/// Keep `what` with the answer `agent_id` prepares to person request
+/// `request`, for its owner to send with it (issue #459).
+async fn attach_to_answer(
+    agent_id: AgentId,
+    request: &str,
+    ctx: &AgentSocketCtx,
+    what: Outgoing,
+) -> Result<String, String> {
+    let Outgoing::Named { path, caption } = what else {
+        return Err("only a file of your workspace goes with an answer".into());
+    };
+    let found = havn_db::repo::person_requests::find(&ctx.db, request)
+        .await
+        .map_err(|e| e.to_string())?
+        .filter(|r| r.state == "working" && r.to_agent_id.as_deref() == Some(&agent_id.to_string()))
+        .ok_or("this request is not yours to answer now")?;
+    let workspace = ctx
+        .workspace_root
+        .join(agent_id.to_string())
+        .join("workspace");
+    let outbox = crate::outbox::dir(&ctx.workspace_root, agent_id);
+    let to = format!("{}{request}", havn_proto::PERSON_CONVERSATION);
+    let sent = tokio::task::spawn_blocking({
+        let outbox = outbox.clone();
+        move || crate::outbox::send(&workspace, &outbox, &path, caption.as_deref(), &to, None)
+    })
+    .await
+    .map_err(|e| format!("keeping the file failed: {e}"))??;
+    let kept = havn_db::repo::person_requests::attach(
+        &ctx.db,
+        request,
+        agent_id,
+        &sent.id,
+        &sent.name,
+        i64::try_from(sent.size).unwrap_or(i64::MAX),
+        MOST_ANSWER_FILES,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    if kept.is_none() {
+        let id = sent.id.clone();
+        let _ = tokio::task::spawn_blocking(move || crate::outbox::remove(&outbox, &id)).await;
+        return Err(format!(
+            "{MOST_ANSWER_FILES} files go with one answer at most, and only while you prepare it"
+        ));
+    }
+    if let Ok(owner) = found.to_user() {
+        crate::audit::record_agent_action(
+            &ctx.db,
+            owner,
+            agent_id,
+            "person.file_attached",
+            serde_json::json!({
+                "request_id": request,
+                "name": sent.name,
+                "bytes": sent.size,
+            }),
+        )
+        .await;
+    }
+    Ok(format!(
+        "{} goes with your answer to {}: your owner sees it before anything is sent. Say in your \
+         answer what it is.",
+        sent.name, found.from_name
+    ))
+}
+
 /// What is sent to a conversation.
 enum Outgoing {
     /// A file of the agent's workspace.
@@ -2752,6 +2822,10 @@ async fn send_out(
         .conversation
         .clone()
         .ok_or("send_file works only while answering someone's message")?;
+    // With what is answered for another person: their owner sees it first.
+    if let Some(request) = channel_id.strip_prefix(havn_proto::PERSON_CONVERSATION) {
+        return attach_to_answer(agent_id, request, ctx, what).await;
+    }
     // Somewhere it can go, before anything is kept.
     if let Some((channel, account, sender)) = crate::channel_id_codec::decode(&channel_id) {
         channel_send_permitted(ctx, agent_id, channel, account, sender)
@@ -4351,7 +4425,7 @@ mod tests {
         let registry = AgentRegistry::new();
         let webchat_router = WebChatRouter::new();
         let secrets = crate::secrets::SecretStore::new(db.clone(), None);
-        let people = crate::people::People::new(db.clone(), registry.clone());
+        let people = crate::people::People::new(db.clone(), registry.clone(), std::env::temp_dir());
         people.starts_with(Arc::new(|_, _| Box::pin(std::future::ready(Ok(())))));
         AgentSocketCtx {
             people,
@@ -5000,6 +5074,98 @@ mod tests {
         let why = refused(&|_| (), "Bob").await;
         assert!(why.contains("is not asked by others"), "{why}");
         assert!(his_rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn an_answer_brings_its_files_into_the_inbox_of_who_asked() {
+        let ctx = ctx_with(false, false).await;
+        let ((ada, hers, _hers_rx), (bob, his, mut his_rx)) = two_people(&ctx).await;
+        // His answers to her go at once; with a file, this one waits for him.
+        havn_db::repo::person_requests::allow(&ctx.db, bob, ada)
+            .await
+            .expect("allowed");
+        let call = asks_person(
+            &uuid::Uuid::now_v7().to_string(),
+            "bob",
+            "The November sheet?",
+        );
+        let asking = tokio::spawn({
+            let ctx = ctx.clone();
+            async move { run_gateway_tool(hers, &call, &ctx).await }
+        });
+        let msg = asked(&mut his_rx).await;
+        // His agent puts a file with its answer, in the request's conversation.
+        let workspace = ctx.workspace_root.join(his.to_string()).join("workspace");
+        std::fs::create_dir_all(workspace.join("out")).expect("dir");
+        std::fs::write(workspace.join("out/november.csv"), "east,818400\n").expect("file");
+        std::fs::create_dir_all(ctx.workspace_root.join(hers.to_string()).join("workspace"))
+            .expect("hers");
+        let send = |conversation: &str| GatewayToolCall {
+            request_id: "f1".into(),
+            name: crate::outbox::TOOL_NAME.into(),
+            input: serde_json::json!({ "path": "out/november.csv" }),
+            conversation: Some(conversation.into()),
+            chat: None,
+            sender: None,
+            from_owner: false,
+            in_group: false,
+        };
+        let kept = run_gateway_tool(his, &send(&msg.channel_id), &ctx)
+            .await
+            .expect("kept with the answer");
+        assert!(
+            kept.contains("november.csv goes with your answer"),
+            "{kept}"
+        );
+        assert!(
+            run_gateway_tool(
+                hers,
+                &send(&format!(
+                    "{}{}",
+                    havn_proto::PERSON_CONVERSATION,
+                    "not-hers"
+                )),
+                &ctx
+            )
+            .await
+            .is_err(),
+            "not hers to answer"
+        );
+        assert!(answers(&ctx, his, &msg, "Attached.", false));
+        let id = waits_for(&ctx, bob).await;
+        let files = havn_db::repo::person_requests::files(&ctx.db, &id)
+            .await
+            .expect("db");
+        assert_eq!(files.len(), 1);
+        assert_eq!(
+            ctx.people
+                .decide(&id, bob, Some("Attached."), false)
+                .await
+                .expect("db"),
+            crate::people::Decided::Done
+        );
+        let got = asking.await.expect("joined").expect("answered");
+        assert!(
+            got.contains("Files they sent with it, now in your inbox: inbox/"),
+            "{got}"
+        );
+        let inbox = ctx
+            .workspace_root
+            .join(hers.to_string())
+            .join("workspace")
+            .join("inbox");
+        let copied: Vec<String> = std::fs::read_dir(&inbox)
+            .expect("inbox")
+            .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            copied.iter().any(|f| f.ends_with("november.csv")),
+            "{copied:?}"
+        );
+        for agent in [hers, his] {
+            let _ = std::fs::remove_dir_all(ctx.workspace_root.join(agent.to_string()));
+            let _ = std::fs::remove_dir_all(crate::outbox::dir(&ctx.workspace_root, agent));
+        }
     }
 
     #[tokio::test]

@@ -126,6 +126,8 @@ export type PersonRequest = {
   state: "open" | "working" | "waiting" | "sent" | "refused" | "unanswered" | "withdrawn" | "failed";
   asked_at: string;
   closed_at: string | null;
+  /** The files with the answer, shown as the answer is (issue #459). */
+  files: { id: string; name: string; bytes: number; gone: boolean }[];
 };
 
 export type RequestsView = {
@@ -1353,6 +1355,8 @@ export const api = {
         body: JSON.stringify(answer === null ? {} : { answer, always }),
       }),
     withdraw: (id: string) => request<void>(`/requests/${id}`, { method: "DELETE" }),
+    /** Send the answer without this file. */
+    dropFile: (id: string, file: string) => request<void>(`/requests/${id}/files/${file}`, { method: "DELETE" }),
     /** Ask the reader again before an answer goes to this person. */
     disallow: (user: string) => request<void>(`/requests/allowed/${user}`, { method: "DELETE" }),
   },

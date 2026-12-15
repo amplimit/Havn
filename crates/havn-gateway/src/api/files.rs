@@ -599,6 +599,28 @@ struct Reserve {
     entries: usize,
 }
 
+/// Keep `bytes`, sent to the agent of `workspace` as file `name` (what
+/// someone's agent answered with, issue #459), in its inbox: where it is,
+/// from the workspace.
+pub fn keep_sent(
+    workspace: &std::path::Path,
+    name: &str,
+    bytes: &[u8],
+) -> Result<String, ApiError> {
+    let stamp = Utc::now().format("%Y%m%d-%H%M%S").to_string();
+    let stored = save(
+        workspace,
+        &stamp,
+        &clean_name(name),
+        bytes,
+        Reserve {
+            bytes: 0,
+            entries: 0,
+        },
+    )?;
+    Ok(format!("{INBOX_DIR}/{}", stored.file))
+}
+
 /// Save `bytes` in the inbox as `<stamp>-<name>`, numbered when that is
 /// taken, unless the inbox would then hold more than its caps (keeping
 /// `reserve` bytes and entries for what goes with the file) or the

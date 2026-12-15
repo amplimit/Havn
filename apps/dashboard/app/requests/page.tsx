@@ -81,6 +81,7 @@ export default function RequestsPage() {
                     <Waiting
                       request={r}
                       onDecide={(answer, always) => act(() => api.requests.decide(r.id, answer, always))}
+                      onDropFile={(file) => act(() => api.requests.dropFile(r.id, file))}
                     />
                   </li>
                 ))}
@@ -141,9 +142,11 @@ export default function RequestsPage() {
 function Waiting({
   request,
   onDecide,
+  onDropFile,
 }: {
   request: PersonRequest;
   onDecide: (answer: string | null, always: boolean) => Promise<void>;
+  onDropFile: (file: string) => Promise<void>;
 }) {
   const t = useTranslations("requests");
   const format = useFormatter();
@@ -179,6 +182,7 @@ function Waiting({
         value={answer}
         onChange={(e) => setAnswer(e.target.value)}
       />
+      <Files request={request} label={t("filesGo")} onDrop={busy ? undefined : (file) => void onDropFile(file)} />
       <div className="flex flex-wrap gap-2">
         <button
           type="button"
@@ -240,8 +244,53 @@ function Past({ request, onWithdraw }: { request: PersonRequest; onWithdraw: () 
           <div className="mt-2">
             <Markdown>{request.answer}</Markdown>
           </div>
+          <Files request={request} label={t("files")} />
         </details>
       )}
+    </div>
+  );
+}
+
+/** The files with a request's answer, each a download. */
+function Files({
+  request,
+  label,
+  onDrop,
+}: {
+  request: PersonRequest;
+  label: string;
+  onDrop?: (file: string) => void;
+}) {
+  const t = useTranslations("requests");
+  if (request.files.length === 0) return null;
+  return (
+    <div className="mb-3 mt-2 text-sm">
+      <p className="mb-1 text-xs" style={muted}>
+        {label}
+      </p>
+      <ul className="flex flex-wrap gap-x-4 gap-y-1">
+        {request.files.map((f) => (
+          <li key={f.id}>
+            {f.gone ? (
+              <span className="wrap-anywhere" style={muted}>
+                {f.name} ({t("fileGone")})
+              </span>
+            ) : (
+              <a className="underline wrap-anywhere" href={`/api/requests/${request.id}/files/${f.id}`} download>
+                {f.name}
+              </a>
+            )}{" "}
+            <span className="text-xs" style={muted}>
+              {f.bytes < 1024 ? t("fileBytes", { n: f.bytes }) : t("fileSize", { kb: Math.round(f.bytes / 1024) })}
+            </span>
+            {onDrop && (
+              <button type="button" className="btn-ghost ml-2 text-xs" onClick={() => onDrop(f.id)}>
+                {t("fileDrop")}
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }
