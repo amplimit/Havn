@@ -20,6 +20,7 @@ import {
   Contact,
   Image as ImageIcon,
   Inbox,
+  ListChecks,
   KeyRound,
   LogOut,
   Menu,
@@ -114,6 +115,8 @@ function Bar() {
   const [me, setMe] = useState<MeView | null>(null);
   // Answers to other people that wait for the reader (issue #463).
   const [waiting, setWaiting] = useState(0);
+  // Tasks for the reader, while the gateway has them on (issue #465).
+  const [tasks, setTasks] = useState<{ enabled: boolean; waiting: number }>({ enabled: false, waiting: 0 });
   // Below the md breakpoint the sidebar is a drawer behind a menu button.
   const [open, setOpen] = useState(false);
   // From md up it can be narrowed to its icons, as this browser remembers.
@@ -183,6 +186,12 @@ function Bar() {
         if (!cancelled) setWaiting(requests.waiting);
       } catch {
         // A gateway from before requests has none.
+      }
+      try {
+        const next = await api.tasks.waiting();
+        if (!cancelled) setTasks(next);
+      } catch {
+        // A gateway from before tasks has none.
       }
       // Polled with the rest, so a gateway restarted on another release
       // shows up without a reload.
@@ -405,6 +414,17 @@ function Bar() {
             about={waiting > 0 ? t("requestsWaiting", { count: waiting }) : undefined}
             narrow={narrow}
           />
+          {tasks.enabled && (
+            <SidebarLink
+              href="/tasks"
+              pathname={pathname}
+              icon={ListChecks}
+              label={t("tasks")}
+              count={tasks.waiting}
+              about={tasks.waiting > 0 ? t("tasksWaiting", { count: tasks.waiting }) : undefined}
+              narrow={narrow}
+            />
+          )}
           <SidebarLink href="/models" pathname={pathname} icon={Boxes} label={t("models")} narrow={narrow} />
           <SidebarLink href="/media" pathname={pathname} icon={ImageIcon} label={t("media")} narrow={narrow} />
           <SidebarLink href="/skills" pathname={pathname} icon={BookOpen} label={t("skills")} narrow={narrow} />

@@ -46,6 +46,7 @@ export default function SettingsPage() {
         </p>
       )}
       <LoginSetting />
+      <TasksSwitch />
       {browse && (
         <section className="card px-4 py-4" aria-labelledby="browse-title">
           <h2 id="browse-title" className="display-h3 mb-2">
@@ -75,6 +76,65 @@ export default function SettingsPage() {
       <ProtectAll />
       <DreamingDefaults />
     </div>
+  );
+}
+
+/** Whether people hand each other tasks on this gateway (issue #465). */
+function TasksSwitch() {
+  const t = useTranslations("settings");
+  const [view, setView] = useState<{ enabled: boolean; editable: boolean } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    api.tasks.switch().then(setView, (e: unknown) => setError(e instanceof Error ? e.message : String(e)));
+  }, []);
+  async function toggle(on: boolean) {
+    setSaving(true);
+    setError(null);
+    try {
+      setView(await api.tasks.setSwitch(on));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSaving(false);
+    }
+  }
+  const muted = { color: "var(--color-body)" };
+  if (!view && !error) return null;
+  return (
+    <section className="card mb-6 px-4 py-4" aria-labelledby="tasks-title">
+      <h2 id="tasks-title" className="display-h3 mb-2">
+        {t("tasks.title")}
+      </h2>
+      <p className="mb-3 text-sm" style={muted}>
+        {t.rich("tasks.body", {
+          code: (chunks) => <span className="font-mono">{chunks}</span>,
+        })}
+      </p>
+      {error && (
+        <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-ruby)" }}>
+          {error}
+        </p>
+      )}
+      {view && (
+        <>
+          <label className="inline-flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={view.enabled}
+              disabled={saving || !view.editable}
+              onChange={(e) => void toggle(e.target.checked)}
+            />
+            {t("tasks.toggle")}
+          </label>
+          {!view.editable && (
+            <p className="mt-1 text-xs" style={muted}>
+              {t("setInConfig")}
+            </p>
+          )}
+        </>
+      )}
+    </section>
   );
 }
 

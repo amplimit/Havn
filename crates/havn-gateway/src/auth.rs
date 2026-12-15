@@ -487,6 +487,7 @@ pub(crate) mod tests {
             ),
             llm: Arc::new(crate::config::LlmConfig::default()),
             workspace_browse: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            tasks_enabled: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             dreaming: Arc::new(arc_swap::ArcSwap::from_pointee(
                 crate::dreaming::Defaults::default(),
             )),

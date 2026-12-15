@@ -771,7 +771,7 @@ Agents whose owner's policy has `can_schedule_cron` get a `schedule` tool, so us
 
 Cron jobs (`POST /agents/{id}/cron`) can also run on calendar times in a time zone, with a five-field cron expression or in words: `{"cron": "0 8 * * 1-5"}`, or `{"every": "daily 08:00"}` (also `weekdays`, `weekends`, `weekly mon 10:00`, `monthly 1 09:00`, `hourly :15`). The zone is `timezone` when given, else the owner's at the time the job is created; the job keeps it. Times stay local across daylight-saving changes: a time a change skips runs right after the change, and one it repeats runs once. A job that was due while the gateway was down runs once when it is back; the runs it missed before that are skipped. An agent's `set_timezone` calls are audited as `user.timezone.updated` and limited to 3 per minute per user; subagents and cross-agent queries do not get the tool.
 
-Config edits are picked up live: `allowed_origins`, `[llm] default_model`, `[[llm.models]]` and `[channels]` apply in place, while every other change (`listen`, `db_path`, paths, `[[bindings]]`, ...) is logged as needing a `havn gateway restart` to apply — the gateway never restarts itself. Of `[channels]`, who may reach a bot (`dm_policy`, `allow_from`, `group_policy`, `allow_groups`, `admins`, `bot_username`) applies to its next message; adding or dropping an account, or changing its `adapter_token_ref`, is logged as needing a restart, as an adapter's session was let in by its token (a changed account's policies still apply at once). `[workspace] browse`, `[channel_texts]`, `[transcription]`, `[video]` and `[attachments]` apply in place too. Per-agent resource limits come from the agent's role policy, not a global config block.
+Config edits are picked up live: `allowed_origins`, `[llm] default_model`, `[[llm.models]]` and `[channels]` apply in place, while every other change (`listen`, `db_path`, paths, `[[bindings]]`, ...) is logged as needing a `havn gateway restart` to apply — the gateway never restarts itself. Of `[channels]`, who may reach a bot (`dm_policy`, `allow_from`, `group_policy`, `allow_groups`, `admins`, `bot_username`) applies to its next message; adding or dropping an account, or changing its `adapter_token_ref`, is logged as needing a restart, as an adapter's session was let in by its token (a changed account's policies still apply at once). `[workspace] browse`, `[tasks] enabled`, `[channel_texts]`, `[transcription]`, `[video]` and `[attachments]` apply in place too. Per-agent resource limits come from the agent's role policy, not a global config block.
 
 For non-loopback exposure, configure a reverse proxy and enable trust-header mode:
 
@@ -805,6 +805,23 @@ browse = true   # default false
 ```
 
 The dashboard's **settings** page turns it on or off and writes it to config.toml (with `trust_header` on, only the file can); it applies at once. With it on, every agent's page is there unless its owner turns it off on the agent's settings page (`PUT /agents/{id}/workspace/access`); with it off, no agent's is, and an agent's settings cannot turn it on. Only the owner can browse, and not from another site's page. Links in the workspace are listed with where they point and never followed; the agent's database and `.havn` are never listed or sent (by name: a copy the agent makes elsewhere is shown like any file, as the agent can read them anyway); files over 50 MB are not sent; images are shown in place and everything else is sent as a download. Changes are audited as `workspace.browse.changed` and `agent.workspace_browse.changed`.
+
+### Tasks
+
+People hand work to people of their teams on the dashboard's **tasks** page, and the gateway reminds them until they answer (issue #465). It is off unless the operator turns it on, on the **settings** page or in config.toml; it applies at once:
+
+```toml
+[tasks]
+enabled = true   # default false
+```
+
+- **Who**: the people one shares a team with, as for asking people; anyone else is as no one. One task to several people is one each, with its own state and reminders. A list of one's own needs nobody else.
+- **What is sent is what its writer sent**, under their name; a task cannot be changed once sent, only withdrawn and sent again.
+- **The person it is for** answers *on it*, *done* or *stuck*, which needs why, on the page or with the buttons of a reminder in their chat app (`/task done <id>` and the like, from the chat they linked to their main agent). They cannot delete it.
+- **Reminders** go to the chat apps linked to their main agent, timed by the gateway without a model: every 5 minutes at the least, up to 1 to 20 times (8 by default), and none after any answer. At the limit the one who sent it is told there was no answer after that many, or, when none of this round reached a chat app, that they were not delivered: "reached" means a connected adapter took it, not that it was read. Reminding again keeps "on it": it is reminded once, then at its due time. A task that is "on it", or not answered, at its due time is reminded once more then, and the one who sent it is told.
+- **Who sent it** withdraws it, reopens what is stuck or done, or reminds again from the start.
+- **The record**, sent, each reminder and whether it reached a chat app, each answer and change, with who and when, is the same for both and nobody else's; the audit log has that it happened (`task.sent`, `task.answered`, ...), not what. Tasks closed a year ago go.
+- Someone who leaves, or no longer shares a team with the other, is no longer reminded, and the record says so. Turned off, the page is gone, nobody is reminded and the tasks are kept; turned on again, what fell due meanwhile goes once, not all at once. A restart sends at most one reminder that fell due while it was down.
 
 ### Accounts
 

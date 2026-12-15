@@ -134,6 +134,35 @@ export type RequestsView = {
   allowed: { id: string; person: string; allowed_at: string }[];
 };
 
+/** A task one hands people of one's team, or notes for oneself (issue #465). */
+export type TaskItem = {
+  id: string;
+  batch_id: string;
+  /** Sent by the reader. */
+  mine: boolean;
+  /** For the reader. */
+  for_me: boolean;
+  from: string;
+  to: string;
+  text: string;
+  drafted_by: "person" | "agent";
+  due_at: string | null;
+  remind_minutes: number | null;
+  remind_most: number;
+  reminded: number;
+  state: "draft" | "open" | "acknowledged" | "done" | "stuck" | "withdrawn";
+  sent_at: string | null;
+  closed_at: string | null;
+  events: { at: string; by: string | null; kind: string; reached: boolean | null; text: string | null }[];
+};
+
+export type TasksView = {
+  enabled: boolean;
+  tasks: TaskItem[];
+  /** Whom the reader can hand a task. */
+  people: { id: string; name: string; teams: string[] }[];
+};
+
 /** Someone with an account; times in Unix seconds. */
 export type PersonView = {
   id: string;
@@ -1269,6 +1298,23 @@ export const api = {
     newLink: (id: string) => request<NewLink>(`/people/${id}/link`, { method: "POST" }),
     setDisabled: (id: string, disabled: boolean) =>
       request<void>(`/people/${id}/disabled`, { method: "PUT", body: JSON.stringify({ disabled }) }),
+  },
+  tasks: {
+    list: () => request<TasksView>("/tasks"),
+    waiting: () => request<{ enabled: boolean; waiting: number }>("/tasks/waiting"),
+    send: (body: { to: string[]; text: string; due_at?: string; remind_minutes?: number; remind_most?: number }) =>
+      request<{ ids: string[] }>("/tasks", { method: "POST", body: JSON.stringify(body) }),
+    answer: (id: string, answer: "acknowledged" | "done" | "stuck", text?: string) =>
+      request<void>(`/tasks/${id}/answer`, { method: "POST", body: JSON.stringify({ answer, text }) }),
+    withdraw: (id: string) => request<void>(`/tasks/${id}/withdraw`, { method: "POST" }),
+    reopen: (id: string) => request<void>(`/tasks/${id}/reopen`, { method: "POST" }),
+    remind: (id: string) => request<void>(`/tasks/${id}/remind`, { method: "POST" }),
+    switch: () => request<{ enabled: boolean; editable: boolean }>("/settings/tasks"),
+    setSwitch: (enabled: boolean) =>
+      request<{ enabled: boolean; editable: boolean }>("/settings/tasks", {
+        method: "PUT",
+        body: JSON.stringify({ enabled }),
+      }),
   },
   requests: {
     list: () => request<RequestsView>("/requests"),

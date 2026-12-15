@@ -21,6 +21,8 @@ const sidebar = {
   credentials: "凭据",
   usage: "用量",
   requests: "请求",
+  tasks: "任务",
+  tasksWaiting: "{count, plural, other {# 件事等你}}",
   requestsWaiting: "{count, plural, other {# 条等你确认}}",
   teamsLink: "团队",
   settings: "设置",

@@ -19,6 +19,7 @@ pub mod cross_agent_queries;
 pub mod logins;
 pub mod person_requests;
 pub mod roles;
+pub mod tasks;
 pub mod team_memberships;
 pub mod teams;
 pub mod users;

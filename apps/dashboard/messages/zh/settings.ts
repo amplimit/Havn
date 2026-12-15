@@ -4,6 +4,11 @@ const settings = {
   title: "网关设置",
   intro: "整个网关的设置。除登录外，都保存在它的 config.toml 中。",
   setInConfig: "只有网关的运维者可以更改此项；启用 trust_header 时，在 config.toml 中设置。",
+  tasks: {
+    title: "任务",
+    body: "大家可以在「任务」页面把事情交给同一团队的人，对方回复之前会在聊天软件里一直被提醒。关闭后页面隐藏、不再提醒，已有的内容保留。写入 <code>[tasks] enabled</code>。",
+    toggle: "允许大家互相交代任务",
+  },
   browse: {
     title: "浏览工作区",
     body: "开启时，每个 Agent 的所有者都可以在 Dashboard 中以只读方式浏览它的工作区，除非所有者为该 Agent 关闭此功能。关闭时，任何 Agent 的工作区都无法浏览。写入 <code>[workspace] browse</code>。",

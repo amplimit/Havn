@@ -682,7 +682,7 @@ async fn tell_owner(ctx: &AgentSocketCtx, request: &Request, prepared: &str) {
              「请求」页面决定之前，什么都不会发出去。"
         ),
     );
-    crate::agent_socket::tell_owner_in_apps(ctx, &agent, &text).await;
+    crate::agent_socket::tell_owner_in_apps(ctx, &agent, &text, Vec::new()).await;
 }
 
 #[cfg(test)]

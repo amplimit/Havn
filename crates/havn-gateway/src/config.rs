@@ -124,6 +124,10 @@ pub struct GatewayConfig {
     /// What the dashboard may show of agents' workspaces (issue #177).
     #[serde(default)]
     pub workspace: WorkspaceConfig,
+    /// `[tasks]`: whether people hand each other tasks (issue #465),
+    /// hot-reloaded.
+    #[serde(default)]
+    pub tasks: TasksConfig,
     /// Dreaming passes' defaults for agents that set none (issue #336),
     /// hot-reloaded.
     #[serde(default)]
@@ -514,6 +518,13 @@ pub struct WorkspaceConfig {
     pub browse: bool,
 }
 
+/// `[tasks]` (issue #465): off by default.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct TasksConfig {
+    pub enabled: bool,
+}
+
 /// `[secrets]` (issue #233): with `protect` on, every agent holds
 /// placeholders for its secrets, which the egress proxy replaces with the
 /// values in HTTPS requests to the hosts each is bound to; no owner can
@@ -682,6 +693,17 @@ pub fn write_account_policy(
 /// Set `[workspace] browse` in the config file at `path`, keeping the rest
 /// of the file as it is.
 pub fn write_workspace_browse(path: &std::path::Path, browse: bool) -> anyhow::Result<()> {
+    write_switch(path, "workspace", "browse", browse)
+}
+
+/// Set `key` of `[section]` in the config file at `path` to `on`, keeping the
+/// rest of the file as it is.
+pub fn write_switch(
+    path: &std::path::Path,
+    section: &str,
+    key: &str,
+    on: bool,
+) -> anyhow::Result<()> {
     use anyhow::Context as _;
     let target = match std::fs::canonicalize(path) {
         Ok(p) => p,
@@ -697,7 +719,7 @@ pub fn write_workspace_browse(path: &std::path::Path, browse: bool) -> anyhow::R
         .parse()
         .with_context(|| format!("parsing {}", target.display()))?;
     let item = doc
-        .entry("workspace")
+        .entry(section)
         .or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()));
     if let Some(inline) = item.as_inline_table_mut() {
         let table = std::mem::replace(inline, toml_edit::InlineTable::new()).into_table();
@@ -705,8 +727,8 @@ pub fn write_workspace_browse(path: &std::path::Path, browse: bool) -> anyhow::R
     }
     let table = item
         .as_table_mut()
-        .ok_or_else(|| anyhow::anyhow!("workspace in {} is not a table", target.display()))?;
-    table["browse"] = toml_edit::value(browse);
+        .ok_or_else(|| anyhow::anyhow!("{section} in {} is not a table", target.display()))?;
+    table[key] = toml_edit::value(on);
     crate::model_catalog::replace_file(&target, doc.to_string().as_bytes())
 }
 
@@ -1291,6 +1313,7 @@ impl Default for GatewayConfig {
             network: NetworkConfig::default(),
             llm: LlmConfig::default(),
             workspace: WorkspaceConfig::default(),
+            tasks: TasksConfig::default(),
             dreaming: crate::dreaming::Defaults::default(),
             secrets: SecretsConfig::default(),
             channel_texts: ChannelTexts::default(),

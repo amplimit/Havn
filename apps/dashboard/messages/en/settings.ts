@@ -3,6 +3,11 @@ const settings = {
   title: "gateway settings",
   intro: "Settings of the whole gateway. All but the login are kept in its config.toml.",
   setInConfig: "Only the gateway's operator changes this; with trust_header on, in config.toml.",
+  tasks: {
+    title: "tasks",
+    body: "People hand work to people of their teams on the tasks page, and are reminded in their chat apps until they answer. Off, the page is gone, nobody is reminded, and what there is stays. Written to <code>[tasks] enabled</code>.",
+    toggle: "let people hand each other tasks",
+  },
   browse: {
     title: "workspace browsing",
     body: "On, each agent's owner can browse its workspace from the dashboard, read-only, unless they turn it off for that agent. Off, no agent's workspace can be browsed. Written to <code>[workspace] browse</code>.",
