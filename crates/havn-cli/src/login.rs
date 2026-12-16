@@ -295,13 +295,18 @@ pub async fn list_lines() -> anyhow::Result<()> {
     }
     for l in lines {
         println!(
-            "{}  {} {} {}  until {}{}  \"{}\"",
+            "{}  {} {} {}  until {}{}{}  \"{}\"",
             l.id,
             l.from_name,
             if l.both_ways { "<->" } else { "->" },
             l.to_name,
             l.ends_at.as_deref().unwrap_or("no end"),
             if l.holds { "" } else { " (ended)" },
+            if l.review {
+                " (review: a team changed)"
+            } else {
+                ""
+            },
             l.reason
         );
     }
@@ -322,6 +327,58 @@ pub async fn remove_line(id: &str) -> anyhow::Result<()> {
     )
     .await?;
     println!("The line {} -> {} is gone.", line.from_name, line.to_name);
+    Ok(())
+}
+
+/// `havn user line keep`.
+pub async fn keep_line(id: &str) -> anyhow::Result<()> {
+    let pool = open_db_pub().await?;
+    match havn_db::repo::person_requests::keep_line(&pool, id).await? {
+        None => anyhow::bail!("no line {id:?}: see `havn user line list`"),
+        Some(false) => println!("The line {id} is not up for review."),
+        Some(true) => {
+            note_with(
+                &pool,
+                "user.line.kept",
+                None,
+                serde_json::json!({ "line": id }),
+            )
+            .await?;
+            println!("The line {id} stays as it is.");
+        }
+    }
+    Ok(())
+}
+
+/// `havn team lead`.
+pub async fn lead_team(team: &str, who: Option<&str>) -> anyhow::Result<()> {
+    let id = havn_core::TeamId::from_str(team)
+        .map_err(|_| anyhow::anyhow!("team id must be a UUID v7 (got {team:?})"))?;
+    let pool = open_db_pub().await?;
+    if havn_db::repo::teams::find_by_id(&pool, id).await?.is_none() {
+        anyhow::bail!("no team {team}: see `havn team list`");
+    }
+    let lead = match who {
+        Some(who) => Some(find(&pool, who).await?),
+        None => None,
+    };
+    if !havn_db::repo::teams::set_lead(&pool, id, lead.as_ref().map(|l| l.id)).await? {
+        anyhow::bail!(
+            "{} is not one of team {team}'s people, or has left",
+            who.unwrap_or("-")
+        );
+    }
+    note_with(
+        &pool,
+        "team.lead_set",
+        None,
+        serde_json::json!({ "team_id": team, "lead": lead.as_ref().map(|l| l.id.to_string()) }),
+    )
+    .await?;
+    match who {
+        Some(who) => println!("{who} leads team {team} now."),
+        None => println!("Team {team} has no lead now."),
+    }
     Ok(())
 }
 

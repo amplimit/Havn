@@ -12,7 +12,7 @@ import { confirmed } from "@/components/Confirm";
 import { LoginError, LoginField, PILL } from "@/components/LoginCard";
 import { SkeletonList } from "@/components/SkeletonList";
 import { useCopy } from "@/components/Widgets";
-import { ApiError, api, type LineView, type NewLink, type PersonReachView, type PersonView, type ReachedView } from "@/lib/api";
+import { ApiError, api, type LineView, type NewLink, type PersonReachView, type PersonView, type ReachedView, type TreeTeamView } from "@/lib/api";
 
 const muted = { color: "var(--color-body)" };
 const said = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -192,7 +192,7 @@ export default function PeoplePage() {
         </section>
       )}
       {people && <Lines people={people} />}
-      {people && <OpenTeams />}
+      {people && <Teams />}
     </div>
   );
 }
@@ -261,45 +261,109 @@ function Reaches({ person }: { person: PersonView }) {
   );
 }
 
-/** Every team, and whether everyone reaches its people (issue #459). */
-function OpenTeams() {
+/**
+ * The teams as a tree (issue #459): a team whose lead is in another team is
+ * under it. Each with its lead, its people, and whether it is open to all.
+ */
+function Teams() {
   const t = useTranslations("login.people");
-  const [teams, setTeams] = useState<{ id: string; name: string; open_to_all: boolean }[] | null>(null);
+  const [teams, setTeams] = useState<TreeTeamView[] | null>(null);
   const [note, setNote] = useState<string | null>(null);
-  const load = useCallback(() => api.login.allTeams().then(setTeams, (e) => setNote(said(e))), []);
+  const load = useCallback(() => api.login.tree().then(setTeams, (e) => setNote(said(e))), []);
   useEffect(() => void load(), [load]);
-  async function open(id: string, to: boolean) {
+  async function act(work: () => Promise<void>) {
     setNote(null);
     try {
-      await api.teams.setOpen(id, to);
+      await work();
       await load();
     } catch (e) {
       setNote(said(e));
     }
   }
+  const all = teams ?? [];
+  const below = (id: string) => all.filter((team) => team.under.includes(id));
+  const tops = all.filter((team) => team.under.length === 0);
+  const reached = new Set<string>();
+  const walk = (id: string) => {
+    if (reached.has(id)) return;
+    reached.add(id);
+    below(id).forEach((team) => walk(team.id));
+  };
+  tops.forEach((team) => walk(team.id));
+  // Leads in each other's teams make a ring with no top: going up from a
+  // team not reached comes round to the ring, one of which is shown on top.
+  for (const team of all) {
+    if (reached.has(team.id)) continue;
+    const up = new Set<string>();
+    let ring = team;
+    while (!up.has(ring.id)) {
+      up.add(ring.id);
+      ring = all.find((other) => other.id === ring.under[0]) ?? ring;
+    }
+    tops.push(ring);
+    walk(ring.id);
+  }
+  const node = (team: TreeTeamView, path: string[]) => {
+    const under = below(team.id).filter((next) => !path.includes(next.id));
+    return (
+      <li key={team.id}>
+        <div className="card flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm" data-team={team.name}>
+          <div className="min-w-0">
+            <span className="font-medium wrap-anywhere">{team.name}</span>{" "}
+            <span className="text-xs" style={muted}>
+              {t("treePeople", { count: team.people.length })}
+              {team.people.length > 0 && `: ${team.people.map((p) => p.name).join(", ")}`}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <select
+              className="input"
+              aria-label={t("treeLeadOf", { team: team.name })}
+              value={team.lead?.id ?? ""}
+              onChange={(e) => void act(() => api.teams.setLead(team.id, e.target.value || null))}
+            >
+              <option value="">{t("treeNoLead")}</option>
+              {team.people.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+            <label className="inline-flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={team.open_to_all}
+                onChange={(e) => {
+                  const open = e.target.checked;
+                  void act(() => api.teams.setOpen(team.id, open));
+                }}
+              />
+              {t("treeOpen")}
+            </label>
+          </div>
+        </div>
+        {under.length > 0 && (
+          <ul className="mt-2 ml-4 grid gap-2 border-l pl-4" style={{ borderColor: "var(--color-border-default)" }}>
+            {under.map((next) => node(next, [...path, next.id]))}
+          </ul>
+        )}
+      </li>
+    );
+  };
   return (
-    <section className="mt-10" aria-labelledby="open-title">
-      <h2 id="open-title" className="display-h3 mb-1">
-        {t("openTitle")}
+    <section className="mt-10" aria-labelledby="tree-title">
+      <h2 id="tree-title" className="display-h3 mb-1">
+        {t("treeTitle")}
       </h2>
       <p className="mb-3 text-sm" style={muted}>
-        {t("openIntro")}
+        {t("treeIntro")}
       </p>
       {teams !== null && teams.length === 0 && (
         <p className="text-sm" style={muted}>
-          {t("openNone")}
+          {t("treeNone")}
         </p>
       )}
-      <ul className="flex flex-wrap gap-x-6 gap-y-2 text-sm">
-        {(teams ?? []).map((team) => (
-          <li key={team.id}>
-            <label className="inline-flex items-center gap-2">
-              <input type="checkbox" checked={team.open_to_all} onChange={(e) => void open(team.id, e.target.checked)} />
-              {team.name}
-            </label>
-          </li>
-        ))}
-      </ul>
+      <ul className="grid gap-2">{tops.map((team) => node(team, [team.id]))}</ul>
       {note && (
         <p className="mt-2 text-xs" style={muted} role="status">
           {note}
@@ -358,6 +422,15 @@ function Lines({ people }: { people: PersonView[] }) {
       setNote(said(err));
     }
   }
+  async function keep(id: string) {
+    setNote(null);
+    try {
+      await api.login.keepLine(id);
+      await load();
+    } catch (err) {
+      setNote(said(err));
+    }
+  }
   const when = (at: string) => format.dateTime(new Date(at), { dateStyle: "medium" });
   return (
     <section className="mt-10" aria-labelledby="lines-title">
@@ -380,6 +453,11 @@ function Lines({ people }: { people: PersonView[] }) {
                 <span className="font-medium">
                   {l.from_name} {l.both_ways ? "⇄" : "→"} {l.to_name}
                 </span>{" "}
+                {l.holds && l.review && (
+                  <span className="pill" style={{ ...PILL, color: "var(--color-ruby)" }} title={t("lineReviewWhy")}>
+                    {t("lineReview")}
+                  </span>
+                )}{" "}
                 <span style={muted}>{l.reason}</span>
                 <p className="text-xs" style={muted}>
                   {[
@@ -388,9 +466,16 @@ function Lines({ people }: { people: PersonView[] }) {
                   ].join(" · ")}
                 </p>
               </div>
-              <button type="button" className="btn-ghost" onClick={() => void remove(l)}>
-                {t("lineRemove")}
-              </button>
+              <div className="flex shrink-0 gap-2">
+                {l.holds && l.review && (
+                  <button type="button" className="btn-ghost" onClick={() => void keep(l.id)}>
+                    {t("lineKeep")}
+                  </button>
+                )}
+                <button type="button" className="btn-ghost" onClick={() => void remove(l)}>
+                  {t("lineRemove")}
+                </button>
+              </div>
             </li>
           ))}
         </ul>

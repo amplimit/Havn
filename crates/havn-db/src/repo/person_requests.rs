@@ -204,11 +204,14 @@ pub struct Line {
     pub ends_at: Option<String>,
     /// Not ended.
     pub holds: bool,
+    /// One of the two joined or left a team since it was drawn or kept.
+    pub review: bool,
 }
 
 const LINE: &str = "SELECT l.id, l.from_user_id, f.display_name AS from_name, l.to_user_id, \
      t.display_name AS to_name, l.both_ways, l.reason, b.display_name AS made_by, l.made_at, \
-     l.ends_at, (l.ends_at IS NULL OR l.ends_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) AS holds \
+     l.ends_at, (l.ends_at IS NULL OR l.ends_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) AS holds, \
+     l.review \
      FROM reach_lines l JOIN users f ON f.id = l.from_user_id JOIN users t ON t.id = l.to_user_id \
      LEFT JOIN users b ON b.id = l.made_by";
 
@@ -264,6 +267,23 @@ pub async fn remove_line(pool: &SqlitePool, id: &str) -> Result<Option<Line>> {
             .await?;
     }
     Ok(line)
+}
+
+/// Keep line `id`, up for review, as it is: whether it was up for review,
+/// or none if there is no such line.
+pub async fn keep_line(pool: &SqlitePool, id: &str) -> Result<Option<bool>> {
+    let done = sqlx::query("UPDATE reach_lines SET review = 0 WHERE id = ?1 AND review = 1")
+        .bind(id)
+        .execute(pool)
+        .await?;
+    if done.rows_affected() == 1 {
+        return Ok(Some(true));
+    }
+    let there: Option<i64> = sqlx::query_scalar("SELECT 1 FROM reach_lines WHERE id = ?1")
+        .bind(id)
+        .fetch_optional(pool)
+        .await?;
+    Ok(there.map(|_| false))
 }
 
 /// Every line, those that hold first, the latest first.
@@ -1027,7 +1047,7 @@ mod tests {
         .id
     }
 
-    async fn team(pool: &SqlitePool, name: &str, people: &[UserId]) {
+    async fn team(pool: &SqlitePool, name: &str, people: &[UserId]) -> havn_core::TeamId {
         let team = teams::create(pool, NewTeam { name }).await.expect("team");
         let role = roles::create(
             pool,
@@ -1044,6 +1064,114 @@ mod tests {
                 .await
                 .expect("member");
         }
+        team.id
+    }
+
+    #[tokio::test]
+    async fn leads_make_the_tree_and_a_team_changed_puts_lines_up_for_review() {
+        let pool = connect_in_memory().await.expect("pool");
+        let (ada, bob, cyd, dan) = (
+            person(&pool, "ada").await,
+            person(&pool, "bob").await,
+            person(&pool, "cyd").await,
+            person(&pool, "dan").await,
+        );
+        let board = team(&pool, "board", &[ada, bob]).await;
+        let sales = team(&pool, "sales", &[bob, cyd]).await;
+        let finance = team(&pool, "finance", &[dan]).await;
+        // The lead is one of the team's people.
+        assert!(!teams::set_lead(&pool, sales, Some(dan)).await.unwrap());
+        assert!(teams::set_lead(&pool, sales, Some(bob)).await.unwrap());
+        assert!(teams::set_lead(&pool, board, Some(ada)).await.unwrap());
+        assert!(
+            !teams::set_lead(&pool, havn_core::TeamId::new(), None)
+                .await
+                .unwrap()
+        );
+        let tree = teams::tree(&pool).await.unwrap();
+        let of = |id: havn_core::TeamId| {
+            tree.iter()
+                .find(|t| t.id == id.to_string())
+                .expect("team")
+                .clone()
+        };
+        // Bob leads sales and is on the board: sales is under the board.
+        assert_eq!(of(sales).under, [board.to_string()]);
+        assert_eq!(of(sales).lead, Some((bob.to_string(), "bob".to_string())));
+        assert!(of(board).under.is_empty(), "Ada is in no other team");
+        assert_eq!(of(finance).lead, None);
+        assert_eq!(of(sales).people.len(), 2);
+        // A line between Cyd and Dan; it holds as drawn.
+        let line = add_line(
+            &pool,
+            NewLine {
+                from: cyd,
+                to: dan,
+                both_ways: false,
+                reason: "the audit",
+                made_by: None,
+                ends_at: None,
+                at: "2026-12-16T00:00:00.000Z",
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let review = async || lines(&pool).await.unwrap()[0].review;
+        assert!(!review().await);
+        // Dan joins the board: up for review; kept, it is not any more.
+        let role = roles::create(
+            &pool,
+            NewRole {
+                team_id: Some(board),
+                name: "guest",
+                policy: &havn_core::Policy::default(),
+            },
+        )
+        .await
+        .unwrap();
+        team_memberships::add(&pool, dan, board, role.id)
+            .await
+            .unwrap();
+        assert!(review().await);
+        assert_eq!(keep_line(&pool, &line).await.unwrap(), Some(true));
+        assert!(!review().await);
+        assert_eq!(keep_line(&pool, &line).await.unwrap(), Some(false));
+        assert_eq!(keep_line(&pool, "no-such-line").await.unwrap(), None);
+        // Bob leaves sales: no lead there any more, and no tree under it.
+        team_memberships::remove(&pool, bob, sales).await.unwrap();
+        let tree = teams::tree(&pool).await.unwrap();
+        let sales_now = tree.iter().find(|t| t.id == sales.to_string()).unwrap();
+        assert_eq!((sales_now.lead.clone(), sales_now.under.len()), (None, 0));
+        assert!(!review().await, "Bob is on neither end");
+        // Cyd leaves sales: the line is up for review again.
+        team_memberships::remove(&pool, cyd, sales).await.unwrap();
+        assert!(review().await);
+        // Who left is not in the tree.
+        assert!(teams::set_lead(&pool, board, Some(bob)).await.unwrap());
+        logins::set_disabled(&pool, bob, true, false).await.unwrap();
+        let tree = teams::tree(&pool).await.unwrap();
+        let board_now = tree.iter().find(|t| t.id == board.to_string()).unwrap();
+        assert_eq!((board_now.lead.clone(), board_now.people.len()), (None, 2));
+        let board_team = teams::find_by_id(&pool, board).await.unwrap().unwrap();
+        assert_eq!(board_team.lead, None, "nor leads it, back");
+        logins::set_disabled(&pool, bob, false, false)
+            .await
+            .unwrap();
+        logins::set_disabled(&pool, bob, true, false).await.unwrap();
+        assert!(
+            !teams::set_lead(&pool, board, Some(bob)).await.unwrap(),
+            "not someone who left"
+        );
+        // An ended line is not up for review.
+        assert_eq!(keep_line(&pool, &line).await.unwrap(), Some(true));
+        sqlx::query("UPDATE reach_lines SET ends_at = '2000-01-01T00:00:00.000Z' WHERE id = ?1")
+            .bind(&line)
+            .execute(&pool)
+            .await
+            .unwrap();
+        team_memberships::remove(&pool, dan, board).await.unwrap();
+        assert!(!review().await);
     }
 
     #[tokio::test]
