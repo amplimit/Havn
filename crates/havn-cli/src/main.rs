@@ -406,6 +406,17 @@ enum TeamAction {
         /// Team id (UUID v7).
         team: String,
     },
+    /// Name one of a team's people its lead, which puts the team under the
+    /// others the lead is in; `--none` for no lead (issue #459).
+    Lead {
+        /// Team id (UUID v7).
+        team: String,
+        /// The name they sign in with, or their user id.
+        #[arg(required_unless_present = "none")]
+        user: Option<String>,
+        #[arg(long, conflicts_with = "user")]
+        none: bool,
+    },
     /// Let everyone reach the people of a team (accounting, IT), or, with
     /// `--off`, only its own people again (issue #459).
     Open {
@@ -438,6 +449,11 @@ enum LineAction {
     List,
     /// Take a line away: what the teams say holds again.
     Remove {
+        /// The line's id, as `list` shows it.
+        id: String,
+    },
+    /// Keep a line up for review, after one of the two joined or left a team.
+    Keep {
         /// The line's id, as `list` shows it.
         id: String,
     },
@@ -708,6 +724,11 @@ async fn run_team(action: TeamAction) -> anyhow::Result<()> {
         TeamAction::RemoveMember { team: t, user } => team::remove_member(&t, &user).await,
         TeamAction::ListMembers { team: t } => team::list_members(&t).await,
         TeamAction::Open { team: t, off } => login::open_team(&t, !off).await,
+        TeamAction::Lead {
+            team: t,
+            user,
+            none: _,
+        } => login::lead_team(&t, user.as_deref()).await,
     }
 }
 
@@ -753,6 +774,7 @@ async fn run_user(action: UserAction) -> anyhow::Result<()> {
             } => login::add_line(&from, &to, &reason, both, days).await,
             LineAction::List => login::list_lines().await,
             LineAction::Remove { id } => login::remove_line(&id).await,
+            LineAction::Keep { id } => login::keep_line(&id).await,
         },
         UserAction::Add {
             id,

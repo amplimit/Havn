@@ -546,6 +546,11 @@ pub async fn set_disabled(
             .bind(user.to_string())
             .execute(pool)
             .await?;
+        // And leads no team: back, they are named again if wanted.
+        sqlx::query("UPDATE teams SET lead_user_id = NULL WHERE lead_user_id = ?1")
+            .bind(user.to_string())
+            .execute(pool)
+            .await?;
     }
     Ok(())
 }

@@ -88,6 +88,15 @@ pub async fn list() -> anyhow::Result<()> {
             t.created_at,
             if t.open_to_all { "  open to all" } else { "" }
         );
+        if let Some(lead) = &t.lead {
+            let name = match lead.parse() {
+                Ok(id) => havn_db::repo::users::find_by_id(&pool, id)
+                    .await?
+                    .map(|u| u.display_name),
+                Err(_) => None,
+            };
+            println!("    lead {}  {lead}", name.as_deref().unwrap_or("-"));
+        }
     }
     Ok(())
 }

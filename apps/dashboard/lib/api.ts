@@ -197,6 +197,18 @@ export type LineView = {
   made_at: string;
   ends_at: string | null;
   holds: boolean;
+  /** One of the two joined or left a team since: keep it or take it away. */
+  review: boolean;
+};
+
+/** A team in the tree of teams (issue #459): under those its lead is in. */
+export type TreeTeamView = {
+  id: string;
+  name: string;
+  open_to_all: boolean;
+  lead: { id: string; name: string } | null;
+  people: { id: string; name: string }[];
+  under: string[];
 };
 
 /** Someone with an account; times in Unix seconds. */
@@ -1342,11 +1354,12 @@ export const api = {
     /** Whom someone reaches and who reaches them, with why (issue #459). */
     personReach: (id: string) => request<PersonReachView>(`/people/${id}/reach`),
     lines: () => request<LineView[]>("/people/lines"),
-    /** Every team, and whether everyone reaches its people (the operator's). */
-    allTeams: () => request<{ id: string; name: string; open_to_all: boolean }[]>("/people/teams"),
     addLine: (body: { from: string; to: string; both_ways: boolean; reason: string; days: number }) =>
       request<{ id: string }>("/people/lines", { method: "POST", body: JSON.stringify(body) }),
     removeLine: (id: string) => request<void>(`/people/lines/${id}`, { method: "DELETE" }),
+    keepLine: (id: string) => request<void>(`/people/lines/${id}/keep`, { method: "POST" }),
+    /** The teams as a tree, each with its lead and people (the operator's). */
+    tree: () => request<TreeTeamView[]>("/people/tree"),
     setReach: (id: string, by_list: boolean, allowed: string[]) =>
       request<void>(`/people/${id}/reach`, { method: "PUT", body: JSON.stringify({ by_list, allowed }) }),
   },
@@ -1972,6 +1985,9 @@ export const api = {
     /** Let everyone reach its people, or only its own (the operator's). */
     setOpen: (id: string, open: boolean) =>
       request<void>(`/teams/${id}/open`, { method: "PUT", body: JSON.stringify({ open }) }),
+    /** Which of its people leads a team, or none (the operator's). */
+    setLead: (id: string, user: string | null) =>
+      request<void>(`/teams/${id}/lead`, { method: "PUT", body: JSON.stringify({ user }) }),
     rename: (id: string, name: string) =>
       request<TeamView>(`/teams/${id}`, {
         method: "PATCH",

@@ -7,7 +7,7 @@
 //! without orphaned rows.
 
 use chrono::{DateTime, Utc};
-use havn_core::TeamId;
+use havn_core::{TeamId, UserId};
 use sqlx::SqlitePool;
 
 use crate::repo::parse_db_uuid;
@@ -20,6 +20,8 @@ pub struct Team {
     pub created_at: DateTime<Utc>,
     /// Everyone reaches its people (issue #459): accounting, IT.
     pub open_to_all: bool,
+    /// One of its people who leads it (issue #459).
+    pub lead: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -39,7 +41,7 @@ pub async fn create(pool: &SqlitePool, new: NewTeam<'_>) -> Result<Team> {
 
 pub async fn find_by_id(pool: &SqlitePool, id: TeamId) -> Result<Option<Team>> {
     let row: Option<TeamRow> = sqlx::query_as::<_, TeamRow>(
-        "SELECT id, name, created_at, open_to_all FROM teams WHERE id = ?1",
+        "SELECT id, name, created_at, open_to_all, lead_user_id FROM teams WHERE id = ?1",
     )
     .bind(id.to_string())
     .fetch_optional(pool)
@@ -51,7 +53,7 @@ pub async fn find_by_id(pool: &SqlitePool, id: TeamId) -> Result<Option<Team>> {
 /// landing page; small enough that pagination isn't worth it.
 pub async fn list_all(pool: &SqlitePool) -> Result<Vec<Team>> {
     let rows: Vec<TeamRow> = sqlx::query_as::<_, TeamRow>(
-        "SELECT id, name, created_at, open_to_all FROM teams ORDER BY created_at",
+        "SELECT id, name, created_at, open_to_all, lead_user_id FROM teams ORDER BY created_at",
     )
     .fetch_all(pool)
     .await?;
@@ -81,6 +83,85 @@ pub async fn set_open(pool: &SqlitePool, id: TeamId, open: bool) -> Result<bool>
     Ok(res.rows_affected() == 1)
 }
 
+/// Make `lead`, one of team `id`'s people who has not left, its lead, or
+/// none: whether it is a team and they are in it.
+pub async fn set_lead(pool: &SqlitePool, id: TeamId, lead: Option<UserId>) -> Result<bool> {
+    let res = sqlx::query(
+        "UPDATE teams SET lead_user_id = ?2 WHERE id = ?1 AND (?2 IS NULL OR EXISTS \
+         (SELECT 1 FROM team_memberships m JOIN users u ON u.id = m.user_id \
+         WHERE m.team_id = ?1 AND m.user_id = ?2 AND u.disabled_at IS NULL))",
+    )
+    .bind(id.to_string())
+    .bind(lead.map(|l| l.to_string()))
+    .execute(pool)
+    .await?;
+    Ok(res.rows_affected() == 1)
+}
+
+/// A team as the tree of teams has it (issue #459).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TreeTeam {
+    pub id: String,
+    pub name: String,
+    pub open_to_all: bool,
+    /// Its lead, id and name.
+    pub lead: Option<(String, String)>,
+    /// Its people who are there, id and name.
+    pub people: Vec<(String, String)>,
+    /// The teams its lead is in besides: those it is under.
+    pub under: Vec<String>,
+}
+
+/// The teams as a tree: each with its lead and people, and the teams it is
+/// under, which its lead is in. The teams say it all; nothing is kept of it.
+pub async fn tree(pool: &SqlitePool) -> Result<Vec<TreeTeam>> {
+    let teams = list_all(pool).await?;
+    let members: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT m.team_id, u.id, u.display_name FROM team_memberships m \
+         JOIN users u ON u.id = m.user_id WHERE u.disabled_at IS NULL \
+         ORDER BY u.display_name, u.id",
+    )
+    .fetch_all(pool)
+    .await?;
+    let mut out: Vec<TreeTeam> = teams
+        .iter()
+        .map(|t| {
+            let id = t.id.to_string();
+            let people: Vec<(String, String)> = members
+                .iter()
+                .filter(|(team, _, _)| *team == id)
+                .map(|(_, user, name)| (user.clone(), name.clone()))
+                .collect();
+            let lead = t
+                .lead
+                .as_ref()
+                .and_then(|l| people.iter().find(|(user, _)| user == l).cloned());
+            TreeTeam {
+                id,
+                name: t.name.clone(),
+                open_to_all: t.open_to_all,
+                lead,
+                people,
+                under: Vec::new(),
+            }
+        })
+        .collect();
+    let leads: Vec<(usize, String)> = out
+        .iter()
+        .enumerate()
+        .filter_map(|(at, t)| t.lead.as_ref().map(|(lead, _)| (at, lead.clone())))
+        .collect();
+    for (at, lead) in leads {
+        let mine = out[at].id.clone();
+        out[at].under = members
+            .iter()
+            .filter(|(team, user, _)| *user == lead && *team != mine)
+            .map(|(team, _, _)| team.clone())
+            .collect();
+    }
+    Ok(out)
+}
+
 /// Hard-delete. Cascades through `roles` and `team_memberships`, sets
 /// `agents.team_id`/`audit_log.team_id` to NULL, and
 /// deletes the team's credentials (a trigger of migration 0032, as
@@ -103,6 +184,7 @@ struct TeamRow {
     name: String,
     created_at: DateTime<Utc>,
     open_to_all: bool,
+    lead_user_id: Option<String>,
 }
 
 impl TryFrom<TeamRow> for Team {
@@ -113,6 +195,7 @@ impl TryFrom<TeamRow> for Team {
             name: r.name,
             created_at: r.created_at,
             open_to_all: r.open_to_all,
+            lead: r.lead_user_id,
         })
     }
 }

@@ -691,6 +691,8 @@ pub struct LineView {
     pub made_at: String,
     pub ends_at: Option<String>,
     pub holds: bool,
+    /// One of the two joined or left a team since: keep it or take it away.
+    pub review: bool,
 }
 
 impl From<havn_db::repo::person_requests::Line> for LineView {
@@ -707,6 +709,7 @@ impl From<havn_db::repo::person_requests::Line> for LineView {
             made_at: l.made_at,
             ends_at: l.ends_at,
             holds: l.holds,
+            review: l.review,
         }
     }
 }
@@ -822,6 +825,112 @@ pub async fn remove_line(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// `POST /people/lines/{id}/keep`: a line up for review stays as it is.
+pub async fn keep_line(
+    State(state): State<AppState>,
+    user: AuthedUser,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    user.must_operate(PEOPLE)?;
+    match havn_db::repo::person_requests::keep_line(&state.db, &id).await? {
+        None => return Err(ApiError::NotFound),
+        Some(true) => {
+            audit::record_user_action(&state.db, user.id, "user.line.kept", json!({ "line": id }))
+                .await;
+        }
+        // Not up for review: nothing to keep.
+        Some(false) => {}
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// A team in the tree of teams (issue #459).
+#[derive(Debug, Serialize)]
+pub struct TreeTeamView {
+    pub id: String,
+    pub name: String,
+    pub open_to_all: bool,
+    pub lead: Option<TreePerson>,
+    pub people: Vec<TreePerson>,
+    /// The teams it is under: those its lead is in.
+    pub under: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct TreePerson {
+    pub id: String,
+    pub name: String,
+}
+
+/// `GET /people/tree`: the teams as a tree, each with its lead and people.
+pub async fn tree(
+    State(state): State<AppState>,
+    user: AuthedUser,
+) -> Result<Json<Vec<TreeTeamView>>, ApiError> {
+    user.must_operate(PEOPLE)?;
+    let person = |(id, name): (String, String)| TreePerson { id, name };
+    Ok(Json(
+        havn_db::repo::teams::tree(&state.db)
+            .await?
+            .into_iter()
+            .map(|t| TreeTeamView {
+                id: t.id,
+                name: t.name,
+                open_to_all: t.open_to_all,
+                lead: t.lead.map(person),
+                people: t.people.into_iter().map(person).collect(),
+                under: t.under,
+            })
+            .collect(),
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LeadPut {
+    /// One of the team's people; none for no lead.
+    #[serde(default)]
+    pub user: Option<String>,
+}
+
+/// `PUT /teams/{id}/lead`: who of its people leads a team, which puts the
+/// team under the others its lead is in (issue #459).
+pub async fn team_lead(
+    State(state): State<AppState>,
+    user: AuthedUser,
+    Path(id): Path<String>,
+    Json(req): Json<LeadPut>,
+) -> Result<StatusCode, ApiError> {
+    user.must_operate("naming a team's lead")?;
+    let team = havn_core::TeamId::from_str(&id).map_err(|_| ApiError::NotFound)?;
+    let lead = match req.user.as_deref() {
+        Some(one) => Some(
+            UserId::from_str(one)
+                .map_err(|_| ApiError::BadRequest(format!("{one:?} is not a user id")))?,
+        ),
+        None => None,
+    };
+    if !havn_db::repo::teams::set_lead(&state.db, team, lead).await? {
+        if havn_db::repo::teams::find_by_id(&state.db, team)
+            .await?
+            .is_none()
+        {
+            return Err(ApiError::NotFound);
+        }
+        return Err(ApiError::Conflict(
+            "the lead is one of the team's people who has not left".into(),
+        ));
+    }
+    audit::record_user_action(
+        &state.db,
+        user.id,
+        "team.lead_set",
+        json!({ "team_id": id, "lead": req.user }),
+    )
+    .await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// Someone one reaches, or who reaches one, and why.
 #[derive(Debug, Serialize)]
 pub struct ReachedView {
@@ -881,34 +990,6 @@ pub async fn person_reach(
         reaches,
         reached_by,
     }))
-}
-
-/// A team as the operator sees it among all.
-#[derive(Debug, Serialize)]
-pub struct OpenTeamView {
-    pub id: String,
-    pub name: String,
-    pub open_to_all: bool,
-}
-
-/// `GET /people/teams`: every team, and whether everyone reaches its
-/// people: the operator's, who need not be in them.
-pub async fn all_teams(
-    State(state): State<AppState>,
-    user: AuthedUser,
-) -> Result<Json<Vec<OpenTeamView>>, ApiError> {
-    user.must_operate(PEOPLE)?;
-    Ok(Json(
-        havn_db::repo::teams::list_all(&state.db)
-            .await?
-            .into_iter()
-            .map(|t| OpenTeamView {
-                id: t.id.to_string(),
-                name: t.name,
-                open_to_all: t.open_to_all,
-            })
-            .collect(),
-    ))
 }
 
 #[derive(Debug, Deserialize)]
@@ -1694,12 +1775,43 @@ mod tests {
         assert_eq!(seen.reached_by.len(), 1);
         assert_eq!(seen.reached_by[0].line.as_deref(), Some("the audit"));
         assert_eq!(seen.reached_by[0].line_by.as_deref(), Some("ada"));
-        remove_line(
-            State(state.clone()),
-            ada.clone(),
-            Path(drawn["id"].as_str().expect("id").to_string()),
-        )
-        .await
-        .expect("removed");
+        let id = drawn["id"].as_str().expect("id").to_string();
+        assert!(matches!(
+            keep_line(State(state.clone()), cyd.clone(), Path(id.clone())).await,
+            Err(ApiError::Forbidden(_))
+        ));
+        keep_line(State(state.clone()), ada.clone(), Path(id.clone()))
+            .await
+            .expect("kept");
+        remove_line(State(state.clone()), ada.clone(), Path(id.clone()))
+            .await
+            .expect("removed");
+        assert!(matches!(
+            keep_line(State(state.clone()), ada.clone(), Path(id)).await,
+            Err(ApiError::NotFound)
+        ));
+        // The tree and the leads are the operator's.
+        assert!(matches!(
+            tree(State(state.clone()), cyd.clone()).await,
+            Err(ApiError::Forbidden(_))
+        ));
+        let Json(teams) = tree(State(state.clone()), ada.clone()).await.expect("tree");
+        assert!(teams.iter().all(|t| t.lead.is_none()));
+        let lead = |who: &AuthedUser, team: String| {
+            team_lead(
+                State(state.clone()),
+                who.clone(),
+                Path(team),
+                Json(LeadPut {
+                    user: Some(bob.id.to_string()),
+                }),
+            )
+        };
+        let nowhere = havn_core::TeamId::new().to_string();
+        assert!(matches!(
+            lead(&cyd, nowhere.clone()).await,
+            Err(ApiError::Forbidden(_))
+        ));
+        assert!(matches!(lead(&ada, nowhere).await, Err(ApiError::NotFound)));
     }
 }

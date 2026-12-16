@@ -1080,7 +1080,9 @@ fn management() -> Router<AppState> {
             get(api::login::lines).post(api::login::add_line),
         )
         .route("/people/lines/{id}", delete(api::login::remove_line))
-        .route("/people/teams", get(api::login::all_teams))
+        .route("/people/tree", get(api::login::tree))
+        .route("/people/lines/{id}/keep", post(api::login::keep_line))
+        .route("/teams/{id}/lead", put(api::login::team_lead))
         .route("/teams/{id}/open", put(api::login::team_open))
         .route(
             "/me/domains",
