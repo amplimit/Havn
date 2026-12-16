@@ -20,8 +20,20 @@ pub struct Contact {
     pub display_name: String,
     /// What they sign in with.
     pub name: Option<String>,
-    /// The teams they share with who asks.
+    /// The teams they share with who asks, and those open to all they are in.
     pub teams: Vec<String>,
+    /// Reached by a line (issue #459): why, by whom, until when.
+    pub line: Option<LineWhy>,
+}
+
+/// What a line someone is reached by says of itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LineWhy {
+    pub reason: String,
+    /// Who drew it, while they are there.
+    pub by: Option<String>,
+    /// When it ends; `None` for never.
+    pub until: Option<String>,
 }
 
 /// The people `user` can ask: those in a team with them, who did not leave,
@@ -64,6 +76,7 @@ pub async fn teammates(pool: &SqlitePool, user: UserId) -> Result<Vec<(Contact, 
                     display_name,
                     name,
                     teams: vec![team],
+                    line: None,
                 },
                 has_agent,
             )),
@@ -82,11 +95,297 @@ pub async fn reachable(pool: &SqlitePool, user: UserId) -> Result<Vec<(Contact, 
     .bind(user.to_string())
     .fetch_all(pool)
     .await?;
-    Ok(teammates(pool, user)
-        .await?
+    let mut found = teammates(pool, user).await?;
+    // Beyond the teams (issue #459): the people of teams open to all, and
+    // lines from `user`.
+    type Row = (
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        bool,
+    );
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT u.id, u.display_name, u.external_id, t.name, NULL, NULL, NULL, \
+                    EXISTS (SELECT 1 FROM agents a WHERE a.owner_id = u.id) \
+             FROM teams t JOIN team_memberships m ON m.team_id = t.id \
+             JOIN users u ON u.id = m.user_id JOIN users me ON me.id = ?1 \
+             WHERE t.open_to_all = 1 AND u.id <> ?1 AND u.disabled_at IS NULL \
+               AND me.disabled_at IS NULL \
+             UNION ALL \
+             SELECT u.id, u.display_name, u.external_id, NULL, l.reason, b.display_name, \
+                    l.ends_at, EXISTS (SELECT 1 FROM agents a WHERE a.owner_id = u.id) \
+             FROM reach_lines l LEFT JOIN users b ON b.id = l.made_by \
+             JOIN users u ON u.id = CASE WHEN l.from_user_id = ?1 \
+                                         THEN l.to_user_id ELSE l.from_user_id END \
+             JOIN users me ON me.id = ?1 \
+             WHERE (l.from_user_id = ?1 OR (l.both_ways = 1 AND l.to_user_id = ?1)) \
+               AND (l.ends_at IS NULL OR l.ends_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) \
+               AND u.disabled_at IS NULL AND me.disabled_at IS NULL",
+    )
+    .bind(user.to_string())
+    .fetch_all(pool)
+    .await?;
+    for (id, display_name, name, team, reason, by, until, has_agent) in rows {
+        let id = UserId::from_uuid(parse_db_uuid(&id, "users.id")?);
+        let at = match found.iter().position(|(c, _)| c.id == id) {
+            Some(at) => at,
+            None => {
+                found.push((
+                    Contact {
+                        id,
+                        display_name,
+                        name,
+                        teams: Vec::new(),
+                        line: None,
+                    },
+                    has_agent,
+                ));
+                found.len() - 1
+            }
+        };
+        let contact = &mut found[at].0;
+        if let Some(team) = team.filter(|t| !contact.teams.contains(t)) {
+            contact.teams.push(team);
+        }
+        if let Some(reason) = reason {
+            contact.line = Some(LineWhy { reason, by, until });
+        }
+    }
+    found.sort_by(|(a, _), (b, _)| {
+        (a.display_name.as_str(), a.id.to_string())
+            .cmp(&(b.display_name.as_str(), b.id.to_string()))
+    });
+    Ok(found
         .into_iter()
         .filter(|(c, _)| !closed.contains(&c.id.to_string()))
         .collect())
+}
+
+/// Whether `one` and `other` are related at all, either way: a team
+/// together, either in a team open to all, or a line between them; and
+/// neither left. What one asked comes back to them as long as they are.
+/// Not a reason to reach someone by itself: whom one reaches is
+/// [`reachable`]'s.
+pub async fn related(pool: &SqlitePool, one: UserId, other: UserId) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT (SELECT COUNT(*) FROM users WHERE id IN (?1, ?2) AND disabled_at IS NULL) = 2 \
+         AND (EXISTS (SELECT 1 FROM team_memberships x JOIN team_memberships y \
+                      ON x.team_id = y.team_id WHERE x.user_id = ?1 AND y.user_id = ?2) \
+           OR EXISTS (SELECT 1 FROM team_memberships m JOIN teams t ON t.id = m.team_id \
+                      WHERE t.open_to_all = 1 AND m.user_id IN (?1, ?2)) \
+           OR EXISTS (SELECT 1 FROM reach_lines l \
+                      WHERE ((l.from_user_id = ?1 AND l.to_user_id = ?2) \
+                          OR (l.from_user_id = ?2 AND l.to_user_id = ?1)) \
+                        AND (l.ends_at IS NULL \
+                             OR l.ends_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))))",
+    )
+    .bind(one.to_string())
+    .bind(other.to_string())
+    .fetch_one(pool)
+    .await?)
+}
+
+/// A line between two people, beside the teams (issue #459).
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct Line {
+    pub id: String,
+    pub from_user_id: String,
+    pub from_name: String,
+    pub to_user_id: String,
+    pub to_name: String,
+    pub both_ways: bool,
+    pub reason: String,
+    pub made_by: Option<String>,
+    pub made_at: String,
+    pub ends_at: Option<String>,
+    /// Not ended.
+    pub holds: bool,
+}
+
+const LINE: &str = "SELECT l.id, l.from_user_id, f.display_name AS from_name, l.to_user_id, \
+     t.display_name AS to_name, l.both_ways, l.reason, b.display_name AS made_by, l.made_at, \
+     l.ends_at, (l.ends_at IS NULL OR l.ends_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) AS holds \
+     FROM reach_lines l JOIN users f ON f.id = l.from_user_id JOIN users t ON t.id = l.to_user_id \
+     LEFT JOIN users b ON b.id = l.made_by";
+
+/// What a line is made of.
+#[derive(Debug, Clone)]
+pub struct NewLine<'a> {
+    pub from: UserId,
+    pub to: UserId,
+    pub both_ways: bool,
+    pub reason: &'a str,
+    pub made_by: Option<UserId>,
+    /// When it ends; `None` for never.
+    pub ends_at: Option<&'a str>,
+    pub at: &'a str,
+}
+
+/// Draw a line: its id, or `None` when the two are one, or not both there.
+pub async fn add_line(pool: &SqlitePool, new: NewLine<'_>) -> Result<Option<String>> {
+    if new.from == new.to {
+        return Ok(None);
+    }
+    let id = Uuid::now_v7().to_string();
+    let done = sqlx::query(
+        "INSERT INTO reach_lines (id, from_user_id, to_user_id, both_ways, reason, made_by, \
+         made_at, ends_at, reminded) \
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, \
+                ?8 IS NOT NULL AND ?8 <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+3 days') \
+         WHERE (SELECT COUNT(*) FROM users WHERE id IN (?2, ?3) AND disabled_at IS NULL) = 2",
+    )
+    .bind(&id)
+    .bind(new.from.to_string())
+    .bind(new.to.to_string())
+    .bind(new.both_ways)
+    .bind(new.reason)
+    .bind(new.made_by.map(|u| u.to_string()))
+    .bind(new.at)
+    .bind(new.ends_at)
+    .execute(pool)
+    .await?;
+    Ok((done.rows_affected() == 1).then_some(id))
+}
+
+/// Take line `id` away: what it was, when there was one.
+pub async fn remove_line(pool: &SqlitePool, id: &str) -> Result<Option<Line>> {
+    let line: Option<Line> = sqlx::query_as(sqlx::AssertSqlSafe(format!("{LINE} WHERE l.id = ?1")))
+        .bind(id)
+        .fetch_optional(pool)
+        .await?;
+    if line.is_some() {
+        sqlx::query("DELETE FROM reach_lines WHERE id = ?1")
+            .bind(id)
+            .execute(pool)
+            .await?;
+    }
+    Ok(line)
+}
+
+/// Every line, those that hold first, the latest first.
+pub async fn lines(pool: &SqlitePool) -> Result<Vec<Line>> {
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "{LINE} ORDER BY holds DESC, l.made_at DESC, l.id DESC"
+    )))
+    .fetch_all(pool)
+    .await?)
+}
+
+/// The lines that hold and end by `before`, not reminded of yet.
+pub async fn lines_ending(pool: &SqlitePool, before: &str) -> Result<Vec<Line>> {
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "{LINE} WHERE l.reminded = 0 AND l.ends_at IS NOT NULL AND l.ends_at <= ?1 \
+         AND l.ends_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')"
+    )))
+    .bind(before)
+    .fetch_all(pool)
+    .await?)
+}
+
+/// Keep that line `id`'s end was told of: whether it was not before.
+pub async fn line_reminded(pool: &SqlitePool, id: &str) -> Result<bool> {
+    let done = sqlx::query("UPDATE reach_lines SET reminded = 1 WHERE id = ?1 AND reminded = 0")
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(done.rows_affected() == 1)
+}
+
+/// Where `id` is among `found`, added when it is not.
+fn add(found: &mut Vec<Contact>, id: UserId, display_name: String, name: Option<String>) -> usize {
+    match found.iter().position(|c| c.id == id) {
+        Some(at) => at,
+        None => {
+            found.push(Contact {
+                id,
+                display_name,
+                name,
+                teams: Vec::new(),
+                line: None,
+            });
+            found.len() - 1
+        }
+    }
+}
+
+/// Who reaches `user`, as each reaches them: the people of a team with
+/// them, everyone when a team of theirs is open to all, the lines to them;
+/// none who left, and only those on their list when they are reached by
+/// one. In a few looks, not one for each person.
+pub async fn reached_by(pool: &SqlitePool, user: UserId) -> Result<Vec<Contact>> {
+    let me = user.to_string();
+    let mut found: Vec<Contact> = teammates(pool, user)
+        .await?
+        .into_iter()
+        .map(|(c, _)| c)
+        .collect();
+    let open: Vec<String> = sqlx::query_scalar(
+        "SELECT t.name FROM teams t JOIN team_memberships m ON m.team_id = t.id \
+         JOIN users me ON me.id = m.user_id \
+         WHERE m.user_id = ?1 AND t.open_to_all = 1 AND me.disabled_at IS NULL ORDER BY t.name",
+    )
+    .bind(&me)
+    .fetch_all(pool)
+    .await?;
+    if !open.is_empty() {
+        let everyone: Vec<(String, String, Option<String>)> = sqlx::query_as(
+            "SELECT id, display_name, external_id FROM users \
+             WHERE id <> ?1 AND disabled_at IS NULL",
+        )
+        .bind(&me)
+        .fetch_all(pool)
+        .await?;
+        let mut at_all = Vec::new();
+        for (id, display_name, name) in everyone {
+            let id = UserId::from_uuid(parse_db_uuid(&id, "users.id")?);
+            at_all.push(add(&mut found, id, display_name, name));
+        }
+        for at in at_all {
+            for team in &open {
+                if !found[at].teams.contains(team) {
+                    found[at].teams.push(team.clone());
+                }
+            }
+        }
+    }
+    let lines: Vec<(
+        String,
+        String,
+        Option<String>,
+        String,
+        Option<String>,
+        Option<String>,
+    )> = sqlx::query_as(
+        "SELECT u.id, u.display_name, u.external_id, l.reason, b.display_name, l.ends_at \
+             FROM reach_lines l \
+             JOIN users u ON u.id = CASE WHEN l.to_user_id = ?1 \
+                                         THEN l.from_user_id ELSE l.to_user_id END \
+             LEFT JOIN users b ON b.id = l.made_by JOIN users me ON me.id = ?1 \
+             WHERE (l.to_user_id = ?1 OR (l.both_ways = 1 AND l.from_user_id = ?1)) \
+               AND (l.ends_at IS NULL OR l.ends_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) \
+               AND u.disabled_at IS NULL AND me.disabled_at IS NULL",
+    )
+    .bind(&me)
+    .fetch_all(pool)
+    .await?;
+    for (id, display_name, name, reason, by, until) in lines {
+        let id = UserId::from_uuid(parse_db_uuid(&id, "users.id")?);
+        let at = add(&mut found, id, display_name, name);
+        found[at].line = Some(LineWhy { reason, by, until });
+    }
+    let list = reach_list(pool, user).await?;
+    if list.by_list {
+        found.retain(|c| list.allowed.contains(&c.id));
+    }
+    found.sort_by(|a, b| {
+        (a.display_name.as_str(), a.id.to_string())
+            .cmp(&(b.display_name.as_str(), b.id.to_string()))
+    });
+    Ok(found)
 }
 
 /// Who may reach someone: whether only those on their list, and the list.
@@ -774,10 +1073,203 @@ mod tests {
                 display_name: "bob".into(),
                 name: Some("bob".into()),
                 teams: vec!["board".into(), "sales".into()],
+                line: None,
             }],
             "not one of no shared team, without an agent, or who left"
         );
         assert!(contacts(&pool, cyd).await.expect("contacts").is_empty());
+    }
+
+    #[tokio::test]
+    async fn open_teams_and_lines_reach_beyond_the_teams() {
+        let pool = connect_in_memory().await.expect("pool");
+        let (ada, bob, cyd, dan) = (
+            person(&pool, "ada").await,
+            person(&pool, "bob").await,
+            person(&pool, "cyd").await,
+            person(&pool, "dan").await,
+        );
+        team(&pool, "sales", &[ada, bob]).await;
+        team(&pool, "finance", &[cyd]).await;
+        let ids = async |from: UserId| -> Vec<UserId> {
+            reachable(&pool, from)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|(c, _)| c.id)
+                .collect()
+        };
+        assert_eq!(ids(ada).await, [bob]);
+        assert!(!related(&pool, ada, cyd).await.unwrap());
+        // Finance open to all: everyone reaches Cyd, and she answers them.
+        let finance = crate::repo::teams::list_all(&pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|t| t.name == "finance")
+            .unwrap();
+        assert!(
+            crate::repo::teams::set_open(&pool, finance.id, true)
+                .await
+                .unwrap()
+        );
+        assert_eq!(ids(ada).await, [bob, cyd]);
+        assert_eq!(ids(dan).await, [cyd], "in no team, he reaches her too");
+        assert!(related(&pool, cyd, ada).await.unwrap());
+        let found = reachable(&pool, ada).await.unwrap();
+        assert_eq!(found[1].0.teams, ["finance"]);
+        // A line from Ada to Dan, one way, for a while.
+        let line = add_line(
+            &pool,
+            NewLine {
+                from: ada,
+                to: dan,
+                both_ways: false,
+                reason: "the audit",
+                made_by: Some(bob),
+                ends_at: Some("2999-01-01T00:00:00.000Z"),
+                at: "2026-12-15T00:00:00.000Z",
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let found = reachable(&pool, ada).await.unwrap();
+        let to_dan = found.iter().find(|(c, _)| c.id == dan).expect("dan");
+        assert_eq!(
+            to_dan.0.line.as_ref().map(|l| l.reason.as_str()),
+            Some("the audit")
+        );
+        assert!(!ids(dan).await.contains(&ada), "one way");
+        assert!(
+            related(&pool, dan, ada).await.unwrap(),
+            "but he answers her"
+        );
+        assert!(
+            add_line(
+                &pool,
+                NewLine {
+                    from: ada,
+                    to: ada,
+                    both_ways: false,
+                    reason: "x",
+                    made_by: None,
+                    ends_at: None,
+                    at: "2026-12-15T00:00:00.000Z",
+                },
+            )
+            .await
+            .unwrap()
+            .is_none()
+        );
+        // Ending soon, reminded once; ended, it holds no more.
+        let ending = lines_ending(&pool, "3000-01-01T00:00:00.000Z")
+            .await
+            .unwrap();
+        assert_eq!(ending.len(), 1);
+        assert!(line_reminded(&pool, &ending[0].id).await.unwrap());
+        assert!(!line_reminded(&pool, &ending[0].id).await.unwrap(), "once");
+        assert!(
+            lines_ending(&pool, "3000-01-01T00:00:00.000Z")
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        sqlx::query("UPDATE reach_lines SET ends_at = '2000-01-01T00:00:00.000Z' WHERE id = ?1")
+            .bind(&line)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(!ids(ada).await.contains(&dan));
+        let all = lines(&pool).await.unwrap();
+        assert_eq!(
+            (all.len(), all[0].holds, all[0].made_by.as_deref()),
+            (1, false, Some("bob"))
+        );
+        assert!(remove_line(&pool, &line).await.unwrap().is_some());
+        assert!(lines(&pool).await.unwrap().is_empty());
+        // Both ways: each reaches the other; one reached by a list, by its
+        // list alone; an ended line relates no one.
+        let draw = async |from: UserId, to: UserId, both: bool, ends: Option<&str>| {
+            add_line(
+                &pool,
+                NewLine {
+                    from,
+                    to,
+                    both_ways: both,
+                    reason: "the audit",
+                    made_by: None,
+                    ends_at: ends,
+                    at: "2026-12-15T00:00:00.000Z",
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap()
+        };
+        draw(ada, dan, true, None).await;
+        assert!(ids(dan).await.contains(&ada), "both ways");
+        assert!(
+            reached_by(&pool, ada)
+                .await
+                .unwrap()
+                .iter()
+                .any(|c| c.id == dan && c.line.as_ref().is_some_and(|l| l.until.is_none()))
+        );
+        let ended = draw(bob, dan, false, Some("2000-01-01T00:00:00.000Z")).await;
+        assert!(!related(&pool, bob, dan).await.unwrap(), "{ended} ended");
+        set_reach_list(
+            &pool,
+            ada,
+            &ReachList {
+                by_list: true,
+                allowed: vec![bob],
+            },
+            "2026-12-15T00:00:01.000Z",
+        )
+        .await
+        .unwrap();
+        assert!(
+            !ids(dan).await.contains(&ada),
+            "a line does not pass a list"
+        );
+        assert!(
+            !reached_by(&pool, ada)
+                .await
+                .unwrap()
+                .iter()
+                .any(|c| c.id == dan)
+        );
+        // Everyone reaches Cyd, in finance, open to all.
+        let by: Vec<UserId> = reached_by(&pool, cyd)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(by.len(), 3, "{by:?}");
+        // Who left takes their lines along.
+        logins::set_disabled(&pool, dan, true, false).await.unwrap();
+        assert!(lines(&pool).await.unwrap().is_empty());
+        assert!(!ids(ada).await.contains(&dan));
+        assert!(
+            add_line(
+                &pool,
+                NewLine {
+                    from: bob,
+                    to: dan,
+                    both_ways: false,
+                    reason: "x",
+                    made_by: None,
+                    ends_at: None,
+                    at: "2026-12-15T00:00:00.000Z",
+                },
+            )
+            .await
+            .unwrap()
+            .is_none(),
+            "not to someone who left"
+        );
     }
 
     #[tokio::test]

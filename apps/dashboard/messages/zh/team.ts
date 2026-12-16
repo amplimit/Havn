@@ -28,6 +28,11 @@ const team = {
     save: "保存",
     cancel: "取消",
     dangerZone: "危险操作",
+    openTitle: "对所有人开放",
+    openYes: "所有人都能联系这个团队的人",
+    openNo: "只有团队内的人能互相联系",
+    openLabel: "所有人都能联系这个团队的人（比如财务、IT）",
+    openHint: "任何人都可以问他们、给他们派任务或发通知，和同团队的人一样；他们各自的「按名单联系」仍然有效。",
     deleteBody:
       "删除这个团队。成员、团队范围的角色和团队凭据会一并删除。成员拥有的 Agent 保留其工作区，只清除它们的 team_id。",
     deleteTeam: "删除团队",

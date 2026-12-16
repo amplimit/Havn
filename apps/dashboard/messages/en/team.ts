@@ -27,6 +27,11 @@ const team = {
     save: "save",
     cancel: "cancel",
     dangerZone: "danger zone",
+    openTitle: "open to all",
+    openYes: "everyone reaches its people",
+    openNo: "only its own people reach each other",
+    openLabel: "everyone reaches the people of this team (accounting, IT)",
+    openHint: "They are asked, handed tasks and sent notices by anyone, as their own team does; their lists still hold.",
     deleteBody:
       "Delete this team. Members, team-scoped roles, and team credentials cascade. Agents owned by members keep their workspace; only their team_id is cleared.",
     deleteTeam: "delete team",

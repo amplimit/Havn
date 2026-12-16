@@ -779,6 +779,8 @@ async fn serve() -> anyhow::Result<()> {
     if let Some(proxy) = &egress {
         proxy.ask_in_apps(socket_ctx.clone());
     }
+    // The operators are told of lines that end (issue #459).
+    tokio::spawn(people::remind_lines(socket_ctx.clone()));
     // What someone's agent asked on, its owner sent (issue #459).
     {
         let ctx = socket_ctx.clone();
@@ -1069,7 +1071,17 @@ fn management() -> Router<AppState> {
         .route("/requests/allowed/{user}", delete(api::requests::disallow))
         .route("/people/{id}/link", post(api::login::person_link))
         .route("/people/{id}/disabled", put(api::login::disable_person))
-        .route("/people/{id}/reach", put(api::login::set_reach))
+        .route(
+            "/people/{id}/reach",
+            put(api::login::set_reach).get(api::login::person_reach),
+        )
+        .route(
+            "/people/lines",
+            get(api::login::lines).post(api::login::add_line),
+        )
+        .route("/people/lines/{id}", delete(api::login::remove_line))
+        .route("/people/teams", get(api::login::all_teams))
+        .route("/teams/{id}/open", put(api::login::team_open))
         .route(
             "/me/domains",
             get(api::search::me_get).put(api::search::me_put),

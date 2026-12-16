@@ -47,6 +47,8 @@ pub struct TeamView {
     /// True when the caller's role in the team allows another agent of
     /// theirs there (`max_agents`), for the new-agent form.
     pub can_create_agents: bool,
+    /// Everyone reaches its people (issue #459).
+    pub open_to_all: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -75,6 +77,7 @@ pub async fn list(
             id: team.id.to_string(),
             name: team.name,
             created_at: team.created_at,
+            open_to_all: team.open_to_all,
             is_admin: m.role_name == "admin",
             can_create_agents: can_create_agents(&state, user.id, m.team_id).await?,
         });
@@ -156,6 +159,7 @@ pub async fn create(
             id: team.id.to_string(),
             name: team.name,
             created_at: team.created_at,
+            open_to_all: team.open_to_all,
             is_admin: true,
             can_create_agents: can_create_agents(&state, user.id, team.id).await?,
         }),
@@ -178,6 +182,7 @@ pub async fn get(
         id: team.id.to_string(),
         name: team.name,
         created_at: team.created_at,
+        open_to_all: team.open_to_all,
         is_admin,
         can_create_agents: can_create_agents(&state, user.id, id).await?,
     }))
@@ -211,6 +216,7 @@ pub async fn patch(
             id: renamed.id.to_string(),
             name: renamed.name,
             created_at: renamed.created_at,
+            open_to_all: renamed.open_to_all,
             is_admin,
             can_create_agents: can_create_agents(&state, user.id, id).await?,
         }));
@@ -224,6 +230,7 @@ pub async fn patch(
         id: team.id.to_string(),
         name: team.name,
         created_at: team.created_at,
+        open_to_all: team.open_to_all,
         is_admin,
         can_create_agents: can_create_agents(&state, user.id, id).await?,
     }))

@@ -81,7 +81,13 @@ pub async fn list() -> anyhow::Result<()> {
         return Ok(());
     }
     for t in rows {
-        println!("{}  {:24}  {}", t.id, t.name, t.created_at);
+        println!(
+            "{}  {:24}  {}{}",
+            t.id,
+            t.name,
+            t.created_at,
+            if t.open_to_all { "  open to all" } else { "" }
+        );
     }
     Ok(())
 }

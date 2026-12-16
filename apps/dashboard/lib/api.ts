@@ -173,6 +173,32 @@ export type TasksView = {
   people: { id: string; name: string; teams: string[] }[];
 };
 
+/** Someone reached, or who reaches, and why (issue #459). */
+export type ReachedView = {
+  id: string;
+  name: string;
+  teams: string[];
+  line: string | null;
+  line_by: string | null;
+  line_until: string | null;
+};
+export type PersonReachView = { reaches: ReachedView[]; reached_by: ReachedView[] };
+
+/** A line between two people, beside the teams (issue #459). */
+export type LineView = {
+  id: string;
+  from: string;
+  from_name: string;
+  to: string;
+  to_name: string;
+  both_ways: boolean;
+  reason: string;
+  made_by: string | null;
+  made_at: string;
+  ends_at: string | null;
+  holds: boolean;
+};
+
 /** Someone with an account; times in Unix seconds. */
 export type PersonView = {
   id: string;
@@ -638,6 +664,8 @@ export type TeamView = {
   is_admin: boolean;
   /** True when the caller's role in the team allows another agent there. */
   can_create_agents: boolean;
+  /** Everyone reaches its people (issue #459). */
+  open_to_all: boolean;
 };
 
 export type TeamAgentView = {
@@ -1311,6 +1339,14 @@ export const api = {
     newLink: (id: string) => request<NewLink>(`/people/${id}/link`, { method: "POST" }),
     setDisabled: (id: string, disabled: boolean) =>
       request<void>(`/people/${id}/disabled`, { method: "PUT", body: JSON.stringify({ disabled }) }),
+    /** Whom someone reaches and who reaches them, with why (issue #459). */
+    personReach: (id: string) => request<PersonReachView>(`/people/${id}/reach`),
+    lines: () => request<LineView[]>("/people/lines"),
+    /** Every team, and whether everyone reaches its people (the operator's). */
+    allTeams: () => request<{ id: string; name: string; open_to_all: boolean }[]>("/people/teams"),
+    addLine: (body: { from: string; to: string; both_ways: boolean; reason: string; days: number }) =>
+      request<{ id: string }>("/people/lines", { method: "POST", body: JSON.stringify(body) }),
+    removeLine: (id: string) => request<void>(`/people/lines/${id}`, { method: "DELETE" }),
     setReach: (id: string, by_list: boolean, allowed: string[]) =>
       request<void>(`/people/${id}/reach`, { method: "PUT", body: JSON.stringify({ by_list, allowed }) }),
   },
@@ -1933,6 +1969,9 @@ export const api = {
         method: "POST",
         body: JSON.stringify({ name }),
       }),
+    /** Let everyone reach its people, or only its own (the operator's). */
+    setOpen: (id: string, open: boolean) =>
+      request<void>(`/teams/${id}/open`, { method: "PUT", body: JSON.stringify({ open }) }),
     rename: (id: string, name: string) =>
       request<TeamView>(`/teams/${id}`, {
         method: "PATCH",
