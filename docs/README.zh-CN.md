@@ -346,7 +346,7 @@ Agent 能做什么由一份 JSON 策略（`havn_core::Policy`）决定。其顶�
 - `allowed_models`：Agent 可使用的 `provider:model` id，或用 `*` 表示 `[[llm.models]]` 中的任意模型（`["*"]`）；参见[配置](#configuration)。
 - `resource_limits`：Agent 的 cgroup 限制，`memory_mb`（512）、`cpu_cores`（1.0）和 `pids_max`（64）。
 - `budget`：`max_tokens_per_day`（0，不设上限）和 `on_exhaust`（`warn_only`、`warn_and_pause` 或 `fail`；默认 `warn_and_pause`）；参见[安全模型](#security-model)。
-- `permissions`：工具和功能开关：`can_use_shell`、`can_access_network`、`can_install_skills`、`can_schedule_cron`、`can_search_web`、`can_fetch_web`、`can_transcribe`、`can_watch_video` 和 `can_generate_images`（默认开），`can_use_mcp`、`can_spawn_subagents`、`can_query_other_agents` 和 `can_run_wake_checks`（默认关）。`can_view_own_logs`、`can_export_memory` 和 `can_bind_channels` 属于 schema 的一部分，但 Havn 中没有任何地方检查它们。
+- `permissions`：工具和功能开关：`can_use_shell`、`can_access_network`、`can_install_skills`、`can_schedule_cron`、`can_search_web`、`can_fetch_web`、`can_transcribe`、`can_watch_video` 和 `can_generate_images`（默认开），`can_use_mcp`、`can_spawn_subagents`、`can_query_other_agents` 和 `can_run_wake_checks`（默认关；后三项对单用户网关的 Agent 和运维者的 Agent 默认开）。`can_view_own_logs`、`can_export_memory` 和 `can_bind_channels` 属于 schema 的一部分，但 Havn 中没有任何地方检查它们。
 - `network_policy`：`egress_allowed`、`egress_proxy`、`allowed_domains` 和 `blocked_domains`；参见[安全模型](#security-model)和[读取网页](#reading-web-pages)。
 - `context_toolsets`：在某个上下文中关闭的工具名，形如 `{"cron": {"disabled": ["shell"]}}`。上下文包括 `webchat`（来自 Dashboard 或聊天应用的消息）、`heartbeat`、`cron`、`subagent` 和 `agent_query`。
 - `admin_visibility`：`can_view_audit_log` 允许持有该角色的团队管理员读取团队审计日志；`can_view_agent_status`、`can_view_agent_config` 和 `can_view_conversations` 属于 schema 的一部分，但 Havn 中没有任何地方检查它们。
@@ -361,7 +361,7 @@ Agent 能做什么由一份 JSON 策略（`havn_core::Policy`）决定。其顶�
 - **团队角色。** 每个团队成员持有一个角色，其策略约束该成员的 Agent。运维者通过 `havn role add <team-id> <name> --policy <file>` 和 `havn role set-policy <role-id> <file>` 设置，后者会用文件内容整体替换策略（省略的键取上述默认值；`havn role show <role-id>` 打印当前策略）。团队管理员可在 Dashboard 的团队角色页面以 JSON 编辑（`PATCH /teams/{id}/roles/{role_id}`）。策略在保存时校验。在团队中创建的 Agent 采用所有者在该团队中的角色；对于所有者的其他 Agent，身兼多个角色的用户取其中最宽的权限（但每个角色的钩子规则和阻止域名仍然生效）。不属于任何团队的用户使用默认值。
 - **Agent 的覆盖配置**，即 `config.policy`。它按键叠加在所有者的策略之上，因此只改变它设置的键；`mcp_servers` 和 `context_toolsets` 则整体替换。Agent 设置页会写入其中的部分内容（网络与网页访问、MCP 服务器、需要审批的工具、聊天标题）；带 `config.policy` 的 `PATCH /agents/{id}` 会整体替换已存储的覆盖配置。
 
-在单用户网关上，覆盖配置原样生效，但它不能移除所有者的钩子规则或域名列表，并且除非覆盖配置将其关闭，子 Agent 默认开启。在多用户模式（`trust_header`）下，以及对网关[运维者](#accounts)以外所有人的 Agent（无论是否开启登录），覆盖配置会被限制在所有者的策略之内：开关只有两边都开启时才开启；限制取两者中较低的值（0 表示不限，让位于另一方）；`on_exhaust` 取更严格的；`allowed_models` 只保留两边都允许的；域名列表和钩子规则累加；所有者策略要求出站走代理时保持走代理；`admin_visibility` 取所有者的；只保留所有者策略中列出的 MCP 服务器，并使用所有者的设置。
+在单用户网关上，覆盖配置原样生效，但它不能移除所有者的钩子规则或域名列表，并且除非覆盖配置将其关闭，子 Agent 和询问所有者的其他 Agent 默认开启。在多用户模式（`trust_header`）下，以及对网关[运维者](#accounts)以外所有人的 Agent（无论是否开启登录），覆盖配置会被限制在所有者的策略之内：开关只有两边都开启时才开启；限制取两者中较低的值（0 表示不限，让位于另一方）；`on_exhaust` 取更严格的；`allowed_models` 只保留两边都允许的；域名列表和钩子规则累加；所有者策略要求出站走代理时保持走代理；`admin_visibility` 取所有者的；只保留所有者策略中列出的 MCP 服务器，并使用所有者的设置。
 
 Agent 的工具和沙箱所用的策略在 Agent 启动时解析，因此修改在其下次启动时生效。网关自身的检查（模型调用、预算、`web_fetch`、对其他 Agent 的查询）在每次请求时解析策略，修改会立即生效。
 
@@ -385,7 +385,7 @@ Agent 工作区中也可以包含 `.havn/hooks.yaml`，其中是同样的 `pre_t
 
 钩子是防范模型失误的护栏，而不是安全边界。模式匹配的是文本，一个有意为之的 Agent 可以用任何模式都匹配不到的形式执行同样的操作（`rm  -rf`、`cd / && rm -rf`、脚本文件）。要真正阻止某个操作，请使用策略权限（`can_use_shell`、`can_access_network`）、`network_policy`、Agent 获得的挂载，以及上文所述的沙箱。
 
-规则也可以用 `ask` 代替 `deny`：展平后的输入匹配 `ask` 模式（且不匹配任何 `deny` 模式）的调用会等待 Agent 所有者批准。Agent 的 Dashboard 聊天的每个标签页都会显示该工具及其完整输入，并提供批准、在本对话中批准（相同工具和输入，直到 Agent 重启）和拒绝三个选项，在等待期间新打开或重新加载的标签页也会显示；如果调用来自某个渠道会话，该会话会被告知正在等待，因为渠道的发送者（比如客户）不应批准 Agent 的操作。10 分钟内无人回应的调用会被拒绝；输入超过 4000 个字符的调用，以及在定时任务、心跳或其他 Agent 查询中、无人可问的调用，也会被拒绝。`.havn/hooks.yaml` 中无法编译的 `ask` 模式会对其工具的每次调用发起询问。`tool` 可以以 `*` 结尾来匹配前缀，例如某个 MCP 服务器的所有工具：
+规则也可以用 `ask` 代替 `deny`：展平后的输入匹配 `ask` 模式（且不匹配任何 `deny` 模式）的调用会等待 Agent 所有者批准。Agent 的 Dashboard 聊天的每个标签页都会显示该工具及其完整输入，并提供批准、在本对话中批准（相同工具和输入，直到 Agent 重启）和拒绝三个选项，在等待期间新打开或重新加载的标签页也会显示；如果调用来自某个渠道会话，该会话会被告知正在等待，因为渠道的发送者（比如客户）不应批准 Agent 的操作。10 分钟内无人回应的调用会被拒绝；输入超过 4000 个字符的调用，以及在定时任务或心跳中、无人可问的调用，也会被拒绝。`.havn/hooks.yaml` 中无法编译的 `ask` 模式会对其工具的每次调用发起询问。`tool` 可以以 `*` 结尾来匹配前缀，例如某个 MCP 服务器的所有工具：
 
 ```yaml
 pre_tool_use:
@@ -1062,7 +1062,7 @@ Agent 的记忆、工作区和机器都属于其所有者。在与其他人的�
 - **always allow there**：对读取类工具，此后在该对话中直接回答，不再询问；对执行或修改类工具，只有完全相同的那个调用如此（在群中总是允许 `shell` 会让群里的任何人都能运行任何命令）；
 - **deny**，或 10 分钟内未作答：模型会被告知不允许，且不得透露它本会得到什么；该回复中对该工具的后续调用会被直接拒绝，不再询问。
 
-所有者可以补充哪些内容不能说（在 Web 聊天的输入框中，或在自己的聊天中发送 `/approve <id> not my address`），模型会与结果一起收到这条说明；若选择 always allow，它会作为规则保留，在那里之后的每一轮都提供给模型（在群中所有者自己的轮次里，只随结果一起提供）。Agent 的设置页面（“tools in other people's conversations”）列出了所有总是允许的项及其规则，可编辑或撤销。所有者还可以在那里允许某个读取类工具（`memory_search`、`file_read`、`file_find`、`file_search`）在与该 Agent 的所有对话中使用，并附上哪些内容不能说的规则：此后它在所有对话中都无需询问即可回答，因此在所有地方允许 `file_read`，就意味着任何能触达该 Agent 的人都能在所有者不过目的情况下读取它的文件。对话自身针对该工具的条目保留其规则；当该规则未涉及某方面时，则提供适用于所有对话的规则。该条目与其他条目一样可以列出、编辑和撤销，并以 `agent.tool_access.allowed` 记入审计日志。执行或修改类工具永远不能在所有地方允许。只有所有者能作决定，对话中的其他人永远不能；每个对话同一时间只有一个问题在等待，一个回复中的多个调用会依次询问。规则中的 `ask`（见“策略”）仍会对每个此类调用进行询问，无论是否总是允许。审计日志记录的是曾经询问过以及所作的决定，而不是调用本身、其返回内容或附加说明。在他人对话中创建的定时任务以及其他 Agent 的提问没有可询问的人，这些工具在那里会被拒绝；所有者在群聊之外的轮次、心跳以及所有者的任务照常使用这些工具（所有者在群中的轮次，见“群聊”下的“谁是谁”）。
+所有者可以补充哪些内容不能说（在 Web 聊天的输入框中，或在自己的聊天中发送 `/approve <id> not my address`），模型会与结果一起收到这条说明；若选择 always allow，它会作为规则保留，在那里之后的每一轮都提供给模型（在群中所有者自己的轮次里，只随结果一起提供）。Agent 的设置页面（“tools in other people's conversations”）列出了所有总是允许的项及其规则，可编辑或撤销。所有者还可以在那里允许某个读取类工具（`memory_search`、`file_read`、`file_find`、`file_search`）在与该 Agent 的所有对话中使用，并附上哪些内容不能说的规则：此后它在所有对话中都无需询问即可回答，因此在所有地方允许 `file_read`，就意味着任何能触达该 Agent 的人都能在所有者不过目的情况下读取它的文件。对话自身针对该工具的条目保留其规则；当该规则未涉及某方面时，则提供适用于所有对话的规则。该条目与其他条目一样可以列出、编辑和撤销，并以 `agent.tool_access.allowed` 记入审计日志。执行或修改类工具永远不能在所有地方允许。只有所有者能作决定，对话中的其他人永远不能；每个对话同一时间只有一个问题在等待，一个回复中的多个调用会依次询问。规则中的 `ask`（见“策略”）仍会对每个此类调用进行询问，无论是否总是允许。审计日志记录的是曾经询问过以及所作的决定，而不是调用本身、其返回内容或附加说明。在他人对话中创建的定时任务没有可询问的人，这些工具在那里会被拒绝；所有者在群聊之外的轮次、心跳、所有者的任务，以及所有者的其他 Agent 来问的问题（见“子 Agent 与询问其他 Agent”），照常使用这些工具（所有者在群中的轮次，见“群聊”下的“谁是谁”）。
 
 <a id="language"></a>
 ### 语言
@@ -1074,11 +1074,30 @@ Agent 的设置页面可以设置 Havn 为它编写内容所用的语言：Engli
 
 Agent 可以把任务交给子 Agent（`subagent_spawn`）：子 Agent 以同一个 Agent 的身份运行，在一个回复中请求的多个子 Agent 会同时运行。对于每个子 Agent，Agent 会在其策略允许的模型（`allowed_models`）中选择一个模型，选择其思考程度（与 `/think` 的取值方式相同，在该模型支持的范围内；默认情况下，如果使用聊天的模型则沿用聊天的选择，否则使用模型自身的默认值），以及它能否看到目前为止的对话（`context: fork`，即最近 10 条消息，为默认值），还是只带着任务从零开始（`isolated`）。子 Agent 显示在启动它的那条回复的步骤中，附带它运行时使用的模型和思考设置以及它自己的步骤，而不会作为单独的聊天出现。子 Agent 可以使用 Agent 的工具，但不包括 `subagent_spawn`、`agent_query`、`set_timezone` 和 `schedule`（以及 `context_toolsets.subagent.disabled` 中列出的名称），每个子 Agent 最多运行 `tool_rounds.subagent` 轮；一个 Agent 中最多同时运行 8 个子 Agent。如果子 Agent 的模型不可用，它会自行回退，而不会使用回复的模型。
 
-Agent 还可以向其所有者的另一个 Agent 提问（`agent_query`），对方会用自己的工具作答，但在他人对话中需要等待所有者的工具除外（见“他人对话中的工具”）。
+Agent 还可以按名字去问所有者的另一个 Agent（`agent_query`）：“问问 test1 关于供应商查到了什么”。被问的 Agent 没在运行时会被启动，以一条消息的形式收到问题，用自己的记忆、文件、工具和模型作答；发问方的一个聊天与它只有一个对话，所以第二个问题会接着第一个问。被问的 Agent 可以再往下问，最多经过四个 Agent，且从不去问一个正在等待的 Agent。一个答复最多等大约九分钟；超时后被问的 Agent 继续做已经开始的事，下次被问时再答，还没来得及处理的问题会被撤回。停止发问的那个回复，也会停止被问的 Agent。问了什么、答了什么，显示在发问回复的步骤里，也以只读方式显示在被问 Agent 的聊天里。
 
-两者都在 Agent 的设置页面（“working with other agents”）中，对应策略中的 `permissions.can_spawn_subagents` 和 `permissions.can_query_other_agents`。在单用户网关上，子 Agent 默认开启，除非 Agent 的策略将其关闭；询问其他 Agent 默认关闭。在多用户模式下，两者都遵循所有者的角色，所有者角色关闭的功能 Agent 无法开启。开启任一功能在 Agent 下次启动时生效；关闭询问其他 Agent 则立即停止。
+被问的 Agent 像为所有者做事一样去做，规则要求的审批照样需要：审批出现在它自己在 Dashboard 中的聊天里；20 秒内没有出现时，发问方会说明。不过，另一个 Agent 的话不是所有者的话。它们不会改动被问 Agent 的记忆，不会让它搜索所有者的聊天，也不会设置任务、设置或技能；文件工具不会替它们写那些决定 Agent 行为的文件（`SOUL.md`、`HEARTBEAT.md`、`USER.md`、`skills/`、`.havn/`）；不发送文件，命令留下的进程会被结束。问题或答复中的 URL，只有写下它的一方有权读取时，另一个 Agent 才能读取。这样，一个 Agent 被说动的东西不会留在另一个 Agent 里；但这不是一道墙。`shell` 可以写工作区里的任何文件，命令也可以让自己脱离（`setsid`），所以在要紧的地方，让它等待审批，对这类请求关闭它（`context_toolsets` 中的 `agent_query`，对它启动的子 Agent 同样有效），或者干脆不让这个 Agent 参与。
 
-<a id="questions-with-buttons"></a>
+只有所有者自己的轮次、心跳和所有者的定时任务会去问其他 Agent：别人的对话、群聊或 webhook 调用都不会。
+
+两者都在 Agent 的设置页面（“working with other agents”）中，对应策略中的 `permissions.can_spawn_subagents` 和 `permissions.can_query_other_agents`。在单用户网关上，以及对网关的运维者，两者默认开启，除非 Agent 的策略将其关闭；对其他所有人，两者都遵循所有者的角色，所有者角色关闭的功能 Agent 无法开启。关闭了 `can_query_other_agents` 的 Agent 既不发问也不被问：对会读取别人所写内容的 Agent，或掌握着其他 Agent 不该拿到的东西的 Agent，请关闭它。开启任一功能在 Agent 下次启动时生效；关闭询问其他 Agent 则立即停止。
+
+#### 询问其他人
+
+每个账号都带一个**主 Agent**，同一团队的人通过各自的主 Agent 互相联系（issue #463）：“问小李要 11 月的数据”。其他人都不能问，团队外的人会被当作不存在；在此之前就有 Agent 的账号，通过其最早的 Agent 联系，所有者可以在 Agent 设置页面另指定一个。
+
+小李的主 Agent 在这次请求专属的对话中，根据自己的记忆和文件准备答复。它会被告知是谁在问、对方不是它的所有者；它不搜索小李的聊天，也不读网页；执行或修改类操作要等小李批准，和任何不属于小李的对话一样；上文对另一个 Agent 的话的限制同样适用。随后小李在**请求**页面看到谁在问、问什么以及答复，并在关联到该 Agent 的聊天软件中收到通知：把答复原样或修改后发出；发出，并且此后对这个人直接发出；或者不发。发出去的就是输入框里的内容。“直接发出”小李可以在同一页面收回；在那之前，小李的 Agent 在记忆和文件里找到的东西可能在小李没看过的情况下发给那个人，其中也包括从小李的聊天中保存下来的内容和小李发给它的文件。
+
+发问的人如果在两分钟内得到答复，就在同一个回复里拿到；否则答复会以一条消息出现在发问的聊天里，用引用标明是对方的话；定时任务的答复在请求页面。被拒绝时，他们只会知道没有答复，和没能准备出答复时一样。未结束的请求可以在自己的请求页面撤回；同一时间对同一个人最多有五个未结束的请求。一个问题会接着同一聊天中之前问过且*已发出*的内容。是谁在问由网关说明，而不是由 Agent 说。答复计入准备答复一方的预算。只有某人自己的轮次会去问人，群聊、别人的或另一个 Agent 的轮次都不会，但准备答复的 Agent 除外，它可以追问（见下文）。双方都能看到问了什么、发出了什么，重启后也在；审计日志只记发生了什么，不记内容。运维者在**账号**页面看到每个账号有哪些 Agent、是否在运行、哪个是主 Agent，并通过团队决定谁能问谁：双方的 Agent 都需要 `can_query_other_agents`，此后新建团队的角色默认开启，角色或 Agent 设置可以关闭。发出答复时会再次检查双方是否仍能联系。没在运行的 Agent 会被启动来准备答复，就像收到一条消息一样。
+
+**团队之外**（issue #459）。运维者可以把一个团队设为对所有人开放，在团队页面或用 `havn team open <id>`（`--off` 关闭）：此后所有人都能联系这个团队的人，就像财务或 IT 一样，他们也会答复任何来问的人。**连线**是两个人之间、团队之外的例外：单向或双向，写明原因，默认 30 天，可另行指定，在**账号**页面（`POST /people/lines`）或用 `havn user line add bob cyd --reason "the audit" [--both] [--days 90]`（还有 `list`、`remove`）。删除连线后按团队的规则来；连线到期自动失效，离开的人会带走自己的连线；到期前三天，运维者会在聊天软件中收到提醒。账号页面为每个人列出 TA 能联系谁、谁能联系 TA，以及原因（团队，或连线及其原因）。设置了“按名单联系”（见上文）的人，仍然只有名单上的人能联系。审计日志记 `team.opened`、`user.line.added` 和 `user.line.removed`。
+
+**主管与团队结构**（issue #459）。团队可以有一位主管，必须是团队里的人，在账号页面（`PUT /teams/{id}/lead`）或用 `havn team lead <id> <name>` 指定（`--none` 表示没有主管）。一个团队的主管如果也在另一个团队里，这个团队就在那个团队之下；所以账号页面直接根据现有的成员关系把团队画成一棵树（`GET /people/tree`），显示每个团队的主管、成员以及是否对所有人开放；主管离开团队或被停用后，就不再是主管。一条有效连线两端的人中，有人加入或离开了团队，这条连线就会在账号页面标为**待复核**，期间照常有效：运维者可以原样保留（`POST /people/lines/{id}/keep`、`havn user line keep <id>`），或者删除。审计日志记 `team.lead_set` 和 `user.line.kept`。
+
+**随答复发送文件**（issue #459）。准备答复时，小李的 Agent 可以用 `send_file` 附上工作区里的文件，最多五个。小李在请求页面和答复一起看到这些文件，可以下载，也可以去掉其中任何一个再发出；带文件的答复总是等小李确认，即使小李对这个人的答复设为直接发出。发出后，每个文件都会复制到发问 Agent 的收件箱，并告诉它放在哪里，发问的人可以在请求页面下载；发件箱已不再保留的文件（30 天后）显示为已失效，不会发出。审计日志记 `person.file_attached`、`person.file_dropped`，以及 `person.answered` 中的文件。
+
+**追问**（issue #459）。准备答复时，小李的 Agent 可以去问小李能问的人，像小李本人一样用 `agent_query`。它要问的内容会等小李决定：原样发出、修改后发出或不发，在请求页面上处理（小李也会在聊天软件中收到通知）：一个 Agent 写给别人的话，要经它的所有者过目才发出。被问的人会看到是谁在问、最终是替谁问（“小李，替 Ada 问”），并像任何被问的人一样决定给什么。一个请求最多往下追问两层（Ada 问小李，小李的 Agent 问小陈，小陈的 Agent 问小王），一条链最多问十个人，不重复问同一个人，也不问最初发问的人；正在汇总答复的 Agent 不再问任何人。追问出去的问题会等待答复，最多一天，然后连同谁给了什么、或谁没给以及原因，一起交给小李的 Agent，汇总成小李的答复，并说明每部分出自哪里、还缺什么。包含别人提供的内容、或替更上游的人问的答复，总是等所有者确认，即使所有者对那个人的答复设为直接发出。一个请求无论以何种方式结束，它下面还没结束的追问都会被撤回；网关重启会结束正在准备的答复，以及为它发出的追问。
+
 ### 带按钮的问题
 
 Agent 可以用 `ask_choice` 工具让正在对话的人在 2 到 10 个选项中作选择（问题最多 300 个字符，每个选项最多 100 个字符）。消息会列出带编号的选项。在能够显示的地方，单选问题为每个选项提供一个按钮，多选问题则显示为投票：在 Web 聊天中是按钮和复选框，在 Telegram 中是按钮和原生投票，在 Discord 中是按钮和可多选的菜单。在其他地方，对方回复编号即可。点击按钮或投票会发送 `/choose <question> <numbers>`，网关会将其转换为该用户发给 Agent 的下一条消息，发送到提出问题的那个聊天中，格式为 `[Chosen with a button, for "<question>": "<option>"]` 或 `[Chosen in the poll "<question>": "<option>", ...]`。一个问题只能回答一次（以答案送达 Agent 为准），只能在其所属的对话中回答，有效期为 24 小时，每个对话最多有 20 个问题在等待（超出时最早的被移除）；之后再点击会提示已回答或已过期。在聊天应用中，答案会发送到当前正在使用的聊天，它可能比问题所在的聊天更新；答案中会写明对应的问题。问题保存在网关的内存中，因此重启后会丢失。在 Web 聊天中，只要提问的聊天显示在屏幕上，问题就会显示在其中，直到页面重新加载；在未显示的聊天中提出的问题需要通过打字回答。按钮和投票只能由网关产生：Agent 在自己的消息上附加的按钮和投票会被丢弃。
