@@ -294,6 +294,12 @@ enum UserAction {
         /// The name they sign in with (their external id), or their user id.
         user: String,
     },
+    /// Lines between two people, beside the teams (issue #459): someone
+    /// reaches someone not in a team with them, for a reason, until an end.
+    Line {
+        #[command(subcommand)]
+        action: LineAction,
+    },
     /// Who may reach someone (issue #465). With `--only`, only the people
     /// named ask them through their agents, hand them tasks or send them
     /// notices (`--only ""` for nobody); `--off` lets their teams reach them
@@ -399,6 +405,41 @@ enum TeamAction {
     ListMembers {
         /// Team id (UUID v7).
         team: String,
+    },
+    /// Let everyone reach the people of a team (accounting, IT), or, with
+    /// `--off`, only its own people again (issue #459).
+    Open {
+        /// Team id (UUID v7).
+        team: String,
+        #[arg(long)]
+        off: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum LineAction {
+    /// Draw a line from one person to another.
+    Add {
+        /// Who reaches: the name they sign in with, or their user id.
+        from: String,
+        /// Whom they reach.
+        to: String,
+        /// Why, as the operator will read it.
+        #[arg(long)]
+        reason: String,
+        /// Both reach each other.
+        #[arg(long)]
+        both: bool,
+        /// Days it holds; 0 for no end.
+        #[arg(long, default_value_t = 30)]
+        days: i64,
+    },
+    /// The lines there are.
+    List,
+    /// Take a line away: what the teams say holds again.
+    Remove {
+        /// The line's id, as `list` shows it.
+        id: String,
     },
 }
 
@@ -666,6 +707,7 @@ async fn run_team(action: TeamAction) -> anyhow::Result<()> {
         }
         TeamAction::RemoveMember { team: t, user } => team::remove_member(&t, &user).await,
         TeamAction::ListMembers { team: t } => team::list_members(&t).await,
+        TeamAction::Open { team: t, off } => login::open_team(&t, !off).await,
     }
 }
 
@@ -701,6 +743,17 @@ async fn run_user(action: UserAction) -> anyhow::Result<()> {
         UserAction::Enable { user } => login::set_disabled(&user, false).await,
         UserAction::Operator { user, remove } => login::set_operator(&user, !remove).await,
         UserAction::Reach { user, only, off } => login::reach(&user, only, off).await,
+        UserAction::Line { action } => match action {
+            LineAction::Add {
+                from,
+                to,
+                reason,
+                both,
+                days,
+            } => login::add_line(&from, &to, &reason, both, days).await,
+            LineAction::List => login::list_lines().await,
+            LineAction::Remove { id } => login::remove_line(&id).await,
+        },
         UserAction::Add {
             id,
             external_id,

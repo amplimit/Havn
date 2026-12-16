@@ -540,6 +540,12 @@ pub async fn set_disabled(
             .execute(pool)
             .await?;
         }
+        // Who leaves takes their lines along (issue #459): back, they are
+        // drawn again if wanted.
+        sqlx::query("DELETE FROM reach_lines WHERE from_user_id = ?1 OR to_user_id = ?1")
+            .bind(user.to_string())
+            .execute(pool)
+            .await?;
     }
     Ok(())
 }

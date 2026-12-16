@@ -18,6 +18,8 @@ pub struct Team {
     pub id: TeamId,
     pub name: String,
     pub created_at: DateTime<Utc>,
+    /// Everyone reaches its people (issue #459): accounting, IT.
+    pub open_to_all: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -36,21 +38,23 @@ pub async fn create(pool: &SqlitePool, new: NewTeam<'_>) -> Result<Team> {
 }
 
 pub async fn find_by_id(pool: &SqlitePool, id: TeamId) -> Result<Option<Team>> {
-    let row: Option<TeamRow> =
-        sqlx::query_as::<_, TeamRow>("SELECT id, name, created_at FROM teams WHERE id = ?1")
-            .bind(id.to_string())
-            .fetch_optional(pool)
-            .await?;
+    let row: Option<TeamRow> = sqlx::query_as::<_, TeamRow>(
+        "SELECT id, name, created_at, open_to_all FROM teams WHERE id = ?1",
+    )
+    .bind(id.to_string())
+    .fetch_optional(pool)
+    .await?;
     row.map(Team::try_from).transpose()
 }
 
 /// Every team in the system, oldest first. Used by the admin dashboard
 /// landing page; small enough that pagination isn't worth it.
 pub async fn list_all(pool: &SqlitePool) -> Result<Vec<Team>> {
-    let rows: Vec<TeamRow> =
-        sqlx::query_as::<_, TeamRow>("SELECT id, name, created_at FROM teams ORDER BY created_at")
-            .fetch_all(pool)
-            .await?;
+    let rows: Vec<TeamRow> = sqlx::query_as::<_, TeamRow>(
+        "SELECT id, name, created_at, open_to_all FROM teams ORDER BY created_at",
+    )
+    .fetch_all(pool)
+    .await?;
     rows.into_iter().map(Team::try_from).collect()
 }
 
@@ -65,6 +69,16 @@ pub async fn rename(pool: &SqlitePool, id: TeamId, name: &str) -> Result<Team> {
         return Err(DbError::NotFound);
     }
     find_by_id(pool, id).await?.ok_or(DbError::NotFound)
+}
+
+/// Open team `id` to everyone, or not: whether there is one.
+pub async fn set_open(pool: &SqlitePool, id: TeamId, open: bool) -> Result<bool> {
+    let res = sqlx::query("UPDATE teams SET open_to_all = ?2 WHERE id = ?1")
+        .bind(id.to_string())
+        .bind(open)
+        .execute(pool)
+        .await?;
+    Ok(res.rows_affected() == 1)
 }
 
 /// Hard-delete. Cascades through `roles` and `team_memberships`, sets
@@ -88,6 +102,7 @@ struct TeamRow {
     id: String,
     name: String,
     created_at: DateTime<Utc>,
+    open_to_all: bool,
 }
 
 impl TryFrom<TeamRow> for Team {
@@ -97,6 +112,7 @@ impl TryFrom<TeamRow> for Team {
             id: TeamId::from_uuid(parse_db_uuid(&r.id, "teams.id")?),
             name: r.name,
             created_at: r.created_at,
+            open_to_all: r.open_to_all,
         })
     }
 }

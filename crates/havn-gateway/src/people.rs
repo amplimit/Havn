@@ -477,9 +477,10 @@ impl People {
     }
 }
 
-/// Whether who asked `request` can still ask who was asked: in a team with
-/// them, neither left, and not kept out by a list of the one asked. A list
-/// of the one who asked does not keep the answer from them.
+/// Whether who asked `request` can still ask who was asked: reaches them
+/// (a team together, a team of theirs open to all, a line), neither left,
+/// and not kept out by a list of the one asked. Answers come back as long
+/// as the two are related at all (issue #459).
 async fn still_reach(db: &SqlitePool, request: &Request) -> bool {
     let (Ok(asker), Ok(asked)) = (request.from_user(), request.to_user()) else {
         return false;
@@ -488,9 +489,7 @@ async fn still_reach(db: &SqlitePool, request: &Request) -> bool {
     let asks = requests::contacts(db, asker)
         .await
         .is_ok_and(|contacts| contacts.iter().any(|c| c.id == asked));
-    let answers = requests::teammates(db, asked)
-        .await
-        .is_ok_and(|people| people.iter().any(|(c, _)| c.id == asker));
+    let answers = requests::related(db, asked, asker).await.unwrap_or(false);
     asks && answers
 }
 
@@ -503,7 +502,13 @@ fn listed(contacts: &[Contact]) -> String {
     let mut out: Vec<String> = contacts
         .iter()
         .take(MAX_PEOPLE)
-        .map(|c| format!("{} ({})", json!(c.display_name), c.teams.join(", ")))
+        .map(|c| {
+            let mut why = c.teams.clone();
+            if c.line.is_some() {
+                why.push("an exception your operator made".into());
+            }
+            format!("{} ({})", json!(c.display_name), why.join(", "))
+        })
         .collect();
     if contacts.len() > MAX_PEOPLE {
         out.push(format!("and {} more", contacts.len() - MAX_PEOPLE));
@@ -624,6 +629,69 @@ pub async fn offer_on(ctx: &AgentSocketCtx, agent: &Agent, parent: &str) -> Resu
          your owner to send it.",
         listed(&contacts)
     ))
+}
+
+/// How long before a line ends its operators are reminded (issue #459).
+const LINE_REMINDED_BEFORE: chrono::Duration = chrono::Duration::days(3);
+
+/// Remind the operators, in their chat apps, of the lines that end within
+/// [`LINE_REMINDED_BEFORE`], each once, until the gateway stops.
+pub async fn remind_lines(ctx: AgentSocketCtx) {
+    loop {
+        let before = havn_db::repo::tasks::stamp(chrono::Utc::now() + LINE_REMINDED_BEFORE);
+        match requests::lines_ending(&ctx.db, &before).await {
+            Ok(ending) if !ending.is_empty() => {
+                let operators: Vec<String> = sqlx::query_scalar(
+                    "SELECT id FROM users WHERE operator = 1 AND disabled_at IS NULL",
+                )
+                .fetch_all(&ctx.db)
+                .await
+                .unwrap_or_default();
+                let mut told = std::collections::HashSet::new();
+                for operator in operators {
+                    let Ok(id) = uuid::Uuid::parse_str(&operator).map(UserId::from_uuid) else {
+                        continue;
+                    };
+                    let Ok(Some(agent)) = requests::main_agent(&ctx.db, id).await else {
+                        continue;
+                    };
+                    let language = havn_core::Language::of_config(&agent.config);
+                    for line in &ending {
+                        let way = if line.both_ways { "⇄" } else { "→" };
+                        let ends = line.ends_at.as_deref().unwrap_or_default();
+                        let text = language.pick(
+                            format!(
+                                "The line {} {way} {} (\"{}\") ends at {ends} UTC. Draw it again on \
+                                 the people page if it is still needed.",
+                                line.from_name, line.to_name, line.reason
+                            ),
+                            format!(
+                                "{} {way} {} 的例外连线（「{}」）将于 {ends} UTC 到期。如果还需要，\
+                                 请在「账号」页重新添加。",
+                                line.from_name, line.to_name, line.reason
+                            ),
+                        );
+                        if crate::agent_socket::tell_owner_in_apps(&ctx, &agent, &text, Vec::new())
+                            .await
+                        {
+                            told.insert(line.id.clone());
+                        }
+                    }
+                }
+                // Kept as told once one operator was: else asked again later.
+                for line in &ending {
+                    if told.contains(&line.id) {
+                        let _ = requests::line_reminded(&ctx.db, &line.id).await;
+                    } else {
+                        warn!(line = %line.id, "a line ends soon and no operator could be told in a chat app");
+                    }
+                }
+            }
+            Ok(_) => {}
+            Err(e) => warn!(error = %e, "could not look for lines that end"),
+        }
+        tokio::time::sleep(Duration::from_secs(60 * 60)).await;
+    }
 }
 
 /// Tell `agent`'s owner, in their chat apps, that what it asked on in
@@ -1223,6 +1291,7 @@ mod tests {
             display_name: display_name.into(),
             name: Some(name.into()),
             teams: vec!["sales".into()],
+            line: None,
         }
     }
 

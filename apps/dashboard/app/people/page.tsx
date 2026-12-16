@@ -12,7 +12,7 @@ import { confirmed } from "@/components/Confirm";
 import { LoginError, LoginField, PILL } from "@/components/LoginCard";
 import { SkeletonList } from "@/components/SkeletonList";
 import { useCopy } from "@/components/Widgets";
-import { ApiError, api, type NewLink, type PersonView } from "@/lib/api";
+import { ApiError, api, type LineView, type NewLink, type PersonReachView, type PersonView, type ReachedView } from "@/lib/api";
 
 const muted = { color: "var(--color-body)" };
 const said = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -150,6 +150,7 @@ export default function PeoplePage() {
                     ].join(" · ")}
                   </p>
                   <Reach person={p} people={people} onSaved={load} />
+                  <Reaches person={p} />
                   {p.agents.length > 0 && (
                     <ul className="mt-2 flex flex-wrap gap-1.5" aria-label={t("agentsOf", { name: calls(p) })}>
                       {p.agents.map((a) => (
@@ -190,7 +191,275 @@ export default function PeoplePage() {
           </p>
         </section>
       )}
+      {people && <Lines people={people} />}
+      {people && <OpenTeams />}
     </div>
+  );
+}
+
+/** Whom someone reaches and who reaches them, with why, read when opened. */
+function Reaches({ person }: { person: PersonView }) {
+  const t = useTranslations("login.people");
+  const [view, setView] = useState<PersonReachView | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  const format = useFormatter();
+  const why = (r: ReachedView) =>
+    [
+      ...r.teams,
+      ...(r.line === null
+        ? []
+        : [
+            [
+              t("whyLine", { reason: r.line }),
+              ...(r.line_by === null ? [] : [t("lineBy", { name: r.line_by })]),
+              r.line_until === null
+                ? t("lineNoEnd")
+                : t("lineUntil", { when: format.dateTime(new Date(r.line_until), { dateStyle: "medium" }) }),
+            ].join(", "),
+          ]),
+    ].join(" · ");
+  const list = (rows: ReachedView[]) =>
+    rows.length === 0 ? (
+      <p style={muted}>{t("reachesNone")}</p>
+    ) : (
+      <ul className="grid gap-0.5">
+        {rows.map((r) => (
+          <li key={r.id}>
+            {r.name} <span style={muted}>({why(r)})</span>
+          </li>
+        ))}
+      </ul>
+    );
+  return (
+    <details
+      className="mt-2"
+      onToggle={(e) => {
+        // As it is now, each time it is opened.
+        if ((e.target as HTMLDetailsElement).open) {
+          setFailed(null);
+          api.login.personReach(person.id).then(setView, (err) => setFailed(said(err)));
+        }
+      }}
+    >
+      <summary className="cursor-pointer text-xs" style={muted}>
+        {t("reachesTitle")}
+      </summary>
+      {failed && <p className="mt-2 text-xs">{failed}</p>}
+      {view && (
+        <div className="mt-2 grid gap-3 text-xs sm:grid-cols-2">
+          <div>
+            <p className="mb-1 font-medium">{t("reachesThem")}</p>
+            {list(view.reaches)}
+          </div>
+          <div>
+            <p className="mb-1 font-medium">{t("reachedBy")}</p>
+            {list(view.reached_by)}
+          </div>
+        </div>
+      )}
+    </details>
+  );
+}
+
+/** Every team, and whether everyone reaches its people (issue #459). */
+function OpenTeams() {
+  const t = useTranslations("login.people");
+  const [teams, setTeams] = useState<{ id: string; name: string; open_to_all: boolean }[] | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const load = useCallback(() => api.login.allTeams().then(setTeams, (e) => setNote(said(e))), []);
+  useEffect(() => void load(), [load]);
+  async function open(id: string, to: boolean) {
+    setNote(null);
+    try {
+      await api.teams.setOpen(id, to);
+      await load();
+    } catch (e) {
+      setNote(said(e));
+    }
+  }
+  return (
+    <section className="mt-10" aria-labelledby="open-title">
+      <h2 id="open-title" className="display-h3 mb-1">
+        {t("openTitle")}
+      </h2>
+      <p className="mb-3 text-sm" style={muted}>
+        {t("openIntro")}
+      </p>
+      {teams !== null && teams.length === 0 && (
+        <p className="text-sm" style={muted}>
+          {t("openNone")}
+        </p>
+      )}
+      <ul className="flex flex-wrap gap-x-6 gap-y-2 text-sm">
+        {(teams ?? []).map((team) => (
+          <li key={team.id}>
+            <label className="inline-flex items-center gap-2">
+              <input type="checkbox" checked={team.open_to_all} onChange={(e) => void open(team.id, e.target.checked)} />
+              {team.name}
+            </label>
+          </li>
+        ))}
+      </ul>
+      {note && (
+        <p className="mt-2 text-xs" style={muted} role="status">
+          {note}
+        </p>
+      )}
+    </section>
+  );
+}
+
+const LINE_DAYS = [7, 30, 90, 365, 0];
+
+/** The lines between people, beside the teams (issue #459): drawn, ended, taken away. */
+function Lines({ people }: { people: PersonView[] }) {
+  const t = useTranslations("login.people");
+  const format = useFormatter();
+  const [lines, setLines] = useState<LineView[] | null>(null);
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const [both, setBoth] = useState(false);
+  const [reason, setReason] = useState("");
+  const [days, setDays] = useState(30);
+  const [note, setNote] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const load = useCallback(() => api.login.lines().then(setLines, (e) => setNote(said(e))), []);
+  useEffect(() => void load(), [load]);
+  const here = people.filter((p) => !p.disabled);
+  async function add(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setNote(null);
+    try {
+      await api.login.addLine({ from, to, both_ways: both, reason, days });
+      setReason("");
+      await load();
+    } catch (err) {
+      setNote(said(err));
+    }
+    setBusy(false);
+  }
+  async function remove(line: LineView) {
+    if (
+      !(await confirmed({
+        title: t("lineRemoveTitle", { from: line.from_name, to: line.to_name }),
+        body: t("lineRemoveBody"),
+        action: t("lineRemove"),
+      }))
+    ) {
+      return;
+    }
+    const id = line.id;
+    setNote(null);
+    try {
+      await api.login.removeLine(id);
+      await load();
+    } catch (err) {
+      setNote(said(err));
+    }
+  }
+  const when = (at: string) => format.dateTime(new Date(at), { dateStyle: "medium" });
+  return (
+    <section className="mt-10" aria-labelledby="lines-title">
+      <h2 id="lines-title" className="display-h3 mb-1">
+        {t("linesTitle")}
+      </h2>
+      <p className="mb-3 text-sm" style={muted}>
+        {t("linesIntro")}
+      </p>
+      {lines !== null && lines.length === 0 && (
+        <p className="mb-3 text-sm" style={muted}>
+          {t("linesNone")}
+        </p>
+      )}
+      {lines !== null && lines.length > 0 && (
+        <ul className="mb-4 grid gap-2">
+          {lines.map((l) => (
+            <li key={l.id} className="card flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm">
+              <div className="min-w-0">
+                <span className="font-medium">
+                  {l.from_name} {l.both_ways ? "⇄" : "→"} {l.to_name}
+                </span>{" "}
+                <span style={muted}>{l.reason}</span>
+                <p className="text-xs" style={muted}>
+                  {[
+                    l.ends_at === null ? t("lineNoEnd") : t(l.holds ? "lineUntil" : "lineEnded", { when: when(l.ends_at) }),
+                    ...(l.made_by === null ? [] : [t("lineBy", { name: l.made_by })]),
+                  ].join(" · ")}
+                </p>
+              </div>
+              <button type="button" className="btn-ghost" onClick={() => void remove(l)}>
+                {t("lineRemove")}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <form className="card grid gap-3 px-4 py-4 text-sm" onSubmit={add}>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div className="grid gap-1">
+            <label htmlFor="line-from" style={muted}>
+              {t("lineFrom")}
+            </label>
+            <select id="line-from" className="input" value={from} onChange={(e) => setFrom(e.target.value)}>
+              <option value="">—</option>
+              {here.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {calls(p)}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="grid gap-1">
+            <label htmlFor="line-to" style={muted}>
+              {t("lineTo")}
+            </label>
+            <select id="line-to" className="input" value={to} onChange={(e) => setTo(e.target.value)}>
+              <option value="">—</option>
+              {here.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {calls(p)}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+        <label className="inline-flex items-center gap-2">
+          <input type="checkbox" checked={both} onChange={(e) => setBoth(e.target.checked)} />
+          {t("lineBoth")}
+        </label>
+        <label className="grid gap-1">
+          <span style={muted}>{t("lineReason")}</span>
+          <input className="input" maxLength={500} value={reason} onChange={(e) => setReason(e.target.value)} />
+        </label>
+        <div className="grid gap-1">
+          <label htmlFor="line-days" style={muted}>
+            {t("lineDays")}
+          </label>
+          <select id="line-days" className="input" value={days} onChange={(e) => setDays(Number(e.target.value))}>
+            {LINE_DAYS.map((d) => (
+              <option key={d} value={d}>
+                {d === 0 ? t("lineNoEnd") : t("lineForDays", { days: d })}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="flex items-center gap-3">
+          <button
+            type="submit"
+            className="btn-primary"
+            disabled={busy || !from || !to || from === to || !reason.trim()}
+          >
+            {t("lineAdd")}
+          </button>
+          {note && (
+            <span className="text-xs" style={muted} role="status">
+              {note}
+            </span>
+          )}
+        </div>
+      </form>
+    </section>
   );
 }
 

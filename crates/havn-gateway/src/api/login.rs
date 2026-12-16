@@ -677,6 +677,269 @@ pub async fn person_link(
     Ok(Json(new_link(&state, &user, id, &headers).await?))
 }
 
+/// A line between two people, as the operator sees it (issue #459).
+#[derive(Debug, Serialize)]
+pub struct LineView {
+    pub id: String,
+    pub from: String,
+    pub from_name: String,
+    pub to: String,
+    pub to_name: String,
+    pub both_ways: bool,
+    pub reason: String,
+    pub made_by: Option<String>,
+    pub made_at: String,
+    pub ends_at: Option<String>,
+    pub holds: bool,
+}
+
+impl From<havn_db::repo::person_requests::Line> for LineView {
+    fn from(l: havn_db::repo::person_requests::Line) -> Self {
+        Self {
+            id: l.id,
+            from: l.from_user_id,
+            from_name: l.from_name,
+            to: l.to_user_id,
+            to_name: l.to_name,
+            both_ways: l.both_ways,
+            reason: l.reason,
+            made_by: l.made_by,
+            made_at: l.made_at,
+            ends_at: l.ends_at,
+            holds: l.holds,
+        }
+    }
+}
+
+/// `GET /people/lines`: the lines between people, beside the teams.
+pub async fn lines(
+    State(state): State<AppState>,
+    user: AuthedUser,
+) -> Result<Json<Vec<LineView>>, ApiError> {
+    user.must_operate(PEOPLE)?;
+    Ok(Json(
+        havn_db::repo::person_requests::lines(&state.db)
+            .await?
+            .into_iter()
+            .map(LineView::from)
+            .collect(),
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewLineBody {
+    pub from: String,
+    pub to: String,
+    #[serde(default)]
+    pub both_ways: bool,
+    pub reason: String,
+    /// Days it holds; 30 when left out, none for 0.
+    #[serde(default)]
+    pub days: Option<i64>,
+}
+
+/// Days a line holds unless said otherwise.
+const LINE_DAYS: i64 = 30;
+const MOST_LINE_DAYS: i64 = 3650;
+const MOST_REASON_CHARS: usize = 500;
+
+/// `POST /people/lines`: draw a line from someone to someone, or both ways,
+/// with a reason, for some days.
+pub async fn add_line(
+    State(state): State<AppState>,
+    user: AuthedUser,
+    Json(req): Json<NewLineBody>,
+) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+    user.must_operate(PEOPLE)?;
+    let parse = |id: &str| {
+        UserId::from_str(id).map_err(|_| ApiError::BadRequest(format!("{id:?} is not a user id")))
+    };
+    let (from, to) = (parse(&req.from)?, parse(&req.to)?);
+    let reason = req.reason.trim();
+    if reason.is_empty() || reason.chars().count() > MOST_REASON_CHARS {
+        return Err(ApiError::BadRequest(format!(
+            "a reason, of at most {MOST_REASON_CHARS} characters"
+        )));
+    }
+    let days = req.days.unwrap_or(LINE_DAYS);
+    if !(0..=MOST_LINE_DAYS).contains(&days) {
+        return Err(ApiError::BadRequest(format!(
+            "0 (no end) to {MOST_LINE_DAYS} days"
+        )));
+    }
+    let now = chrono::Utc::now();
+    let ends_at =
+        (days > 0).then(|| havn_db::repo::tasks::stamp(now + chrono::Duration::days(days)));
+    let at = havn_db::repo::tasks::stamp(now);
+    let id = havn_db::repo::person_requests::add_line(
+        &state.db,
+        havn_db::repo::person_requests::NewLine {
+            from,
+            to,
+            both_ways: req.both_ways,
+            reason,
+            made_by: Some(user.id),
+            ends_at: ends_at.as_deref(),
+            at: &at,
+        },
+    )
+    .await?
+    .ok_or_else(|| ApiError::BadRequest("two people who are there, not one".into()))?;
+    audit::record_user_action(
+        &state.db,
+        user.id,
+        "user.line.added",
+        json!({
+            "line": id,
+            "from": from.to_string(),
+            "to": to.to_string(),
+            "both_ways": req.both_ways,
+            "ends_at": ends_at,
+        }),
+    )
+    .await;
+    Ok((StatusCode::CREATED, Json(json!({ "id": id }))))
+}
+
+/// `DELETE /people/lines/{id}`: what the teams say holds again.
+pub async fn remove_line(
+    State(state): State<AppState>,
+    user: AuthedUser,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    user.must_operate(PEOPLE)?;
+    let line = havn_db::repo::person_requests::remove_line(&state.db, &id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    audit::record_user_action(
+        &state.db,
+        user.id,
+        "user.line.removed",
+        json!({ "line": id, "from": line.from_user_id, "to": line.to_user_id }),
+    )
+    .await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Someone one reaches, or who reaches one, and why.
+#[derive(Debug, Serialize)]
+pub struct ReachedView {
+    pub id: String,
+    pub name: String,
+    /// The teams that join them: together, or theirs open to all.
+    pub teams: Vec<String>,
+    /// When a line joins them: why, by whom, until when.
+    pub line: Option<String>,
+    pub line_by: Option<String>,
+    pub line_until: Option<String>,
+}
+
+impl From<havn_db::repo::person_requests::Contact> for ReachedView {
+    fn from(c: havn_db::repo::person_requests::Contact) -> Self {
+        let (line, line_by, line_until) = match c.line {
+            Some(l) => (Some(l.reason), l.by, l.until),
+            None => (None, None, None),
+        };
+        Self {
+            id: c.id.to_string(),
+            name: c.display_name,
+            teams: c.teams,
+            line,
+            line_by,
+            line_until,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct PersonReachView {
+    pub reaches: Vec<ReachedView>,
+    pub reached_by: Vec<ReachedView>,
+}
+
+/// `GET /people/{id}/reach`: whom someone reaches, and who reaches them,
+/// each with why (issue #459).
+pub async fn person_reach(
+    State(state): State<AppState>,
+    user: AuthedUser,
+    Path(id): Path<String>,
+) -> Result<Json<PersonReachView>, ApiError> {
+    user.must_operate(PEOPLE)?;
+    let id = person(&id)?;
+    let reaches = havn_db::repo::person_requests::reachable(&state.db, id)
+        .await?
+        .into_iter()
+        .map(|(c, _)| ReachedView::from(c))
+        .collect();
+    let reached_by = havn_db::repo::person_requests::reached_by(&state.db, id)
+        .await?
+        .into_iter()
+        .map(ReachedView::from)
+        .collect();
+    Ok(Json(PersonReachView {
+        reaches,
+        reached_by,
+    }))
+}
+
+/// A team as the operator sees it among all.
+#[derive(Debug, Serialize)]
+pub struct OpenTeamView {
+    pub id: String,
+    pub name: String,
+    pub open_to_all: bool,
+}
+
+/// `GET /people/teams`: every team, and whether everyone reaches its
+/// people: the operator's, who need not be in them.
+pub async fn all_teams(
+    State(state): State<AppState>,
+    user: AuthedUser,
+) -> Result<Json<Vec<OpenTeamView>>, ApiError> {
+    user.must_operate(PEOPLE)?;
+    Ok(Json(
+        havn_db::repo::teams::list_all(&state.db)
+            .await?
+            .into_iter()
+            .map(|t| OpenTeamView {
+                id: t.id.to_string(),
+                name: t.name,
+                open_to_all: t.open_to_all,
+            })
+            .collect(),
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpenPut {
+    pub open: bool,
+}
+
+/// `PUT /teams/{id}/open`: everyone reaches the people of this team, or
+/// only its own people do (issue #459).
+pub async fn team_open(
+    State(state): State<AppState>,
+    user: AuthedUser,
+    Path(id): Path<String>,
+    Json(req): Json<OpenPut>,
+) -> Result<StatusCode, ApiError> {
+    user.must_operate("opening a team to all")?;
+    let team = havn_core::TeamId::from_str(&id).map_err(|_| ApiError::NotFound)?;
+    if !havn_db::repo::teams::set_open(&state.db, team, req.open).await? {
+        return Err(ApiError::NotFound);
+    }
+    audit::record_user_action(
+        &state.db,
+        user.id,
+        "team.opened",
+        json!({ "team_id": id, "open": req.open }),
+    )
+    .await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReachPut {
@@ -1401,5 +1664,42 @@ mod tests {
             "{}",
             logged[0]
         );
+        // Lines are the operator's too.
+        assert!(matches!(
+            super::lines(State(state.clone()), cyd.clone()).await,
+            Err(ApiError::Forbidden(_))
+        ));
+        let (_, Json(drawn)) = add_line(
+            State(state.clone()),
+            ada.clone(),
+            Json(NewLineBody {
+                from: cyd.id.to_string(),
+                to: bob.id.to_string(),
+                both_ways: false,
+                reason: "the audit".into(),
+                days: None,
+            }),
+        )
+        .await
+        .expect("drawn");
+        let Json(all) = super::lines(State(state.clone()), ada.clone())
+            .await
+            .expect("lines");
+        assert_eq!(all.len(), 1);
+        assert!(all[0].holds && all[0].ends_at.is_some());
+        let Json(seen) = person_reach(State(state.clone()), ada.clone(), Path(bob.id.to_string()))
+            .await
+            .expect("reach");
+        // He is reached by Cyd alone, on his list, by the line.
+        assert_eq!(seen.reached_by.len(), 1);
+        assert_eq!(seen.reached_by[0].line.as_deref(), Some("the audit"));
+        assert_eq!(seen.reached_by[0].line_by.as_deref(), Some("ada"));
+        remove_line(
+            State(state.clone()),
+            ada.clone(),
+            Path(drawn["id"].as_str().expect("id").to_string()),
+        )
+        .await
+        .expect("removed");
     }
 }

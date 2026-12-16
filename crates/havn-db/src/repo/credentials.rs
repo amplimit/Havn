@@ -627,10 +627,13 @@ mod tests {
             .await
             .expect("migrate up to 0031");
         let kept = user_id(&pool, "kept").await;
-        let team = crate::repo::teams::create(&pool, crate::repo::teams::NewTeam { name: "t" })
+        // As the schema of then has it.
+        let team_id = havn_core::TeamId::new().to_string();
+        sqlx::query("INSERT INTO teams (id, name) VALUES (?1, 't')")
+            .bind(&team_id)
+            .execute(&pool)
             .await
             .expect("team");
-        let team_id = team.id.to_string();
         let gone_user = havn_core::UserId::new().to_string();
         let gone_team = havn_core::TeamId::new().to_string();
         for (scope, scope_id) in [

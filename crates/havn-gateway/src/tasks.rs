@@ -30,8 +30,9 @@ pub const MAX_WHY_CHARS: usize = 1000;
 const SHOWN_CHARS: usize = 1500;
 
 /// Whether `asked` can be handed a task by `asker`: they are one person, or
-/// in a team together, neither left, and `asked`'s list, if only those on
-/// it reach them, has `asker`. A list of `asker`'s does not keep `asked`
+/// `asker` reaches them (a team together, a team of theirs open to all, a
+/// line), neither left, and `asked`'s list, if only those on it reach them,
+/// has `asker`. A list of `asker`'s does not keep `asked`
 /// from answering, nor `asker`'s reminders from them.
 pub async fn reach(db: &SqlitePool, asker: UserId, asked: UserId) -> havn_db::Result<bool> {
     if asker == asked {
@@ -46,10 +47,7 @@ pub async fn reach(db: &SqlitePool, asker: UserId, asked: UserId) -> havn_db::Re
         .await?
         .iter()
         .any(|(c, _)| c.id == asked);
-    let knows = person_requests::teammates(db, asked)
-        .await?
-        .iter()
-        .any(|(c, _)| c.id == asker);
+    let knows = person_requests::related(db, asked, asker).await?;
     Ok(reaches && knows)
 }
 

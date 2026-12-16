@@ -230,6 +230,124 @@ pub async fn invite(name: &str, display_name: Option<&str>) -> anyhow::Result<()
     Ok(())
 }
 
+/// `havn user line add`.
+pub async fn add_line(
+    from: &str,
+    to: &str,
+    reason: &str,
+    both: bool,
+    days: i64,
+) -> anyhow::Result<()> {
+    use havn_db::repo::person_requests::{NewLine, add_line as draw};
+    let reason = reason.trim();
+    if reason.is_empty() {
+        anyhow::bail!("say why, with --reason");
+    }
+    if !(0..=3650).contains(&days) {
+        anyhow::bail!("--days: 0 (no end) to 3650");
+    }
+    let pool = open_db_pub().await?;
+    let (one, other) = (find(&pool, from).await?, find(&pool, to).await?);
+    let now = chrono::Utc::now();
+    let ends_at =
+        (days > 0).then(|| havn_db::repo::tasks::stamp(now + chrono::Duration::days(days)));
+    let at = havn_db::repo::tasks::stamp(now);
+    let id = draw(
+        &pool,
+        NewLine {
+            from: one.id,
+            to: other.id,
+            both_ways: both,
+            reason,
+            made_by: None,
+            ends_at: ends_at.as_deref(),
+            at: &at,
+        },
+    )
+    .await?
+    .context("a line goes between two people who are both here, not from someone to themselves")?;
+    note_with(
+        &pool,
+        "user.line.added",
+        Some(&one),
+        serde_json::json!({
+            "line": id,
+            "to": other.id.to_string(),
+            "both_ways": both,
+            "ends_at": ends_at,
+        }),
+    )
+    .await?;
+    let way = if both { "and" } else { "reaches" };
+    match ends_at {
+        Some(end) => println!("{from} {way} {to} until {end} (line {id})."),
+        None => println!("{from} {way} {to}, with no end (line {id})."),
+    }
+    Ok(())
+}
+
+/// `havn user line list`.
+pub async fn list_lines() -> anyhow::Result<()> {
+    let pool = open_db_pub().await?;
+    let lines = havn_db::repo::person_requests::lines(&pool).await?;
+    if lines.is_empty() {
+        println!("(no lines)");
+    }
+    for l in lines {
+        println!(
+            "{}  {} {} {}  until {}{}  \"{}\"",
+            l.id,
+            l.from_name,
+            if l.both_ways { "<->" } else { "->" },
+            l.to_name,
+            l.ends_at.as_deref().unwrap_or("no end"),
+            if l.holds { "" } else { " (ended)" },
+            l.reason
+        );
+    }
+    Ok(())
+}
+
+/// `havn user line remove`.
+pub async fn remove_line(id: &str) -> anyhow::Result<()> {
+    let pool = open_db_pub().await?;
+    let line = havn_db::repo::person_requests::remove_line(&pool, id)
+        .await?
+        .with_context(|| format!("no line {id:?}: see `havn user line list`"))?;
+    note_with(
+        &pool,
+        "user.line.removed",
+        None,
+        serde_json::json!({ "line": id, "from": line.from_user_id, "to": line.to_user_id }),
+    )
+    .await?;
+    println!("The line {} -> {} is gone.", line.from_name, line.to_name);
+    Ok(())
+}
+
+/// `havn team open`.
+pub async fn open_team(team: &str, open: bool) -> anyhow::Result<()> {
+    let id = havn_core::TeamId::from_str(team)
+        .map_err(|_| anyhow::anyhow!("team id must be a UUID v7 (got {team:?})"))?;
+    let pool = open_db_pub().await?;
+    if !havn_db::repo::teams::set_open(&pool, id, open).await? {
+        anyhow::bail!("no team {team}: see `havn team list`");
+    }
+    note_with(
+        &pool,
+        "team.opened",
+        None,
+        serde_json::json!({ "team_id": team, "open": open }),
+    )
+    .await?;
+    if open {
+        println!("Everyone reaches the people of team {team} now.");
+    } else {
+        println!("Only the people of team {team} reach each other again.");
+    }
+    Ok(())
+}
+
 /// `havn user reach`.
 pub async fn reach(who: &str, only: Option<Vec<String>>, off: bool) -> anyhow::Result<()> {
     use havn_db::repo::person_requests::{ReachList, reach_list, set_reach_list};
