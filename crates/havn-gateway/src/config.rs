@@ -1,7 +1,7 @@
 //! Gateway configuration loading.
 //!
 //! Loaded once at startup. Mid-process config edits go through the
-//! hot-reload path described in spec §8.4 (rule table, fs-watch,
+//! hot-reload path (rule table, fs-watch,
 //! debounced) — wired into this module in a follow-up commit.
 
 use std::path::PathBuf;
@@ -32,16 +32,16 @@ pub struct GatewayConfig {
     /// Path to the `havn-runtime` binary the spawner exec()s. When unset,
     /// the gateway resolves it from the same directory as its own binary.
     pub runtime_binary: Option<PathBuf>,
-    /// Path to the `havn-init` PID-1 shim used by the namespace spawner
-    /// (spec §4.1). When unset, resolved next to the gateway binary like
+    /// Path to the `havn-init` PID-1 shim used by the namespace spawner.
+    /// When unset, resolved next to the gateway binary like
     /// `runtime_binary`. The subprocess fallback ignores this field.
     pub init_binary: Option<PathBuf>,
     /// `Origin` headers accepted on the `WebSocket` `WebChat` endpoint
-    /// (spec §11 ClawJacked-class mitigation). Defaults cover the Next.js
+    /// (ClawJacked-class mitigation). Defaults cover the Next.js
     /// dashboard's dev server. Production deployments add their domain.
     pub allowed_origins: Vec<String>,
     pub reload: ReloadConfig,
-    /// Trust-header configuration (spec §1.7). When enabled, the
+    /// Trust-header configuration. When enabled, the
     /// gateway resolves the calling user from the identity header
     /// set by an upstream reverse proxy. Required for any non-loopback
     /// listen address; the startup guard refuses to bind otherwise.
@@ -52,14 +52,13 @@ pub struct GatewayConfig {
     #[serde(default, skip_serializing)]
     pub embedding: Option<serde::de::IgnoredAny>,
     /// Operator-declared extra bind-mounts injected into every agent's
-    /// namespace (spec §4.1 v0.7). Used by capability packs that drop
+    /// namespace. Used by capability packs that drop
     /// binaries under a host path the agent would otherwise not see —
     /// e.g. `/opt/havn/playwright-cli` for havn-pack-browser.
     ///
     /// **Operator-only.** Per-agent config CANNOT specify mounts (would
-    /// give any agent owner arbitrary host-FS access — spec §1.7 trust
-    /// model says operator owns mount config, same as `HAVN_AGE_KEY`
-    /// and trust_header).
+    /// give any agent owner arbitrary host-FS access — the operator
+    /// owns mount config, same as `HAVN_AGE_KEY` and trust_header).
     ///
     /// TOML form:
     /// ```toml
@@ -69,7 +68,7 @@ pub struct GatewayConfig {
     /// ```
     #[serde(default)]
     pub extra_mounts: Vec<havn_spawner::ExtraMount>,
-    /// Operator-declared in-namespace tmpfs mounts (spec §16.2).
+    /// Operator-declared in-namespace tmpfs mounts.
     /// Mounted inside the agent rootfs after pivot, with
     /// `MS_NOSUID|MS_NODEV` always on. The capability-pack motivating
     /// case is `/dev/shm` for any browser pack — Chromium crashes
@@ -87,7 +86,7 @@ pub struct GatewayConfig {
     #[serde(default)]
     pub tmpfs_mounts: Vec<havn_spawner::TmpfsMount>,
     /// Seccomp section — operator-declared relaxations to the runtime
-    /// blocklist (spec §16.2). Default empty: agents run with the v0.6
+    /// blocklist. Default empty: agents run with the v0.6
     /// baseline blocklist. Names are validated by the runtime against
     /// `libc::SYS_*`; unknown names refuse the runtime startup (typo
     /// guard).
@@ -99,7 +98,7 @@ pub struct GatewayConfig {
     /// ```
     #[serde(default)]
     pub seccomp: SeccompConfig,
-    /// Per-agent network knobs (spec §6.3 v0.7 / §16). Default values
+    /// Per-agent network knobs. Default values
     /// match what the gateway hard-coded before this section was
     /// introduced — operators only fill it in when they need to
     /// override (internal DNS, conflicting CIDR with VPN/Docker, …).
@@ -186,23 +185,23 @@ pub struct GatewayConfig {
     /// ```
     #[serde(default)]
     pub mcp: McpConfig,
-    /// Channel-adapter account configuration (spec §3.4). Keyed by
+    /// Channel-adapter account configuration. Keyed by
     /// channel id ("telegram", "slack", …); each value lists the
     /// operator-controlled accounts (bot identities) on that channel.
     /// WebChat is NOT a channel adapter — it's the dashboard's console
-    /// (spec §3.6) — and does not appear here.
+    /// — and does not appear here.
     #[serde(default)]
     pub channels: std::collections::BTreeMap<String, ChannelEntry>,
-    /// Cross-channel agent bindings (spec §3.5). Each binding routes
+    /// Cross-channel agent bindings. Each binding routes
     /// inbound messages from a `(channel, account_id)` pair to a
     /// specific agent. Bindings are config-only — there is no DB
-    /// table; operators edit gateway.toml + restart (or hot-reload via
-    /// §8.4 once that path supports new TOML keys).
+    /// table; operators edit gateway.toml + restart (or hot-reload
+    /// once that path supports new TOML keys).
     #[serde(default)]
     pub bindings: Vec<ChannelBindingConfig>,
 }
 
-/// One channel's accounts list (spec §3.4). The TOML shape is
+/// One channel's accounts list. The TOML shape is
 /// `[[channels.<channel>.accounts]]` — multiple accounts per channel,
 /// one bot per account.
 #[derive(Debug, Clone, Default, serde::Deserialize, serde::Serialize)]
@@ -211,7 +210,7 @@ pub struct ChannelEntry {
     pub accounts: Vec<ChannelAccount>,
 }
 
-/// One operator-controlled bot identity on a chat platform (spec §3.4).
+/// One operator-controlled bot identity on a chat platform.
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 pub struct ChannelAccount {
     /// Operator-supplied stable id (e.g. "alice-tg-bot"). Referenced by
@@ -327,7 +326,7 @@ pub fn inactive_grant_reason(
     }
 }
 
-/// One cross-channel binding (spec §3.5). The same agent can have
+/// One cross-channel binding. The same agent can have
 /// multiple bindings — one per channel it should appear on.
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 pub struct ChannelBindingConfig {
@@ -337,7 +336,7 @@ pub struct ChannelBindingConfig {
 }
 
 /// Validate `[[bindings]]` against `[[channels.<channel>.accounts]]`
-/// at gateway startup (spec §3.5). Returns the list of binding
+/// at gateway startup. Returns the list of binding
 /// indices that reference a channel/account pair that doesn't exist —
 /// caller logs warnings, does not refuse to start (operators should
 /// be able to comment out an account temporarily without crashing
@@ -389,7 +388,7 @@ pub enum DanglingReason {
 #[derive(Debug, Clone, Default, serde::Deserialize, serde::Serialize)]
 pub struct SeccompConfig {
     /// Names of syscalls to remove from the runtime's seccomp blocklist.
-    /// See spec §16.2 — the only mechanism by which an operator can let
+    /// — the only mechanism by which an operator can let
     /// a workload (typically a capability pack) call a syscall the
     /// default blocklist denies. Pack documentation lists which names
     /// are needed; the operator pastes them here. `user_namespaces` lets
@@ -398,7 +397,7 @@ pub struct SeccompConfig {
     pub allow_extra: Vec<String>,
 }
 
-/// Per-agent network configuration (spec §6.3 v0.7 / §16).
+/// Per-agent network configuration.
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 #[serde(default)]
 pub struct NetworkConfig {
@@ -1292,8 +1291,8 @@ impl Default for NetworkConfig {
 impl Default for GatewayConfig {
     fn default() -> Self {
         Self {
-            // Loopback by default; explicit opt-in for public exposure (spec §11
-            // ClawJacked-class mitigation).
+            // Loopback by default; explicit opt-in for public exposure
+            // (ClawJacked-class mitigation).
             listen: "127.0.0.1:8080".into(),
             dashboard_listen: "127.0.0.1:3000".into(),
             metrics_listen: String::new(),
@@ -1380,7 +1379,7 @@ impl GatewayConfig {
 impl GatewayConfig {
     /// Load config from `$HAVN_CONFIG` (if set) or `~/.config/havn/config.toml`.
     /// Falls back to defaults if no file is present. After parsing, applies
-    /// env-var overrides (spec §1.7): `HAVN_TRUST_HEADER=1` flips
+    /// env-var overrides: `HAVN_TRUST_HEADER=1` flips
     /// `trust_header.enabled` to true.
     pub fn load() -> anyhow::Result<Self> {
         let path = match std::env::var_os("HAVN_CONFIG") {
@@ -1416,7 +1415,7 @@ impl GatewayConfig {
     }
 
     /// Load and parse a config file at an explicit path. Used by the hot-reload
-    /// watcher (spec §8.4). Errors propagate so the watcher can roll back to
+    /// watcher. Errors propagate so the watcher can roll back to
     /// the last known good snapshot.
     pub fn load_from(path: &std::path::Path) -> anyhow::Result<Self> {
         Self::from_toml(&std::fs::read_to_string(path)?)
@@ -1607,8 +1606,7 @@ impl GatewayConfig {
     /// through `InboundMessage.channel_id` so the runtime can route
     /// outbound replies; a `|` in those fields would corrupt the
     /// encoded id and surface as a confusing "no binding" warning on
-    /// the first message instead of a clear config error at startup
-    /// (spec §3.4 / §3.5).
+    /// the first message instead of a clear config error at startup.
     fn validate_channel_ids(&self) -> anyhow::Result<()> {
         use crate::channel_id_codec::validate_channel_id_part;
 
@@ -1679,8 +1677,8 @@ pub struct ReloadConfig {
 impl Default for ReloadConfig {
     fn default() -> Self {
         // No `mode`: hot paths apply in place, deploy-time paths are reported
-        // for the operator to apply via `havn gateway restart` (spec §8.4,
-        // issue #10). A legacy `[reload] mode = ...` in an existing config is
+        // for the operator to apply via `havn gateway restart`
+        // (issue #10). A legacy `[reload] mode = ...` in an existing config is
         // ignored rather than rejected.
         Self { debounce_ms: 300 }
     }
@@ -1691,7 +1689,7 @@ impl Default for ReloadConfig {
 pub struct TrustHeaderConfig {
     /// `true` to accept the identity header from upstream and resolve
     /// identity against the `users` table. Required for any non-loopback
-    /// listen address (spec §1.7); the gateway refuses to start
+    /// listen address; the gateway refuses to start
     /// otherwise. Default `false` so a fresh single-user install on
     /// loopback works out of the box.
     pub enabled: bool,
@@ -1733,7 +1731,7 @@ mod tests {
         let cfg = GatewayConfig::default();
         assert!(
             cfg.listen.starts_with("127.0.0.1"),
-            "loopback default required (§11)"
+            "loopback default required"
         );
     }
 
@@ -1796,7 +1794,7 @@ mod tests {
 
     #[test]
     fn channel_accounts_parse_from_toml_array_of_tables() {
-        // Spec §3.4 — operator-facing config shape.
+        // Operator-facing config shape.
         let s = r#"
             [[channels.telegram.accounts]]
             id = "alice-tg-bot"
@@ -1828,7 +1826,7 @@ mod tests {
 
     #[test]
     fn bindings_parse_as_top_level_array() {
-        // Spec §3.5 — bindings live at the top level (not nested per
+        // Bindings live at the top level (not nested per
         // channel) so cross-channel agents read naturally.
         let s = r#"
             [[bindings]]

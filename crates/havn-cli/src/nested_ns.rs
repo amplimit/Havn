@@ -1,4 +1,4 @@
-//! Nested user-namespace precheck (spec §16).
+//! Nested user-namespace precheck.
 //!
 //! Some workloads — anything that itself wants `unshare(CLONE_NEWUSER)`
 //! from inside the agent's own user namespace — depend on the host

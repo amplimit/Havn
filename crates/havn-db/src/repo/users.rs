@@ -182,7 +182,7 @@ pub async fn list(pool: &SqlitePool) -> Result<Vec<User>> {
 /// Single-user-mode bootstrap. Returns the only user in the database,
 /// creating a default `havn` user if none exist. Used by the gateway
 /// on first startup before the reverse proxy is wired up — the
-/// loopback-only single-user path of spec §1.7. It is an operator, also when
+/// loopback-only single-user path. It is an operator, also when
 /// the one before it was deleted.
 pub async fn ensure_default(pool: &SqlitePool) -> Result<User> {
     if let Some(user) = find_first(pool).await? {

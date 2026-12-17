@@ -75,7 +75,7 @@ pub enum SandboxError {
 /// intersects rulesets, narrowing access further.
 ///
 /// `extra_rw` / `extra_ro` are the union of every enabled MCP server's
-/// declared paths (spec §13 Phase 3). Each agent gets one Landlock
+/// declared paths. Each agent gets one Landlock
 /// ruleset for the whole process — child processes (the MCP server
 /// subprocesses) inherit it — so per-server isolation isn't possible
 /// without a per-server reaper. The trade-off is documented on
@@ -124,7 +124,7 @@ pub fn restrict_filesystem(
         }
     }
 
-    // MCP-server-declared extras (spec §13 Phase 3). v1 requires these
+    // MCP-server-declared extras. v1 requires these
     // paths to already exist on the host — typically under the
     // workspace or under /usr (e.g. /usr/share/havn/mcp-servers/<bin>'s
     // own data dir). Missing paths are skipped just like the system

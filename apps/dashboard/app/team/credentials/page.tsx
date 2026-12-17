@@ -2,7 +2,7 @@
 
 /**
  * `/team/credentials?id=` — team-shared LLM credentials with
- * per-user caps (spec §7, §10.3 admin view).
+ * per-user caps (admin view).
  *
  * Members see the list (so they understand what fallback keys exist).
  * Admins create / update / delete and configure the per-user caps that

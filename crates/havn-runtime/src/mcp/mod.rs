@@ -1,4 +1,4 @@
-//! MCP (Model Context Protocol) client integration — spec §13 Phase 3.
+//! MCP (Model Context Protocol) client integration.
 //!
 //! Operator-installed MCP server binaries under
 //! `/usr/share/havn/mcp-servers/<name>` are spawned as agent-runtime
@@ -11,7 +11,7 @@
 //!
 //! v1 scope (decisions locked above the implementation):
 //! - **Tools only.** Resources / Prompts deferred — Resources fight
-//!   with the frozen-system-prompt invariant (§9.4) and Prompts
+//!   with the frozen-system-prompt invariant and Prompts
 //!   overlap with `SKILL.md`.
 //! - **stdio, or remote.** A server with a `url` is remote (issue #234):
 //!   Streamable HTTP or HTTP+SSE through the agent's network egress

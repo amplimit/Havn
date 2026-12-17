@@ -7,7 +7,7 @@
 //! of every tab of the matching session; each tab's writer task drains its
 //! mpsc onto its `WebSocket`.
 //!
-//! WebChat is havn's built-in console (spec §3.6), not a channel adapter.
+//! WebChat is havn's built-in console, not a channel adapter.
 //! External channel adapters (Telegram, Slack, …) speak the HTTP+WS protocol
 //! at `/api/v1/channel` and never touch this router.
 

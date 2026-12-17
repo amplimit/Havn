@@ -1,4 +1,4 @@
-//! Tool execution surface for the agent runtime (spec §9.2).
+//! Tool execution surface for the agent runtime.
 //!
 //! Each [`Tool`] is a self-contained unit: name, JSON-schema input, async
 //! `execute`. The [`ToolRegistry`] holds the standard set, filters by policy
@@ -26,7 +26,7 @@ pub mod shell;
 pub mod skill_manage;
 pub mod subagent;
 
-/// Stable execution-context names. Match the keys spec §6.2 uses in
+/// Stable execution-context names. Match the keys of
 /// `policy.context_toolsets` so the YAML/JSON the operator writes there
 /// lines up one-to-one with the runtime's filter calls.
 ///
@@ -39,7 +39,7 @@ pub mod context {
     pub const WEBCHAT: &str = "webchat";
     pub const HEARTBEAT: &str = "heartbeat";
     pub const CRON: &str = "cron";
-    /// Used by the same-process `subagent_spawn` flow (spec §4.5). The
+    /// Used by the same-process `subagent_spawn` flow. The
     /// child loop runs under this context tag so operators can surgically
     /// disable specific tools inside subagents via
     /// `policy.context_toolsets.subagent.disabled`.
@@ -132,7 +132,7 @@ pub struct ToolRegistry {
     /// PreToolUse hook set. `None` until the runtime wires one in via
     /// [`Self::with_hooks`]; on dispatch the registry consults
     /// `HookSet::veto` and refuses denied calls. Held as `arc_swap`'s
-    /// `Hooks` so a future hot-reload (spec §8.4) can swap the rules
+    /// `Hooks` so a future hot-reload can swap the rules
     /// without locking the dispatch path.
     hooks: Option<crate::hooks::Hooks>,
     /// Asks the user about calls a hook's `ask` rule matches.
@@ -140,7 +140,7 @@ pub struct ToolRegistry {
 }
 
 impl ToolRegistry {
-    /// Build the standard tool set with two-layer policy enforcement (spec §6):
+    /// Build the standard tool set with two-layer policy enforcement:
     ///
     /// 1. **Capability layer (here, build time)** — drop tools whose
     ///    underlying capability is forbidden outright (`can_use_shell`,
@@ -191,7 +191,7 @@ impl ToolRegistry {
     /// Append `subagent_spawn` to the registry. Called only by the parent
     /// runtime after constructing the [`subagent::Bridge`]; subagent loops
     /// reuse the parent's pre-`with_subagent` registry and therefore
-    /// cannot recursively spawn (spec §4.5 rule 3).
+    /// cannot recursively spawn.
     ///
     /// Gated by `policy.permissions.can_spawn_subagents` — if the policy
     /// denies the capability, this is a no-op.
@@ -228,7 +228,7 @@ impl ToolRegistry {
     }
 
     /// Register every tool exposed by every successfully-started MCP
-    /// server (spec §13 Phase 3). Each registers as
+    /// server. Each registers as
     /// `mcp__<server>__<tool>`. No-op when the registry's policy
     /// disables `can_use_mcp` or no servers came up — even with the
     /// gate on, an operator who whitelisted servers that all failed
@@ -441,7 +441,7 @@ impl ToolRegistry {
             ));
         }
 
-        // PreToolUse hook check (spec §15 future hook surface, shipped
+        // PreToolUse hook check (future hook surface, shipped
         // early because web research found this is the highest-praised
         // ergonomic feature in Claude Code). Consult before
         // registry-find so a denied call doesn't even pay the lookup
@@ -935,7 +935,7 @@ mod tests {
 
     #[test]
     fn context_layer_hides_tool_in_one_context_only() {
-        // Spec §6.2 example: cron jobs run unattended; disable interactive
+        // Cron jobs run unattended; disable interactive
         // tools. Webchat should still see the full set.
         let reg = registry(policy_with_cron_disabled(&["shell", "file_write"]));
 
@@ -1377,7 +1377,7 @@ mod tests {
             .expect("in-memory sqlite")
     }
 
-    // ---- MCP layer (spec §13 Phase 3) ----------------------------------
+    // ---- MCP layer ----------------------------------
 
     /// Empty MCP-server set with `can_use_mcp = false` should be a
     /// strict no-op on the registry.

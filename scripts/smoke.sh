@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # scripts/smoke.sh — install → first-chat-ready end-to-end smoke test
-# (spec §12.1: ≤ 10 minutes onboarding SLO).
+# (≤ 10 minutes onboarding SLO).
 #
 # Times the wall-clock from install.sh start to "agent connected & WebChat
 # endpoint will accept connections", and asserts it stays under the SLO.

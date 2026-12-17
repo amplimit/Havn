@@ -1,4 +1,4 @@
-//! Teams repository (spec §5.1).
+//! Teams repository.
 //!
 //! A `team` groups users for shared agents, shared credentials, and a
 //! single audit log. Membership is mediated by [`super::team_memberships`];

@@ -1,4 +1,4 @@
-//! `/teams/{id}/roles` — per-team role management (spec §6.4, §10.3).
+//! `/teams/{id}/roles` — per-team role management.
 //!
 //! Roles are name + [`Policy`] JSON. Each freshly-created team gets
 //! `admin` and `member` seeded automatically (see `api::teams::create`),

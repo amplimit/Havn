@@ -1,5 +1,4 @@
-//! `/teams/{id}/audit-log` and `/me/audit-log` — audit log read API
-//! (spec §10.3).
+//! `/teams/{id}/audit-log` and `/me/audit-log` — audit log read API.
 //!
 //! Read-only. Pagination is `before=<rfc3339>&limit=100`-style: pass
 //! the oldest `created_at` you've seen as `before`, get the next page.
@@ -7,13 +6,13 @@
 //!
 //! Authorisation:
 //! - Team scope: caller must be a team admin AND the team's `policy.
-//!   admin_visibility.can_view_audit_log` must be true (spec §6.2
-//!   default `true` for admins). Members without admin role get 403.
+//!   admin_visibility.can_view_audit_log` must be true
+//!   (default `true` for admins). Members without admin role get 403.
 //! - User scope (`/me/audit-log`): the calling user can see actions
 //!   they themselves performed. Always allowed.
 //!
-//! Spec §10.3 calls for "JSON via API; CSV is `jq` user-side". We
-//! ship JSON only — `jq -r ...` from the command line covers the rare
+//! JSON only; CSV is `jq` user-side — `jq -r ...` from the command
+//! line covers the rare
 //! CSV need without a code path that grows stale.
 
 use axum::Json;
@@ -98,7 +97,7 @@ pub struct AuditListResponse {
 }
 
 /// `GET /teams/{id}/audit-log` — admin-only AND the admin's role
-/// policy must grant `admin_visibility.can_view_audit_log`. Spec §6.2
+/// policy must grant `admin_visibility.can_view_audit_log`. The
 /// default is `true` for the seeded admin role; admins who narrow
 /// their own role policy can also lock themselves out of this view
 /// — surfaced as 403 with a clear message.

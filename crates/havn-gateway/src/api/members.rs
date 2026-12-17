@@ -1,11 +1,11 @@
-//! `/teams/{id}/members` — team membership management (spec §8.3, §10.3).
+//! `/teams/{id}/members` — team membership management.
 //!
 //! All endpoints are admin-only — adding/removing members and changing
 //! their roles is sensitive. Listing is also admin-only because the
 //! roster includes display names that aren't otherwise discoverable.
 //!
-//! Spec §10.3 calls out: "no invite link / email flow — that's the
-//! upstream auth proxy's job". An admin types `havn user add ...` to
+//! There is no invite link or email flow — that's the upstream auth
+//! proxy's job. An admin types `havn user add ...` to
 //! provision the account, then opens this endpoint with the resulting
 //! id. The dashboard surfaces both steps.
 

@@ -1,4 +1,4 @@
-//! Credential resolution chain (spec §7.2) with team fall-through and
+//! Credential resolution chain with team fall-through and
 //! per-user caps for team-shared credentials.
 //!
 //! Resolution order:
@@ -25,8 +25,8 @@ use havn_db::repo::team_memberships;
 use sqlx::SqlitePool;
 use tracing::debug;
 
-/// Return the full credential chain for `(user_id, provider)`. Order
-/// matches spec §7.2: user-scoped first (member's own keys take
+/// Return the full credential chain for `(user_id, provider)`. Order:
+/// user-scoped first (member's own keys take
 /// precedence), then team-scoped (admins drop a fallback for the
 /// whole team).
 ///
@@ -98,7 +98,7 @@ pub async fn resolve_for_user(
     Ok(chain)
 }
 
-/// The caps `cred.limits` sets (spec §7.3 / §10.3):
+/// The caps `cred.limits` sets:
 ///
 /// ```json
 /// "limits": {
@@ -211,7 +211,7 @@ mod tests {
     async fn user_scope_precedes_team_scope() {
         // Admin sets up a team key with priority 100; user has their own
         // key at priority 1. The user key MUST come first regardless,
-        // because the user scope wins by spec §7.2.
+        // because the user scope always wins.
         let pool = connect_in_memory().await.expect("connect");
         let user = create_user(&pool, NewUser { display_name: "u" })
             .await

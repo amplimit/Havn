@@ -53,7 +53,7 @@ pub async fn handler(
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
-    // Origin must be present and on the allowlist (spec §11 ClawJacked mitigation).
+    // Origin must be present and on the allowlist (ClawJacked mitigation).
     let origin = headers
         .get(axum::http::header::ORIGIN)
         .and_then(|v| v.to_str().ok())
@@ -74,7 +74,8 @@ pub async fn handler(
     // Combined with the identity-header extractor above, this double-binds
     // the WS to the resolved subject — even if the upstream proxy
     // somehow leaked the cookie / SSO session, an attacker would also
-    // need to know the user's id to upgrade. Symmetric to spec §11.
+    // need to know the user's id to upgrade. Same idea as the Origin
+    // check above.
     if query.token != user.id.to_string() {
         warn!("rejecting webchat WS: token does not match resolved user");
         return Err(ApiError::BadRequest("invalid token".into()));

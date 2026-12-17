@@ -1,4 +1,4 @@
-//! Per-agent veth + NAT network setup (spec §4.1 / §6.3 v0.7).
+//! Per-agent veth + NAT network setup.
 //!
 //! Agents are launched in a fresh `CLONE_NEWNET` namespace, which by
 //! default contains nothing but `lo` (down). To give agents outbound

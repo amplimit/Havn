@@ -1,6 +1,6 @@
 # havn dashboard
 
-Next.js dashboard for the havn gateway (spec §10). Includes:
+Next.js dashboard for the havn gateway. Includes:
 
 - **agent list** (`/`) — start / stop / delete with live status pills
 - **agent creation** (`/agents/new`) — name + model picker

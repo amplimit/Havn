@@ -1,4 +1,4 @@
-//! PID-1-aware init hooks for the agent runtime (spec §4.1).
+//! PID-1-aware init hooks for the agent runtime.
 //!
 //! When the runtime is launched inside a fresh PID namespace by the
 //! `havn_spawner::namespace::NamespaceSpawner`, the kernel makes it PID 1

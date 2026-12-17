@@ -1,4 +1,4 @@
-//! RBAC primitives for team-scoped endpoints (spec §6, §10.3).
+//! RBAC primitives for team-scoped endpoints.
 //!
 //! Two questions every team-aware handler asks:
 //! 1. Is this user a member of this team at all?

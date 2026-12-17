@@ -1,4 +1,4 @@
-//! `/teams` and `/teams/{id}` endpoints (spec §8.3, §10.3).
+//! `/teams` and `/teams/{id}` endpoints.
 //!
 //! Teams group users for shared agents, shared credentials, and a
 //! single audit log. In multi-user mode the operator creates teams with
@@ -246,8 +246,8 @@ pub async fn patch(
 /// `None`), with the team's name + id snapshotted into details. The
 /// team-scoped audit endpoint can't surface this entry (the team is
 /// gone), but `/me/audit-log` shows it for the deleting admin with
-/// full forensic context. Spec §11 treats audit as a soft signal,
-/// so this trade-off is fine — the operator who needs to forensic
+/// full forensic context. Audit is a soft signal, not a security
+/// control, so this trade-off is fine — the operator who needs to forensic
 /// "who deleted team X" greps user audits, not team ones.
 pub async fn delete(
     State(state): State<AppState>,
@@ -380,7 +380,7 @@ pub struct TeamUsageResponse {
 }
 
 /// `GET /teams/{id}/usage?days=30` — token totals per user of the team's
-/// agents and credentials (see `list_team_usage`). Spec §10.3 admin view:
+/// agents and credentials (see `list_team_usage`). Admin view:
 /// admin-only, since it shows every member's activity.
 pub async fn usage(
     State(state): State<AppState>,

@@ -1,8 +1,7 @@
 "use client";
 
 /**
- * `/team?id=` overview tab — quick summary + admin-only delete
- * (spec §10.3).
+ * `/team?id=` overview tab — quick summary + admin-only delete.
  */
 
 import { useEffect, useState } from "react";

@@ -1,10 +1,10 @@
-//! Wire types for the channel-adapter HTTP+WS API (spec §3.1).
+//! Wire types for the channel-adapter HTTP+WS API.
 //!
 //! Distinct from the agent-socket protocol in [`crate::AgentToGateway`] /
 //! [`crate::GatewayToAgent`] — that's between gateway and the per-agent
 //! runtime over Unix domain sockets. This module's types travel between
 //! the gateway and **external adapter daemons** over a TCP WebSocket, in
-//! a different trust zone (spec §3 intro: adapters never see agent
+//! a different trust zone (adapters never see agent
 //! namespaces, the credential store, or policy state).
 //!
 //! A single WebSocket per (adapter daemon, channel account) carries
@@ -32,7 +32,7 @@ pub enum ChannelFrame {
     Outbound(ChannelOutbound),
     /// Adapter → gateway. Sent on reconnect; gateway replays anything
     /// from `since_seq + 1` onward that's still in the per-account
-    /// outbound buffer (spec §3.2; 5-minute window by default).
+    /// outbound buffer (5-minute window by default).
     Resume(ChannelResume),
     /// Either direction. Liveness check; receiver responds with `Pong`.
     Ping,
@@ -85,7 +85,7 @@ pub struct ChannelInbound {
     /// Adapter-side monotonic counter. Audit-only; the gateway logs
     /// duplicates (same `(account_id, seq)`) but doesn't reject them —
     /// a malicious adapter replaying inbound is a same-blast-radius
-    /// problem as any other adapter compromise (spec §3.2).
+    /// problem as any other adapter compromise.
     pub seq: u64,
     /// Operator-declared account this frame belongs to. The WS upgrade
     /// already authenticated the connection against one account; the
@@ -317,7 +317,7 @@ pub enum ChannelMessageContent {
     Audio {
         /// Adapter-supplied transcript. The agent's LLM context
         /// renders this with a `[voice, Ns]:` marker so the model
-        /// knows the original was speech (per spec §3, content-type
+        /// knows the original was speech (content-type
         /// universality criterion).
         transcript: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]

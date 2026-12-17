@@ -127,7 +127,7 @@ enum Command {
         #[command(subcommand)]
         action: ModelAction,
     },
-    /// Provision havn users (spec §1.7). Operator pre-populates the
+    /// Provision havn users. Operator pre-populates the
     /// users table with the identities the upstream proxy will emit
     /// (internal UUID or external id); any header value that doesn't
     /// match an existing user gets 403.
@@ -144,12 +144,12 @@ enum Command {
         #[command(subcommand)]
         action: LoginAction,
     },
-    /// Manage teams (spec §10.3). Same direct-DB approach as `user`.
+    /// Manage teams. Same direct-DB approach as `user`.
     Team {
         #[command(subcommand)]
         action: TeamAction,
     },
-    /// Manage roles within a team (spec §6, §10.3). Policies are
+    /// Manage roles within a team. Policies are
     /// JSON files passed via path; operators version their dotfiles.
     Role {
         #[command(subcommand)]
@@ -602,7 +602,7 @@ enum CredentialAction {
         provider: String,
         /// API key (or adapter token / OAuth2 access token).
         api_key: String,
-        /// Operator-supplied stable name handle (spec §7.3). Required
+        /// Operator-supplied stable name handle. Required
         /// for v0.2 channel adapter tokens and OAuth2 SaaS rows so
         /// they're addressable as `secret:<provider>:<name>`. Leave
         /// unset for v0.1-style LLM-fallback-chain rows.

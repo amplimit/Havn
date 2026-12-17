@@ -1,4 +1,4 @@
-//! Team memberships repository (spec §5.1).
+//! Team memberships repository.
 //!
 //! `(user_id, team_id)` is the primary key — one role per user per team.
 //! Adding the same user a second time is a conflict, not a silent
@@ -7,7 +7,7 @@
 //!
 //! All FKs are `ON DELETE CASCADE` for `users` / `teams` so dropping
 //! either end cleans up here. The `role_id` FK is `ON DELETE RESTRICT`
-//! (spec §5.1) — operators must move members to another role before
+//! — operators must move members to another role before
 //! deleting the role they're using.
 
 use chrono::{DateTime, Utc};

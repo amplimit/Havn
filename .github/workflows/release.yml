@@ -2,7 +2,7 @@ name: release
 
 # Builds statically-linked (musl) binaries and publishes them to a GitHub
 # Release. install.sh downloads these so operators get a single-file install
-# with no Rust toolchain and no compile step (spec §12.1).
+# with no Rust toolchain and no compile step.
 #
 # Trigger: push a tag like `v0.1.0`. `workflow_dispatch` runs the build for
 # testing (and, if given a `tag` input, uploads to that release).

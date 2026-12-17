@@ -4,7 +4,7 @@
   "private": true,
   "license": "AGPL-3.0-only",
   "repository": "https://github.com/amplimit/havn",
-  "description": "havn dashboard — agent list, chat, credentials, settings (spec §10).",
+  "description": "havn dashboard — agent list, chat, credentials, settings.",
   "engines": {
     "node": ">=22.13"
   },

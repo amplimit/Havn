@@ -1,5 +1,5 @@
 //! Round-trip encoding for `InboundMessage.channel_id` over external
-//! channel adapters (spec §3, decision A from v0.2 design discussion).
+//! channel adapters (decision A from v0.2 design discussion).
 //!
 //! When a channel-adapter inbound arrives, the gateway must remember
 //! enough to route the agent's eventual reply back through the right
@@ -24,8 +24,8 @@
 //!   silent black hole for in-flight conversations. Adapter sends
 //!   reply, gateway has no idea where it should go.
 //! - **DB side table** (`channel_routings(channel_id, channel,
-//!   account, sender, ts)`): violates "bindings are config-only — no
-//!   DB table" lineage from spec §3.5. Adds a write path on every
+//!   account, sender, ts)`): breaks the rule that bindings are
+//!   config-only, with no DB table. Adds a write path on every
 //!   inbound + cleanup logic for old rows.
 //!
 //! In-band encoding fits because:

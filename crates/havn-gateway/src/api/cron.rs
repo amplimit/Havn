@@ -1,4 +1,4 @@
-//! `/agents/{id}/cron` endpoints (spec §8.3 / §8.5).
+//! `/agents/{id}/cron` endpoints.
 
 use std::str::FromStr as _;
 
@@ -32,8 +32,8 @@ pub struct CreateCronRequest {
     /// Routing target. v0.6 accepts only `"local"` (write file + audit
     /// trail, no broadcast) or `"webchat"` (write file AND broadcast to
     /// any open WebChat sessions for this agent). Earlier drafts also
-    /// accepted `"telegram"` / `"slack"` / `"email"` / etc.; cut per
-    /// spec §8.5 because external channel delivery is the operator's
+    /// accepted `"telegram"` / `"slack"` / `"email"` / etc.; cut
+    /// because external channel delivery is the operator's
     /// webhook concern.
     #[serde(default = "default_deliver")]
     pub deliver: String,
@@ -52,7 +52,7 @@ fn validate_deliver(s: &str) -> Option<String> {
         other => Some(format!(
             "deliver must be 'local' or 'webchat'; got {other:?}. \
              External chat-platform delivery is the operator's webhook \
-             concern (spec §8.5)."
+             concern."
         )),
     }
 }
@@ -237,7 +237,7 @@ pub async fn create(
     let agent = crate::api::agents::resolve_agent(&agent_id, &user, &state).await?;
     let agent_id = agent.id;
 
-    // Spec §6.3 enforcement: `can_schedule_cron` is a per-user
+    // Policy enforcement: `can_schedule_cron` is a per-user
     // capability (the owner's team role for a team agent); refuse here
     // before INSERT so a denied user can never get a cron job into the table.
     let user_policy = crate::policy_resolver::for_owner(&state.db, &agent).await;

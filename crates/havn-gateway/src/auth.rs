@@ -1,4 +1,4 @@
-//! Identity resolution for incoming HTTP requests (spec §1.7).
+//! Identity resolution for incoming HTTP requests.
 //!
 //! This module resolves the *authorisation subject* of each request, from one
 //! of three sources:
@@ -356,7 +356,7 @@ pub async fn resolve(parts: &Parts, app: &AppState) -> Result<AuthedUser, ApiErr
         // anonymous caller the operator's identity.
         return Err(ApiError::Forbidden(format!(
             "{header} header missing; trust_header is enabled and the upstream \
-             proxy must forward identity (spec §1.7)"
+             proxy must forward identity"
         )));
     }
 

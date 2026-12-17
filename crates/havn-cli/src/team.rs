@@ -1,5 +1,5 @@
 //! `havn team {add,list,delete,add-member,remove-member,list-members}` —
-//! operator-side team provisioning (spec §10.3).
+//! operator-side team provisioning.
 //!
 //! Same direct-DB pattern as `havn user` (cli/src/user.rs): the
 //! operator runs these on the same host as the gateway and shouldn't

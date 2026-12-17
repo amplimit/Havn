@@ -1,10 +1,10 @@
 //! `/agents/:id/skills`, `/agents/:id/curator/reports`, and the
-//! pin/unpin endpoints (spec §9.3, §9.5).
+//! pin/unpin endpoints.
 //!
 //! Skill rows are read by the agent's runtime from its own agent.db
 //! (started if needed); the gateway never opens the file. Pin / unpin route through the agent socket as
 //! [`havn_proto::SkillPinRequest`] frames so `skills_index` stays
-//! single-writer (spec §5.2). The dashboard surfaces "agent must be
+//! single-writer. The dashboard surfaces "agent must be
 //! running" if the runtime is offline (HTTP 409).
 
 use axum::Json;
@@ -746,8 +746,8 @@ fn read_curator_reports(workspace: &std::path::Path) -> Option<Vec<CuratorReport
 
 /// `POST /agents/:id/skills/:name/pin` and `.../unpin` — flip the
 /// `pinned` flag on a workspace skill via the agent socket. Pinned
-/// skills are immune to the curator (spec §9.5). Same status-code
-/// shape as `memory::forget` (spec §5.2 single-writer).
+/// skills are immune to the curator. Same status-code
+/// shape as `memory::forget` (single-writer).
 pub async fn pin(
     State(state): State<AppState>,
     user: AuthedUser,
@@ -775,7 +775,7 @@ async fn set_pinned(
     let agent_id = agent.id;
     if !state.registry.is_connected(agent_id).await {
         return Err(ApiError::Conflict(
-            "agent is not running — start it to apply skill edits (spec §5.2 single-writer)".into(),
+            "agent is not running — start it to apply skill edits (single-writer)".into(),
         ));
     }
     // Defence in depth — keep prompt-injection-supplied skill names

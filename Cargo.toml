@@ -117,7 +117,7 @@ heifer = { version = "=0.5.1", default-features = false }
 # It parses untrusted files and changes quickly, so it is pinned.
 hayro = "=0.9.0"
 
-# Filesystem watch + atomic Arc swap for hot config reload (spec §8.4).
+# Filesystem watch + atomic Arc swap for hot config reload.
 notify = "9"
 arc-swap = "1"
 
@@ -130,13 +130,13 @@ serde_norway = "0.9"
 # checks them before tool dispatch.
 regex = "1"
 
-# Credential encryption-at-rest (spec §13 Phase 3). Symmetric passphrase
+# Credential encryption-at-rest. Symmetric passphrase
 # mode (scrypt-based); operator owns the lifecycle of HAVN_AGE_KEY env.
 # rust-age library, NOT the rage CLI.
 age = "0.13"
 secrecy = "0.10"
 
-# Model Context Protocol client (spec §13 Phase 3). The agent runtime
+# Model Context Protocol client. The agent runtime
 # spawns operator-installed MCP server binaries as child processes, and
 # connects to remote servers over Streamable HTTP through the agent's
 # egress (issue #234); the gateway runs their OAuth (`auth`, in its own
@@ -149,11 +149,11 @@ sse-stream = "0.2"
 oauth2 = { version = "5", default-features = false }
 
 # Linux LSM bindings used by the agent runtime to restrict filesystem access
-# at the kernel level (spec §4.1).
+# at the kernel level.
 landlock = "0.4"
 
 # seccomp-bpf compiler — Firecracker's library; restricts the agent's syscall
-# surface as a defence-in-depth on top of namespaces + Landlock (spec §4.1).
+# surface as a defence-in-depth on top of namespaces + Landlock.
 seccompiler = "0.5"
 
 # Invite codes for channel DMs (issue #25): OS randomness for the code,

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# havn — single-server installer (spec §12.1).
+# havn — single-server installer.
 #
 # Targets Ubuntu 24.04 LTS (also tested on Debian 12). Idempotent: safe to
 # re-run after an existing install.
@@ -69,7 +69,7 @@ if [ "$(id -u)" -ne 0 ]; then
 fi
 
 # 1. OS sanity check.
-[ "$(uname -s)" = "Linux" ] || die "havn only runs on Linux (spec §1.4)"
+[ "$(uname -s)" = "Linux" ] || die "havn only runs on Linux"
 
 # ── Path selection ───────────────────────────────────────────────────
 # In a checked-out repo we build that source by default — local dev and CI
@@ -220,7 +220,7 @@ fi
 # 6. Install binaries.
 log "installing binaries → $INSTALL_PREFIX"
 $SUDO install -d -m 755 "$INSTALL_PREFIX"
-# `havn-init` is the PID-1 shim (spec §4.1) — must live next to
+# `havn-init` is the PID-1 shim — must live next to
 # `havn-gateway` so the gateway's sibling-binary resolver finds it.
 for bin in $BINARIES; do
     [ -x "$ARTIFACT_DIR/$bin" ] || die "missing build artifact: $ARTIFACT_DIR/$bin"
@@ -242,7 +242,7 @@ if [ -f "$DOC_DIR/LICENSE" ]; then
     ok "licences → $DOC_DIR"
 fi
 
-# 7. Network tools the gateway runs for agent egress (veth + NAT, spec §4.1).
+# 7. Network tools the gateway runs for agent egress (veth + NAT).
 # Without iptables or nsenter the gateway still starts, but every agent has no
 # outbound network; without ip it refuses to start.
 missing_net=""
@@ -259,7 +259,7 @@ else
     warn "missing:$missing_net — agents will have no outbound network; install iptables (nft or legacy backend), iproute2 (ip) and util-linux (nsenter)"
 fi
 
-# 8. Create the dedicated `havn-wakecheck` system user (spec §8.5 / §11).
+# 8. Create the dedicated `havn-wakecheck` system user.
 # Wake-check subprocesses setuid to this UID so a malicious cron config can't
 # touch the gateway's data directory or hold its credentials.
 if [ "${HAVN_SKIP_USER:-0}" != "1" ]; then
@@ -269,7 +269,7 @@ if [ "${HAVN_SKIP_USER:-0}" != "1" ]; then
         log "creating system user havn-wakecheck"
         $SUDO useradd --system --no-create-home \
             --shell /usr/sbin/nologin \
-            --comment "havn cron wake-check sandbox UID (spec §8.5)" \
+            --comment "havn cron wake-check sandbox UID" \
             havn-wakecheck
         ok "user havn-wakecheck created"
     else

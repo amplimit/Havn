@@ -2,7 +2,7 @@
 
 /**
  * Team-scoped layout — shared sub-nav for `/team/*?id=` pages
- * (spec §10.3 admin views). Each tab is a Next route under this
+ * (admin views). Each tab is a Next route under this
  * folder; the layout provides the consistent header + nav strip.
  *
  * The team detail data is fetched once per render of the layout so

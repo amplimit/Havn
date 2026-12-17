@@ -1,4 +1,4 @@
-//! Daily background pass that ages out expired memory rows (spec §9.4).
+//! Daily background pass that ages out expired memory rows.
 //!
 //! From the user's seat: facts the agent learned about you 90 days ago
 //! that you haven't reinforced shouldn't keep dominating the agent's

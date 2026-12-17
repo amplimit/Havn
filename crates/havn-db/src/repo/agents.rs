@@ -156,7 +156,7 @@ pub async fn find_by_owner_and_name(
 }
 
 /// Number of agents owned by `owner_id`. Used by the policy gate that
-/// enforces `Policy::max_agents` (spec §6.3) without paying the cost of
+/// enforces `Policy::max_agents` without paying the cost of
 /// loading every row.
 pub async fn count_for_owner(pool: &SqlitePool, owner_id: UserId) -> Result<u32> {
     let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agents WHERE owner_id = ?1")

@@ -1,4 +1,4 @@
-//! LLM proxy — gateway-side caller for upstream providers (spec §8.2 + §7.4 + §13 Phase 3).
+//! LLM proxy — gateway-side caller for upstream providers.
 //!
 //! Phase 1 shipped Anthropic-only. Phase 3 adds OpenAI, OpenRouter, and
 //! Gemini behind a [`provider::LlmProvider`] trait. The fallback policy

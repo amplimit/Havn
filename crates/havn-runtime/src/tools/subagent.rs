@@ -1,4 +1,4 @@
-//! `subagent_spawn` tool — same-process tokio-task subagents (spec §4.5).
+//! `subagent_spawn` tool — same-process tokio-task subagents.
 //!
 //! What the user sees: their main agent calls `subagent_spawn` once or
 //! several times in a single assistant turn (Anthropic supports parallel
@@ -7,8 +7,8 @@
 //! turns. Each returns its final assistant text as a `tool_result`. The
 //! parent then synthesises across results in its next turn.
 //!
-//! Why same-process: see spec §4.5 rationale. Short version: subagents
-//! satisfy every spec §4.5 boundary rule for free in-process (parent
+//! Why same-process: subagents get the boundary rules (no orphans,
+//! shared resource ceiling, no leftover state) for free in-process (parent
 //! process death = OS reaps the whole tokio runtime; cgroup ceiling
 //! already covers the whole process; no tmpfs to clean up). Spawn cost
 //! is microseconds; prefix-cache stays warm because the subagent reuses
@@ -36,13 +36,13 @@ use crate::system_prompt::SystemPrompt;
 use crate::tool_loop::{self, LoopHandle};
 use crate::tools::{Tool, ToolCtx, ToolResult, context};
 
-/// Hard cap on per-parent concurrent subagents (spec §4.5 rule 6).
+/// Hard cap on per-parent concurrent subagents.
 /// Bounds a buggy / prompt-injected parent that asks for thousands at once.
 pub const SUBAGENT_MAX_CONCURRENT: usize = 8;
 
 /// Default snapshot depth — number of most-recent parent turns the subagent
 /// inherits when `context: "fork"` (the default). Tuned tight so token
-/// overhead stays bounded; the user-facing rationale is in spec §4.5.
+/// overhead stays bounded.
 pub const FORK_HISTORY_DEPTH: usize = 10;
 
 /// Shared state the [`SubagentSpawnTool`] uses to launch sub-loops.
@@ -54,7 +54,7 @@ pub struct Bridge {
     pub parent_system_prompt: Arc<SystemPrompt>,
     /// Loop handle for *child* tool loops: same writer_tx / pending /
     /// tool_env as the parent, but a registry that lacks `subagent_spawn`
-    /// (spec §4.5 rule 3).
+    /// (no recursive spawning).
     pub child_handle: LoopHandle,
     /// The models the agent may use (issue #222): what a subagent may be
     /// given. Empty from an older gateway.

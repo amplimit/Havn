@@ -10,7 +10,7 @@
  * The PATCH endpoint shallow-merges config keys, so saving "model" doesn't
  * disturb "heartbeat" or any per-agent policy override set elsewhere.
  * Changes apply on the agent's next start: a running runtime keeps its
- * frozen system prompt and policy (spec §9.4).
+ * frozen system prompt and policy.
  */
 
 import { cloneElement, isValidElement, useCallback, useEffect, useId, useRef, useState } from "react";
@@ -959,17 +959,17 @@ function SettingsSheet(props: {
 }
 
 /**
- * Bootstrap-file editor: SOUL.md / HEARTBEAT.md (spec §5.3, §9.4
- * layer 2). Each file gets its own textarea + save button
+ * Bootstrap-file editor: SOUL.md / HEARTBEAT.md. Each file gets its
+ * own textarea + save button
  * because (a) the two have different effect timing and the user
  * benefits from a clear "saved!" beat per file, (b) one big form
  * makes a typo in HEARTBEAT.md block a SOUL.md save the user really
  * wanted to land. Independent saves keep it simple.
  *
- * Effect timing on the hint lines mirrors spec §9.4: SOUL is
+ * Effect timing on the hint lines follows the frozen-prompt rule: SOUL is
  * frozen into the system prompt at session start, so edits land on
  * the agent's next start. HEARTBEAT.md is the deliberate exception —
- * it's re-read on every tick (§9.6), so edits land on the next tick
+ * it's re-read on every tick, so edits land on the next tick
  * (≤ 30 min by default). What USER.md held is public memory now
  * (issue #309): the memory page edits it.
  */
@@ -3462,7 +3462,7 @@ function MyDomainsEditor({ onSaved }: { onSaved: () => void }) {
 }
 
 /**
- * MCP servers section (spec §13 Phase 3, remote servers issue #234). Lets
+ * MCP servers section (remote servers issue #234). Lets
  * the owner toggle the master gate (`policy.permissions.can_use_mcp`) and
  * edit the whitelist (`policy.mcp_servers`): stdio binaries the operator
  * installed, and remote servers over Streamable HTTP or HTTP+SSE, with

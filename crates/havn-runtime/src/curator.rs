@@ -1,5 +1,5 @@
-//! Curator — periodic consolidation pass over the agent's skill library
-//! (spec §9.5). Two phases:
+//! Curator — periodic consolidation pass over the agent's skill library.
+//! Two phases:
 //!
 //! 1. **Rule-based aging**: archive any workspace skill whose
 //!    `last_used_at` is older than [`STALE_THRESHOLD_DAYS`] *and* whose
@@ -40,9 +40,9 @@ use uuid::Uuid;
 use crate::tool_loop::Pending;
 
 /// Skills idle for more than this number of days are eligible for
-/// rule-based archive. Spec §9.5 gives 30d for "stale" / 90d for
-/// "archive"; we use the archive threshold directly because Phase 2
-/// doesn't expose a separate "stale" UI state — once unused that long
+/// rule-based archive. There are two thresholds, 30d for "stale" and
+/// 90d for "archive"; we use the archive threshold directly because
+/// there is no separate "stale" UI state — once unused that long
 /// the safe move is to archive.
 pub const STALE_THRESHOLD_DAYS: i64 = 90;
 

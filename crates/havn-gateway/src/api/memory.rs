@@ -1,5 +1,4 @@
-//! `/agents/:id/memory` — admin view of the agent's typed memory
-//! (spec §9.4).
+//! `/agents/:id/memory` — admin view of the agent's typed memory.
 //!
 //! Lets the user see, in the dashboard, exactly what the agent has
 //! remembered about them, grouped by kind, with the supersedes audit
@@ -9,7 +8,7 @@
 //!
 //! `DELETE /agents/:id/memory/:key` routes the request through the
 //! agent socket as a [`havn_proto::MemoryForgetRequest`] frame —
-//! agent.db remains single-writer (spec §5.2). Requires the agent to
+//! agent.db remains single-writer. Requires the agent to
 //! be running; offline deletes return 409. `PUT` saves an entry the
 //! user added or edited the same way, as a data request, and `PUT
 //! .../visibility` makes one private or public (issue #309).
@@ -301,7 +300,7 @@ pub async fn set_visibility(
 }
 
 /// `DELETE /agents/:id/memory/:key` — soft-delete a memory row via
-/// the agent socket (spec §5.2 single-writer invariant). The runtime's
+/// the agent socket (single-writer invariant). The runtime's
 /// `memory::forget` archives the row and suffixes the key with
 /// `@forgotten:<ts>` for audit.
 ///
@@ -321,8 +320,7 @@ pub async fn forget(
     let agent_id = agent.id;
     if !state.registry.is_connected(agent_id).await {
         return Err(ApiError::Conflict(
-            "agent is not running — start it to apply memory edits (spec §5.2 single-writer)"
-                .into(),
+            "agent is not running — start it to apply memory edits (single-writer)".into(),
         ));
     }
 

@@ -1,19 +1,19 @@
-//! Bootstrap files + frozen system prompt assembly (spec §5.3, §9.4).
+//! Bootstrap files + frozen system prompt assembly.
 //!
 //! [`BootstrapFiles`] holds the trimmed contents of every bootstrap file
 //! the agent owns. Each field is `None` when the file is missing or
-//! whitespace-only — per spec §5.3 "Empty files are skipped silently."
+//! whitespace-only — "Empty files are skipped silently."
 //!
 //! v0.7 renames the persona file from `SYSTEM.md` back to `SOUL.md`:
 //! - `SOUL.md` — persona + identity (tone, values, name, purpose).
-//! - `HEARTBEAT.md` — re-read on every heartbeat tick (§9.6).
+//! - `HEARTBEAT.md` — re-read on every heartbeat tick.
 //!
 //! `USER.md` is no longer read: what the agent should always know about
 //! its owner is a public fact in memory (issue #309), and an existing
 //! `USER.md` is folded into one once, then kept as `USER.md.bak`.
 //!
 //! `MEMORY.md` from earlier drafts is gone: the typed memory table
-//! (§9.4) is the source of truth for the agent's accumulated facts;
+//! is the source of truth for the agent's accumulated facts;
 //! the runtime auto-injects active rows into the system prompt at
 //! every LLM call. Maintaining a parallel markdown file was double-
 //! bookkeeping.
@@ -41,7 +41,7 @@
 //! runtime process's lifetime — mid-session edits to SOUL.md do
 //! **not** retroactively change the running session.
 //! `HEARTBEAT.md` is the deliberate exception: re-read on every
-//! heartbeat tick (spec §9.6), so users can edit and the next tick
+//! heartbeat tick, so users can edit and the next tick
 //! observes.
 
 use std::path::Path;
@@ -227,8 +227,8 @@ impl BootstrapFiles {
         )
     }
 
-    /// Build a "cron-mode" system prompt — `skip_memory: true` per
-    /// spec §8.5. Cron contexts inherit the agent's persona/identity
+    /// Build a "cron-mode" system prompt — `skip_memory: true`.
+    /// Cron contexts inherit the agent's persona/identity
     /// (SOUL) but skip HEARTBEAT.md (that is for interactive use; cron
     /// is fresh-context).
     pub fn cron_system_prompt(&self, platform_ctx: Option<&str>) -> SystemPrompt {
@@ -284,7 +284,7 @@ impl SystemPrompt {
     /// Produce a one-off augmented copy with `extra` appended after a
     /// horizontal rule. Used per-turn to splice retrieved skills /
     /// recent events into the LLM call without mutating the frozen
-    /// base (spec §9.4 invariant).
+    /// base (the frozen-prompt invariant).
     pub fn augmented(&self, extra: &str) -> Self {
         let text = match self.text.as_deref() {
             Some(base) => format!("{base}\n\n---\n\n{extra}"),

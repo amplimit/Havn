@@ -82,7 +82,7 @@ struct AppState {
     db: SqlitePool,
     /// User created by `users::ensure_default` at first startup. The
     /// `auth::AuthedUser` extractor returns this when `trust_header`
-    /// is off (single-user loopback mode, spec §1.7).
+    /// is off (single-user loopback mode).
     pub bootstrap_user_id: UserId,
     /// Hashes the passwords of the dashboard's login and slows down guessing.
     pub passwords: login::Passwords,
@@ -103,12 +103,12 @@ struct AppState {
     pub spawner: Arc<dyn AgentSpawner>,
     pub workspace_root: PathBuf,
     pub runtime_binary: PathBuf,
-    /// `havn-init` shim path (spec §4.1) — passed to `NamespaceSpawner` so
+    /// `havn-init` shim path — passed to `NamespaceSpawner` so
     /// the runtime ends up as PID 1 in its namespace. None on hosts where
     /// the file is missing; the spawner errors clearly in that case.
     pub init_binary: Option<PathBuf>,
     pub agent_socket_path: PathBuf,
-    /// Operator-declared extra bind-mounts (spec §4.1 v0.7). Cloned
+    /// Operator-declared extra bind-mounts. Cloned
     /// from `GatewayConfig::extra_mounts` at startup and threaded into
     /// every `AgentSpawnConfig` plus every Welcome frame. Held by value
     /// (not ArcSwap) — adding/removing mounts requires a gateway
@@ -118,19 +118,19 @@ struct AppState {
     /// The directory of the skills for every agent, and the rules on skills
     /// (issue #447); one of `extra_mounts`.
     pub shared_skills: Arc<PathBuf>,
-    /// Operator-declared in-namespace tmpfs mounts (spec §16.2). Same
+    /// Operator-declared in-namespace tmpfs mounts. Same
     /// lifetime / restart-required semantics as `extra_mounts`.
     pub tmpfs_mounts: Vec<havn_spawner::TmpfsMount>,
-    /// Operator-declared seccomp syscall allowances (spec §16.2). Same
+    /// Operator-declared seccomp syscall allowances. Same
     /// lifetime / restart-required semantics as `extra_mounts`. The
     /// runtime validates names against `libc::SYS_*` at startup and
     /// refuses unknown ones.
     pub seccomp_allow_extra: Vec<String>,
     /// DNS servers written into agent ns `/etc/resolv.conf` when the
-    /// agent has egress allowed (spec §6.3 v0.7). Operator-configurable
+    /// agent has egress allowed. Operator-configurable
     /// via `[network] agent_dns`.
     pub agent_dns: Vec<String>,
-    /// Channel-adapter accounts keyed by channel id (spec §3.4). Source
+    /// Channel-adapter accounts keyed by channel id. Source
     /// of truth for "which (channel, account) pairs are allowed to open
     /// a `/api/v1/channel` WS"; the WS handler rejects connections for
     /// pairs not declared here. Who may reach each account is reloaded
@@ -139,23 +139,23 @@ struct AppState {
     pub channels: std::sync::Arc<
         arc_swap::ArcSwap<std::collections::BTreeMap<String, crate::config::ChannelEntry>>,
     >,
-    /// Cross-channel agent bindings (spec §3.5). The router consults
+    /// Cross-channel agent bindings. The router consults
     /// this to translate inbound `(channel, account)` → `agent_id`. Startup
-    /// snapshot; `[[bindings]]` edits are restart-class (spec §8.4 / §3.5).
+    /// snapshot; `[[bindings]]` edits are restart-class.
     pub bindings: Arc<Vec<config::ChannelBindingConfig>>,
     /// Per-(channel, account) outbound mpsc map for connected channel
     /// adapter daemons. Populated when a `/api/v1/channel` WS opens;
     /// drained when an agent replies — see [`crate::channel_router`].
     pub channel_router: channel_router::ChannelRouter,
-    /// Per-sender cooldown for dm_policy rejection messages (spec §3.4,
-    /// issue #23). Prevents the bot from becoming a traffic reflector
+    /// Per-sender cooldown for dm_policy rejection messages
+    /// (issue #23). Prevents the bot from becoming a traffic reflector
     /// when unauthorized senders spam it.
     pub dm_reject_limiter: crate::api::channel::DmRejectLimiter,
     /// Per-sender budget for invite-code attempts (issue #25).
     pub invite_attempt_limiter: crate::api::channel::InviteAttemptLimiter,
     pub webchat_router: WebChatRouter,
-    /// Origins accepted on the `WebChat` WS endpoint (spec §11). Hot-reloaded
-    /// via the config watcher (spec §8.4) — readers swap-load atomically.
+    /// Origins accepted on the `WebChat` WS endpoint. Hot-reloaded
+    /// via the config watcher — readers swap-load atomically.
     pub allowed_origins: Arc<ArcSwap<Vec<String>>>,
     /// Pending admin RPC senders for `MemoryForget` / `SkillPin` —
     /// the dashboard's write paths. See [`crate::admin_rpc`].
@@ -171,7 +171,7 @@ struct AppState {
             std::collections::HashMap<havn_core::AgentId, Arc<tokio::sync::Mutex<()>>>,
         >,
     >,
-    /// Credential encryption-at-rest handle (spec §13 Phase 3).
+    /// Credential encryption-at-rest handle.
     /// `None` means the operator hasn't set `HAVN_AGE_KEY` AND the
     /// credentials table is empty — in that mode the gateway runs
     /// but credential POSTs return a clear error. Once any
@@ -275,10 +275,10 @@ async fn serve() -> anyhow::Result<()> {
     );
 
     enforce_listen_safety(&cfg.listen, cfg.trust_header.enabled)
-        .context("listen-address safety check (spec §1.7)")?;
+        .context("listen-address safety check")?;
     if !cfg.dashboard_listen.is_empty() {
         enforce_listen_safety(&cfg.dashboard_listen, cfg.trust_header.enabled)
-            .context("dashboard_listen safety check (spec §1.7)")?;
+            .context("dashboard_listen safety check")?;
     }
     let identity = auth::IdentityHeader::from_config(&cfg.trust_header)
         .map_err(anyhow::Error::msg)
@@ -306,7 +306,7 @@ async fn serve() -> anyhow::Result<()> {
         None
     };
 
-    // Spec §3.5 — surface bindings that reference nonexistent channels
+    // Surface bindings that reference nonexistent channels
     // or accounts. Warn-not-fail because operators commenting out an
     // account temporarily shouldn't crash every other binding's
     // gateway. Agent-id existence is checked at first inbound dispatch
@@ -433,7 +433,7 @@ async fn serve() -> anyhow::Result<()> {
     }
     info!(user_id = %user.id, name = %user.display_name, login, "the host acts as this user");
 
-    // Credential encryption-at-rest boot guard (spec §13 Phase 3).
+    // Credential encryption-at-rest boot guard.
     // Resolution table:
     //   HAVN_AGE_KEY set    + creds empty  → Some(ring); migration no-ops.
     //   HAVN_AGE_KEY set    + creds exist  → Some(ring); migration encrypts legacy rows.
@@ -462,8 +462,7 @@ async fn serve() -> anyhow::Result<()> {
                     "HAVN_AGE_KEY env var is not set, but {count} credential(s) or agent \
                      secret(s) exist. \
                      Set HAVN_AGE_KEY to the operator passphrase before starting the gateway. \
-                     Refusing to boot with credentials in an unmigrated / undecryptable state \
-                     (spec §13 Phase 3)."
+                     Refusing to boot with credentials in an unmigrated / undecryptable state."
                 );
             }
             tracing::warn!(
@@ -806,7 +805,7 @@ async fn serve() -> anyhow::Result<()> {
     let liveness_task = tokio::spawn(supervisor::run_liveness_checks(state.clone()));
     let shutdown_state = state.clone();
 
-    // Background task: heartbeat scheduler (spec §9.6).
+    // Background task: heartbeat scheduler.
     let heartbeat = heartbeat::HeartbeatScheduler::new(
         registry.clone(),
         db.clone(),
@@ -826,7 +825,7 @@ async fn serve() -> anyhow::Result<()> {
         state.registry.clone(),
     ));
 
-    // Background task: cron scheduler (spec §8.5).
+    // Background task: cron scheduler.
     let cron_task = tokio::spawn(async move {
         cron_scheduler.run().await;
     });
@@ -837,7 +836,7 @@ async fn serve() -> anyhow::Result<()> {
         .update_check
         .then(|| update_check::spawn(state.http.clone()));
 
-    // Background task: config watcher (spec §8.4).
+    // Background task: config watcher.
     let reload_task = reload::spawn_watcher(config_path, cfg.clone(), reload_handles);
 
     let metrics_state = state.clone();
@@ -1345,7 +1344,7 @@ fn management() -> Router<AppState> {
             "/agents/{id}/curator/reports",
             get(api::skills::curator_reports),
         )
-        // Team management surface (spec §10.3 admin views).
+        // Team management surface (admin views).
         .route("/teams", get(api::teams::list).post(api::teams::create))
         .route(
             "/teams/{id}",
@@ -1639,7 +1638,7 @@ fn select_spawner(network: &config::NetworkConfig) -> anyhow::Result<Spawning> {
         match NamespaceSpawner::try_init_with_pool(pool) {
             Ok(mut s) => {
                 info!(pool_cidr = %pool.cidr(), "agent spawner: NamespaceSpawner (cgroup v2 isolation)");
-                // Per-agent network (spec §4.1, §6.3 v0.7). Idempotent
+                // Per-agent network. Idempotent
                 // host-wide setup: MASQUERADE + FORWARD rules +
                 // ip_forward sysctl, all targeting the operator-
                 // configured pool. Failure is non-fatal — agents that
@@ -1700,7 +1699,7 @@ fn select_spawner(network: &config::NetworkConfig) -> anyhow::Result<Spawning> {
 }
 
 /// Refuse to start when the gateway is bound to a non-loopback address
-/// without explicit trust-header opt-in (spec §1.7). havn does no
+/// without explicit trust-header opt-in. havn does no
 /// authentication itself; if you expose it raw to the network you've
 /// turned it into an open relay for whichever LLM credentials live
 /// in the database. This guard is the loudest no havn can give.
@@ -1778,8 +1777,7 @@ fn enforce_listen_safety(listen: &str, trust_header_enabled: bool) -> anyhow::Re
          Fix: set [trust_header] enabled = true in config.toml \
          (or HAVN_TRUST_HEADER=1 in the env), put a reverse proxy that \
          sets the identity header in front of the gateway, and provision users \
-         via `havn user add --external-id <value> --display-name \"...\"`. \
-         See spec §1.7."
+         via `havn user add --external-id <value> --display-name \"...\"`."
     );
 }
 

@@ -1,4 +1,4 @@
-//! `/credentials` REST endpoints (spec §8.3).
+//! `/credentials` REST endpoints.
 
 use axum::Json;
 use axum::extract::{Path, State};
@@ -20,7 +20,7 @@ use crate::auth::AuthedUser;
 #[derive(Debug, Deserialize)]
 pub struct CreateCredentialRequest {
     pub provider: String,
-    /// Optional v0.2 handle (spec §7.3). When present, the credential is
+    /// Optional v0.2 handle. When present, the credential is
     /// addressable by `secret:<provider>:<name>` from config blocks
     /// (channel adapter tokens, OAuth2 SaaS rows). When absent, the row
     /// behaves as v0.1 — fallback-chain only, looked up by provider +
@@ -97,7 +97,7 @@ pub async fn create(
 
     let owner = user.id.to_string();
     // Encrypt the user-supplied plaintext API key before it crosses
-    // the DB boundary (spec §13 Phase 3). KeyRing is `None` only on a
+    // the DB boundary. KeyRing is `None` only on a
     // fresh install where the operator hasn't set HAVN_AGE_KEY AND
     // no credentials exist yet — refuse the write rather than letting
     // a plaintext row sneak in.

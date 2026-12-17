@@ -1,12 +1,12 @@
 "use client";
 
 /**
- * `/team/audit?id=` — admin-only audit log viewer (spec §10.3).
+ * `/team/audit?id=` — admin-only audit log viewer.
  *
  * Pagination is `before=<rfc3339>` cursor-style — older pages hang off
  * the oldest visible row. Filters (action prefix, agent, user) compose
- * with AND. Spec §10.3 promises "JSON via API; CSV is jq user-side";
- * we render JSON inline.
+ * with AND. The API returns JSON (CSV is jq user-side); we render it
+ * inline.
  */
 
 import { useEffect, useRef, useState } from "react";

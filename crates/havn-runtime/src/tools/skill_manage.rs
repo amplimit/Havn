@@ -1,5 +1,4 @@
-//! `skill_manage` tool — agent-driven skill creation / edit / removal
-//! (spec §9.3, Phase 2).
+//! `skill_manage` tool — agent-driven skill creation / edit / removal.
 //!
 //! From the user's seat: when an agent figures out a non-trivial way to
 //! do something — an effective git workflow, a code-review rubric the
@@ -36,7 +35,7 @@ enum Action {
     Create {
         name: String,
         description: String,
-        /// Markdown body, ≤ 100 KB (spec §9.3).
+        /// Markdown body, ≤ 100 KB.
         body: String,
         #[serde(default)]
         version: Option<String>,
@@ -60,7 +59,7 @@ enum Action {
     /// List all workspace-created skills (name + description).
     List,
     /// Mark a skill as pinned. Pinned skills are immune to the
-    /// curator (spec §9.5) — use when a skill is load-bearing and you
+    /// curator — use when a skill is load-bearing and you
     /// don't want auto-archive or LLM consolidation to touch it.
     Pin { name: String },
     /// Reverse `pin`; the skill becomes curator-eligible again.
@@ -90,7 +89,7 @@ impl Tool for SkillManageTool {
                 "action": {
                     "type": "string",
                     "enum": ["create", "update", "delete", "list", "pin", "unpin"],
-                    "description": "Which action to perform. pin/unpin protect a skill from the curator (spec §9.5)."
+                    "description": "Which action to perform. pin/unpin protect a skill from the curator."
                 },
                 "name": {
                     "type": "string",

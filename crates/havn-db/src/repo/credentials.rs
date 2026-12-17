@@ -7,7 +7,7 @@
 //! Decryption is the gateway's job (`gateway::keyring::KeyRing::decrypt`)
 //! and happens at the single read site in `llm_proxy`.
 //!
-//! Spec §13 Phase 3: encryption-at-rest landed via age symmetric
+//! Encryption-at-rest landed via age symmetric
 //! passphrase mode, with the operator-owned `HAVN_AGE_KEY` env var.
 //! The DB layer is intentionally crypto-agnostic — the repo just
 //! stores opaque bytes; gateway decides what's in them.
@@ -51,7 +51,7 @@ pub struct Credential {
     pub scope: CredentialScope,
     pub scope_id: String,
     pub provider: String,
-    /// Operator-supplied handle (spec §7.3). `None` = legacy v0.1 row
+    /// Operator-supplied handle. `None` = legacy v0.1 row
     /// addressable only via the priority-chain fallback. `Some(...)` =
     /// v0.2 named row addressable as `(scope, scope_id, provider, name)`
     /// — used by channel adapter tokens and OAuth2 SaaS credentials.
@@ -187,7 +187,7 @@ pub async fn list_for_scope(
 }
 
 /// List enabled credentials for `(scope, scope_id, provider)` ordered by priority desc.
-/// This is the priority chain consumed by the credential resolver (spec §7.2).
+/// This is the priority chain consumed by the credential resolver.
 pub async fn list_active_for_provider(
     pool: &SqlitePool,
     scope: CredentialScope,

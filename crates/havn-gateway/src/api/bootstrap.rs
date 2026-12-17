@@ -1,5 +1,5 @@
 //! `/agents/:id/bootstrap` — read & write the per-agent bootstrap
-//! markdown files (spec §5.3, §9.4 layer 2).
+//! markdown files.
 //!
 //! These are the two plain-text files that drive the agent's
 //! persona + ambient state:
@@ -7,7 +7,7 @@
 //! | File          | What it holds                                    | When edits take effect             |
 //! | ------------- | ------------------------------------------------ | ---------------------------------- |
 //! | `SOUL.md`     | Persona + identity (tone, values, name, purpose); in every chat, so public (issue #300) | Next agent restart (frozen prompt) |
-//! | `HEARTBEAT.md`| Plain-language instructions for the periodic self-tick (§9.6) | Next heartbeat tick (re-read fresh — the deliberate exception to the frozen-prompt invariant) |
+//! | `HEARTBEAT.md`| Plain-language instructions for the periodic self-tick | Next heartbeat tick (re-read fresh — the deliberate exception to the frozen-prompt invariant) |
 //!
 //! `USER.md` is no longer one of them: what anyone may know about the
 //! owner is a public fact in memory, and the runtime folds an existing
@@ -41,7 +41,7 @@ const HEARTBEAT_MD: &str = "HEARTBEAT.md";
 /// v0.6 filename — read as fallback when SOUL.md is absent.
 const LEGACY_SYSTEM_MD: &str = "SYSTEM.md";
 
-/// Hard cap matching the runtime side's per-skill body cap (§9.3) —
+/// Hard cap matching the runtime side's per-skill body cap —
 /// bootstrap files don't need to be bigger; system prompts that
 /// large overwhelm the model anyway. Catches a copy-paste accident
 /// before the gateway writes it.

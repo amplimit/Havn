@@ -1,8 +1,7 @@
 "use client";
 
 /**
- * `/teams` — landing page for the multi-tenant management surface
- * (spec §10.3).
+ * `/teams` — landing page for the multi-tenant management surface.
  *
  * Shows every team the calling user belongs to, plus a create-team
  * form. Single-user operators see an empty state with a one-click

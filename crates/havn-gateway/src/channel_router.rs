@@ -1,4 +1,4 @@
-//! Per-account router for the `/api/v1/channel` WS endpoint (spec §3).
+//! Per-account router for the `/api/v1/channel` WS endpoint.
 //!
 //! Each open external-channel WebSocket holds one entry keyed by
 //! `(channel, account_id)`. When the gateway needs to deliver an
@@ -16,7 +16,7 @@
 //!   ALL users of one bot identity, so the routing key is the bot
 //!   identity (account), not a per-user session.
 //!
-//! Replay buffer (spec §3.2): per-account in-memory ring of the most
+//! Replay buffer: per-account in-memory ring of the most
 //! recent outbound frames within a sliding 5-minute window. Adapters
 //! reconnect with `Resume{since_seq}`; the gateway replays buffered
 //! frames whose seq > since_seq. The seq counter is monotonic per
@@ -28,7 +28,7 @@
 //! before any adapter connected too (after a gateway restart, until the
 //! adapter is back). Overflow (more than [`REPLAY_MAX_FRAMES`] in the
 //! window) drops the oldest entry with a warn log; agents do not block on
-//! adapter availability (spec §3.2).
+//! adapter availability.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -41,7 +41,7 @@ use tracing::warn;
 
 use crate::config::{ChannelBindingConfig, ChannelEntry, DmPolicy};
 
-/// Sliding window for the per-account replay buffer (spec §3.2).
+/// Sliding window for the per-account replay buffer.
 const REPLAY_WINDOW: Duration = Duration::from_secs(300);
 
 /// Hard cap on buffered frames per account, regardless of window.
@@ -84,7 +84,7 @@ struct AccountState {
     /// disconnect and reconnect. Replay-buffer state survives the gap.
     tx: Option<mpsc::Sender<ChannelFrame>>,
     /// Gateway-side monotonic seq for outbound frames to this account
-    /// (spec §3.1 — adapters track the last seq they acked and use it
+    /// (adapters track the last seq they acked and use it
     /// in `Resume` after reconnect). Never resets — that's the whole
     /// point of `Resume{since_seq}`.
     next_seq: u64,
@@ -164,7 +164,7 @@ pub enum DeliverError {
     /// account) pair. The reply is kept in the replay buffer for its
     /// `Resume`; the caller (agent_socket
     /// outbound dispatch) should log. Agents do NOT block on adapter
-    /// availability (spec §3.2).
+    /// availability.
     #[error("no adapter connected for {0:?}")]
     NoSession(AccountKey),
     /// The mpsc sender was dropped between lookup and send — the WS
@@ -456,7 +456,7 @@ impl ChannelRouter {
     }
 
     /// Collect buffered outbound frames with `seq > since_seq` for
-    /// replay through the currently-registered adapter (spec §3.2).
+    /// replay through the currently-registered adapter.
     /// Returns frames in original seq order. Frames older than
     /// [`REPLAY_WINDOW`] have already been evicted on every prior
     /// mutation, so the returned slice is the live replay set.
@@ -533,7 +533,7 @@ fn push_replay(
                 dropped_seq = dropped.seq,
                 window_secs = REPLAY_WINDOW.as_secs(),
                 cap = REPLAY_MAX_FRAMES,
-                "channel replay buffer overflow — dropping oldest frame (spec §3.2)"
+                "channel replay buffer overflow — dropping oldest frame"
             );
         } else {
             break;
@@ -559,7 +559,7 @@ fn evict_aged(replay: &mut VecDeque<ReplayEntry>) {
 
 /// Look up the agent_id bound to an incoming `(channel, account_id)`
 /// pair. Returns `None` when there's no binding — the inbound is
-/// dropped with a warn log; spec §3.5 implies the operator notices via
+/// dropped with a warn log. The operator notices via
 /// the `dangling_bindings` startup warnings, so the runtime path can
 /// be silent-drop.
 #[must_use]
@@ -1175,7 +1175,7 @@ mod tests {
 
     #[tokio::test]
     async fn seq_persists_across_unregister_and_register() {
-        // Spec §3.2: the seq counter is monotonic per account across
+        // The seq counter is monotonic per account across
         // reconnects so `Resume{since_seq}` identifies a real point
         // in the stream. Restarting at 1 would defeat the whole point
         // of the replay buffer.
@@ -1219,7 +1219,7 @@ mod tests {
     async fn deliver_returns_no_session_after_unregister() {
         // Unregister marks tx=None but keeps state alive. Until a new
         // register, deliveries fail with NoSession — agents never
-        // block on adapter availability (spec §3.2).
+        // block on adapter availability.
         let router = ChannelRouter::new();
         let key = AccountKey::new("telegram", "alice");
         let (tx, _rx) = mpsc::channel(8);

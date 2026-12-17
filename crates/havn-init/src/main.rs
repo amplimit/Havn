@@ -1,4 +1,4 @@
-//! `havn-init` — PID-1 shim for the agent runtime (spec §4.1).
+//! `havn-init` — PID-1 shim for the agent runtime.
 //!
 //! The spawner exec's this binary with the runtime path + runtime args:
 //!
@@ -91,7 +91,7 @@ fn main() {
             },
         );
 
-        // Network policy bit (spec §6.3 v0.7). Spawner sets
+        // Network policy bit. Spawner sets
         // HAVN_NETWORK_OUTBOUND=1 only when policy.network_policy
         // .egress_allowed is true; absent / "0" means the agent ns
         // gets no /etc/resolv.conf. Mirrors
@@ -103,8 +103,8 @@ fn main() {
             std::env::var("HAVN_NETWORK_OUTBOUND").as_deref(),
             Ok("1") | Ok("true")
         );
-        // Operator-configured DNS for the agent ns when egress is on
-        // (spec §6.3 v0.7). Comma-separated list. Empty/unset means
+        // Operator-configured DNS for the agent ns when egress is on.
+        // Comma-separated list. Empty/unset means
         // we don't write a curated resolv.conf — DNS will fail unless
         // the operator's network setup somehow provides one. Gateway
         // defaults this to public resolvers, so empty is a misconfig
@@ -120,7 +120,7 @@ fn main() {
             })
             .unwrap_or_default();
 
-        // Operator-declared extra bind-mounts (spec §4.1 v0.7). The
+        // Operator-declared extra bind-mounts. The
         // spawner sets `HAVN_EXTRA_MOUNTS` from the gateway's
         // `[[extra_mounts]]` config; we parse it via the spawner's
         // shared codec. Malformed env values surface as a stderr line
@@ -135,7 +135,7 @@ fn main() {
             Err(_) => Vec::new(),
         };
 
-        // Operator-declared in-namespace tmpfs mounts (spec §16.2).
+        // Operator-declared in-namespace tmpfs mounts.
         // Same env-var transport pattern as HAVN_EXTRA_MOUNTS. Malformed
         // input → empty list and a stderr line; the workload that
         // needed the tmpfs will see "filesystem not mounted" later but

@@ -1,4 +1,4 @@
-//! Parser for `secret:` references (spec §7.3, issue #233), and the
+//! Parser for `secret:` references (issue #233), and the
 //! redaction of secret values.
 //!
 //! Two forms:
@@ -10,7 +10,7 @@
 //! - `secret:<provider>:<name>` names a row of the gateway's credential
 //!   table, such as a channel adapter's token
 //!   (`adapter_token_ref = "secret:channel:telegram:alice-tg-bot"`).
-//!   Spec §7.3 specifies the split semantics:
+//!   The split semantics:
 //!
 //! > Reference parsing splits the string on the FIRST colon (strip
 //! > `secret:` prefix) and the LAST colon (separate provider from name);
