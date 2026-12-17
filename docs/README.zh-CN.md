@@ -70,6 +70,8 @@ havn model add anthropic:claude-sonnet-4-6
 <a id="documentation"></a>
 ## 文档
 
+也可以在 [amplimit.github.io/Havn/zh](https://amplimit.github.io/Havn/zh/) 阅读，支持搜索。
+
 - [概览](zh/index.md)：Havn 是什么、怎样构成、适合谁。
 - [在公司部署 Havn](zh/deploy.md)：给 IT 的最短路径：一台服务器、登录、人员与团队、备份、升级。
 - [安装与升级](zh/install.md)：环境要求、安装、systemd、升级、备份与恢复、从源码构建。
