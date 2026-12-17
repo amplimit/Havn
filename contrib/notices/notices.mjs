@@ -29,8 +29,13 @@ if (denied.length === 0 || denied.join("\n") !== accepted.join("\n")) {
 }
 const allowed = new Set(denied);
 // Licences allowed for one package only, by name: caniuse-lite is the
-// browser data Next.js builds with; tar, a tool Next.js vendors.
-const allowedFor = { "caniuse-lite": ["CC-BY-4.0"], tar: ["BlueOak-1.0.0"] };
+// browser data Next.js builds with; tar, a tool Next.js vendors; Inter, the
+// dashboard's font, served with it (SIL Open Font License).
+const allowedFor = {
+  "caniuse-lite": ["CC-BY-4.0"],
+  tar: ["BlueOak-1.0.0"],
+  "@fontsource-variable/inter": ["OFL-1.1"],
+};
 
 const wrong = [];
 const terms = (license) =>

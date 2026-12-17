@@ -10,9 +10,9 @@
  * shapes differ.
  */
 
-/* Inter Variable from rsms.me — Stripe sohne-var open substitute. Loaded
- * first so the URL `@import` precedes every other rule (CSS spec). */
-@import url("https://rsms.me/inter/inter.css");
+/* Inter Variable, the Stripe sohne-var open substitute, comes with the
+ * dashboard (app/layout.tsx imports @fontsource-variable/inter): a browser
+ * asks no one else for it. */
 @import "tailwindcss";
 
 @theme {

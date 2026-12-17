@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
+import "@fontsource-variable/inter";
 import "./globals.css";
 import { PageContent, Sidebar, SkipLink } from "@/components/Sidebar";
 import { ConfirmHost } from "@/components/Confirm";
