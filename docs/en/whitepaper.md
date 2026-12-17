@@ -20,7 +20,6 @@ What leaves the server, as far as you allow it:
 - **Remote MCP servers** an agent is given: the agent reaches them through its own network, and the gateway itself makes their OAuth requests. **Skills installed from an address** are downloaded by the gateway.
 - **Chat apps** (Telegram, Lark, Discord) carry the messages of the people who use them, through an adapter you run.
 - **Releases**: once a day the gateway asks GitHub whether a newer one is out (`update_check = false` turns it off), and `havn update` downloads it.
-- **The dashboard's font** is loaded by each browser from `rsms.me`, which sees the browser's address.
 
 ## Who can get in
 
