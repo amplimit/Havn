@@ -1,6 +1,7 @@
-**English** | [简体中文](../zh/tasks.md)
+<a id="tasks"></a>
+# Tasks and notices
 
-# Tasks
+**English** | [简体中文](../zh/tasks.md)
 
 People hand work to people of their teams on the dashboard's **tasks** page, and the gateway reminds them until they answer (issue #465). It is off unless the operator turns it on, on the **settings** page or in config.toml; it applies at once:
 

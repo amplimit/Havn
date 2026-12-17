@@ -3,7 +3,7 @@
 
 [English](../en/packs.md) | **简体中文**
 
-某些 Agent 工作负载需要 havn 未内置于核心的能力（浏览器、代码解释器、厂商 CLI）。Havn 提供通用原语——bind mount、tmpfs mount、seccomp 放行——由外部能力包将它们组合起来。能力包位于独立的仓库中，安装在 `/opt/havn/<pack>/` 下。`havn update` 会列出它们但不会更新它们：请运行能力包较新版本的 `setup.sh`（见“升级”）。
+某些 Agent 工作负载需要 havn 未内置于核心的能力（浏览器、代码解释器、厂商 CLI）。Havn 提供通用原语——bind mount、tmpfs mount、seccomp 放行——由外部能力包将它们组合起来。能力包位于独立的仓库中，安装在 `/opt/havn/<pack>/` 下。`havn update` 会列出它们但不会更新它们：请运行能力包较新版本的 `setup.sh`（见[升级](install.md#upgrading)）。
 
 | 能力包 | 仓库 | 描述 |
 |------|-----------|-------------|

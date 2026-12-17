@@ -66,7 +66,7 @@ journalctl -u havn -f
 Agent 的 cgroup 为 `/sys/fs/cgroup/havn/agent-<id>`。网关自己创建这个顶层 cgroup 并把 Agent 移入其中，位于 unit 自身的 cgroup 之外，因此这不是 systemd 委派；`Delegate=yes` 只是让 cpu、memory 和 pids 控制器从根 cgroup 起一路保持启用。`havn` 不是 unit 名，因此 systemd 不会干涉该 cgroup。旧版网关使用 `/sys/fs/cgroup/havn.slice`：启动时，网关会杀掉仍在其中运行的 Agent，删除它们的 cgroup，并删除 `havn.slice` 本身，除非 systemd 有一个活动的 `havn.slice` unit 或其中还有其他东西。本地修改请放在 drop-in 中（`systemctl edit havn`），而不要编辑已安装的文件，重新安装会覆盖它。
 
 <a id="upgrading"></a>
-### 升级
+## 升级
 
 自 v0.2.9 起，`sudo havn update` 可以升级以 systemd unit `havn` 运行的网关（即 install.sh 的安装方式）。它读取该网关的 `HAVN_CONFIG` 和 `HOME`，以找到其配置、数据和 `listen` 地址。然后它会：为本机下载最新发布版（或 `--version v0.2.10`），并用发布版的校验和文件核对压缩包的 sha256（这只能说明下载完整，不能说明是谁制作的：两者来自同一个发布版，与 install.sh 相同）；解包其中的二进制；备份当前安装（备份到 `~/havn-backup-before-<version>-<time>.tar.gz`，在 `sudo` 下即 root 的家目录；`--no-backup` 可跳过）；用新二进制逐一替换与当前 `havn` 同目录的旧二进制（旧版保留为 `<name>.old`，网关最后替换）；重启 unit；然后等待网关以新版本身份应答，只要 systemd 仍让它运行就一直等待（大型数据库迁移需要一些时间），最长 10 分钟。若网关失败，或被 systemd 重启，则恢复其先前的二进制并重启；如果此时它已经迁移了数据库，请用 `havn restore` 恢复备份。安装比当前网关更旧的发布版需要 `--allow-downgrade`，因为旧网关无法打开由新网关迁移过的数据库。以其他方式运行的网关（在 shell 中、在其他 unit 中）不会被触碰：先停止它，运行 `havn update`（此时只会替换二进制），再启动它。`havn update --check` 只列出有哪些更新的发布版，不安装任何东西。发布版中的 `havn.service` 不会覆盖你的 unit。网关每天还会检查一次是否有新版本（通过 GitHub 的 API，在启动一分钟后），Dashboard 会在其版本号旁边向所有使用者显示；在 config.toml 中设置 `update_check = false` 可关闭此功能。
 
@@ -116,7 +116,7 @@ v0.2.0 及更早版本没有 `havn backup`：此时请先停止网关并复制�
 新网关和 Agent 启动时会迁移各自的数据库，且无法回退，因此在新版本正常工作之前请保留备份。Dashboard 随网关一起提供，并随网关一起升级。v0.2.7 及更早版本中它作为独立的 Node 进程运行：从这些版本升级时，请在重启网关前停止并移除该进程；网关会在 `dashboard_listen`（默认 `127.0.0.1:3000`）上提供 Dashboard，将 `dashboard_listen` 设为旧进程使用的地址，即可保持隧道和代理配置不变。已打开的 Dashboard 标签页仍运行旧页面，并会在版本号旁提示：刷新即可。
 
 <a id="backup-and-restore"></a>
-### 备份与恢复
+## 备份与恢复
 
 ```bash
 sudo -i
@@ -174,7 +174,7 @@ WantedBy=timers.target
 先创建目录（`install -d -m 700 /var/backups/havn`），然后运行 `systemctl enable --now havn-backup.timer`。还要把归档复制到主机之外；与数据在同一块磁盘上的备份，无法在磁盘损坏后幸存。
 
 <a id="build-from-source"></a>
-### 从源码构建
+## 从源码构建
 
 ```bash
 cargo build --release

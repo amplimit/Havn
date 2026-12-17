@@ -3,6 +3,8 @@
 
 [English](../en/security.md) | **简体中文**
 
+本页说明 Agent 如何与主机及彼此隔离、哪些内容会离开主机，以及密钥放在哪里。
+
 - Agent 运行在隔离的 Linux 命名空间（PID、mount、network、user）中，并启用 Landlock LSM 和 seccomp-bpf 系统调用过滤
 - Agent 运行时、其工具和 MCP 服务器不持有任何 capability，也无法通过 exec 重新获得。在 Agent 自己的网络命名空间中，它们仍可使用 `localhost`（在无出站网络时也可以）、`ping`，以及绑定 1024 以下的端口；绑定进 Agent 的宿主机目录均为 `nosuid`，因此其中的 setuid 位和文件 capability 不会生效。
 - 网关以 root 运行时，每个 Agent 以独立的宿主机 uid 和 gid 运行（从 `0x71000000` 起分配，永不复用；若在映射 id 较少的容器内，则从其映射的 65535 以上 id 的中段开始），且没有附加组：Agent 的 root 不是宿主机的 root。Agent 拥有自己的工作区——0.1.7 之前的网关会把工作区留给 root，这类工作区会在 Agent 下次启动时移交（之后以 root 身份复制进工作区的文件不会移交：请将其 `chown` 给工作区的属主）——并且只有 root 能进入工作区的上级目录，因此其他宿主机用户都无法接触 Agent 设为 setuid 的文件。读写型 `extra_mounts` 目录只有在其权限或 ACL 允许该 uid 写入时，Agent 才能写入；Agent 在其中创建的文件归其 uid 所有

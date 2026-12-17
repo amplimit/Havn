@@ -1,7 +1,7 @@
-[English](../en/tasks.md) | **简体中文**
-
 <a id="tasks"></a>
-# 任务
+# 任务与通知
+
+[English](../en/tasks.md) | **简体中文**
 
 大家可以在 Dashboard 的**任务**页面把事情交给同一团队的人，对方回复之前，网关会一直提醒（issue #465）。默认关闭，运维者在**设置**页面或 config.toml 中开启，立即生效：
 

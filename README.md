@@ -85,7 +85,7 @@ For a dev box without isolation, `HAVN_SPAWNER=subprocess havn start` runs agent
 - [Asking other people](docs/en/people.md): People reaching each other through their agents, and who pays.
 - [Tasks and notices](docs/en/tasks.md): Handing work to people of one's team, reminders and notices.
 - [Capability packs](docs/en/packs.md): Supplements outside the core: browser, semantic search, video.
-- [Several customers on one server](docs/en/multi-tenant.md): one LXD container per tenant, each with its own gateway.
+- [Several customers on one server](docs/en/multi-tenant.md): One LXD container per tenant, each with its own gateway.
 
 ## Contributing
 

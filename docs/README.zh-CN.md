@@ -70,27 +70,27 @@ havn model add anthropic:claude-sonnet-4-6
 <a id="documentation"></a>
 ## 文档
 
-- [概览](../docs/zh/index.md)：Havn 是什么、怎样构成、适合谁。
-- [安装与升级](../docs/zh/install.md)：环境要求、安装、systemd、升级、备份与恢复、从源码构建。
-- [配置](../docs/zh/configuration.md)：配置文件、哪些修改即时生效、网页搜索与网页读取。
-- [模型](../docs/zh/models.md)：Agent 可用的模型、价格、思考、端点、本地模型、Claude Code。
-- [账号与多用户模式](../docs/zh/accounts.md)：账号登录、团队与角色，或放在单点登录代理后面。
-- [安全模型](../docs/zh/security.md)：Agent 如何隔离，哪些内容会离开主机。
-- [策略与工具钩子](../docs/zh/policy.md)：Agent 能做什么，按角色和按 Agent 设置，以及工具调用钩子。
-- [工具密钥](../docs/zh/secrets.md)：Agent 的工具使用但看不到的密钥。
-- [MCP 服务器](../docs/zh/mcp.md)：本地与远程 MCP 服务器及其设置页。
-- [技能](../docs/zh/skills.md)：Agent 编写和使用的技能，以及如何整理。
-- [记忆](../docs/zh/memory.md)：主题页，以及记忆如何沉淀。
-- [心跳、定时任务与 Webhook](../docs/zh/automation.md)：Agent 主动行动：心跳、定时任务、时区、Webhook。
-- [Dashboard](../docs/zh/dashboard.md)：Web 控制台、用量、指标，以及浏览工作区。
-- [对话](../docs/zh/chats.md)：对话如何运作：多个聊天、编辑与分支、标题、语言、带按钮的问题、他人对话中的工具。
-- [语音、视频与图片](../docs/zh/media.md)：聊天中的语音消息、视频和图片。
-- [聊天渠道](../docs/zh/channels.md)：Telegram、飞书和 Discord 适配器，聊天命令、邀请码、群聊、谁能联系机器人。
-- [子 Agent 与询问其他 Agent](../docs/zh/subagents.md)：子 Agent，以及 Agent 询问所有者的其他 Agent。
-- [询问其他人](../docs/zh/people.md)：人通过各自的 Agent 互相联系，以及谁付钱。
-- [任务与通知](../docs/zh/tasks.md)：把事情交给同团队的人、提醒与通知。
-- [能力包](../docs/zh/packs.md)：核心之外的补充：浏览器、语义搜索、视频。
-- [一台服务器服务多个客户](../docs/zh/multi-tenant.md)：每个租户一个 LXD 容器，各自运行独立的网关。
+- [概览](zh/index.md)：Havn 是什么、怎样构成、适合谁。
+- [安装与升级](zh/install.md)：环境要求、安装、systemd、升级、备份与恢复、从源码构建。
+- [配置](zh/configuration.md)：配置文件、哪些修改即时生效、网页搜索与网页读取。
+- [模型](zh/models.md)：Agent 可用的模型、价格、思考、端点、本地模型、Claude Code。
+- [账号与多用户模式](zh/accounts.md)：账号登录、团队与角色，或放在单点登录代理后面。
+- [安全模型](zh/security.md)：Agent 如何隔离，哪些内容会离开主机。
+- [策略与工具钩子](zh/policy.md)：Agent 能做什么，按角色和按 Agent 设置，以及工具调用钩子。
+- [工具密钥](zh/secrets.md)：Agent 的工具使用但看不到的密钥。
+- [MCP 服务器](zh/mcp.md)：本地与远程 MCP 服务器及其设置页。
+- [技能](zh/skills.md)：Agent 编写和使用的技能，以及如何整理。
+- [记忆](zh/memory.md)：主题页，以及记忆如何沉淀。
+- [心跳、定时任务与 Webhook](zh/automation.md)：Agent 主动行动：心跳、定时任务、时区、Webhook。
+- [Dashboard](zh/dashboard.md)：Web 控制台、用量、指标，以及浏览工作区。
+- [对话](zh/chats.md)：对话如何运作：多个聊天、编辑与分支、标题、语言、带按钮的问题、他人对话中的工具。
+- [语音、视频与图片](zh/media.md)：聊天中的语音消息、视频和图片。
+- [聊天渠道](zh/channels.md)：Telegram、飞书和 Discord 适配器，聊天命令、邀请码、群聊、谁能联系机器人。
+- [子 Agent 与询问其他 Agent](zh/subagents.md)：子 Agent，以及 Agent 询问所有者的其他 Agent。
+- [询问其他人](zh/people.md)：人通过各自的 Agent 互相联系，以及谁付钱。
+- [任务与通知](zh/tasks.md)：把事情交给同团队的人、提醒与通知。
+- [能力包](zh/packs.md)：核心之外的补充：浏览器、语义搜索、视频。
+- [一台服务器服务多个客户](zh/multi-tenant.md)：每个租户一个 LXD 容器，各自运行独立的网关。
 
 <a id="contributing"></a>
 ## 贡献

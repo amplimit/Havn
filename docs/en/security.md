@@ -2,6 +2,8 @@
 
 **English** | [简体中文](../zh/security.md)
 
+What keeps agents apart from the host and from each other, what leaves the host, and where keys are held.
+
 - Agents run in isolated Linux namespaces (PID, mount, network, user) with Landlock LSM and seccomp-bpf syscall filtering
 - The agent runtime, its tools and MCP servers hold no capabilities, and cannot regain them by exec. In the agent's own network namespace they can still use `localhost` (also without egress), `ping` and bind ports below 1024, and the host directories bound into the agent are `nosuid`, so setuid bits and file capabilities there do not take effect.
 - Under a root gateway each agent runs as host uid and gid of its own (from `0x71000000` up, never reused; inside a container that maps fewer ids, from the middle of the ids above 65535 it maps), with no supplementary groups: the agent's root is not the host's. It owns its workspace, which gateways before 0.1.7 left to root and is handed over on the agent's next start (files copied into a workspace as root afterwards are not: `chown` them to the workspace's owner), and only root can enter the directory above it, so no other host user reaches a file the agent made setuid. A read-write `extra_mounts` directory is writable to an agent only where its permissions or ACLs let that uid write; files an agent creates there belong to its uid

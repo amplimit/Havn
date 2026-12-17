@@ -983,8 +983,9 @@ impl Components {
         use std::io::Write as _;
         use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
         let text = format!(
-            "# The channel adapters and packs on this machine (see Upgrading in Havn's\n\
-             # docs/en/install.md). havn update rewrites this file: comments are not kept.\n\n{}",
+            "# The channel adapters and packs on this machine (see Upgrading in\n\
+             # https://github.com/amplimit/Havn/blob/main/docs/en/install.md).\n\
+             # havn update rewrites this file: comments are not kept.\n\n{}",
             toml::to_string(self).context("writing the components")?
         );
         if let Some(dir) = path.parent()

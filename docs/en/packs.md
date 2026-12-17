@@ -2,7 +2,7 @@
 
 **English** | [简体中文](../zh/packs.md)
 
-Some agent workloads need capabilities havn doesn't build into core (browser, code interpreter, vendor CLI). Havn provides generic primitives — bind mounts, tmpfs mounts, seccomp allowances — and external capability packs wire them together. Packs live in separate repositories and install under `/opt/havn/<pack>/`. `havn update` lists them but does not update them: run a pack's newer `setup.sh` (see "Upgrading").
+Some agent workloads need capabilities havn doesn't build into core (browser, code interpreter, vendor CLI). Havn provides generic primitives — bind mounts, tmpfs mounts, seccomp allowances — and external capability packs wire them together. Packs live in separate repositories and install under `/opt/havn/<pack>/`. `havn update` lists them but does not update them: run a pack's newer `setup.sh` (see [Upgrading](install.md#upgrading)).
 
 | Pack | Repository | Description |
 |------|-----------|-------------|

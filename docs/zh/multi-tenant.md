@@ -4,7 +4,7 @@
 
 要用一台服务器服务多个客户（租户），就给每个租户一个非特权的 [LXD](https://canonical.com/lxd) 系统容器，在里面各装一个独立的 Havn 网关。这样每个租户都有自己的网关、Agent、凭据、用户和数据。内核以及主机的 CPU、内存、磁盘和网络仍然是共享的。
 
-测试过的内容（Havn v0.1.3、LXD 6.10、Ubuntu 24.04）：[创建租户](#create-a-tenant)里的容器选项，在容器里按 README 安装、systemd 服务、Dashboard 和完整的验收探测，两个租户之间的隔离，以及接在 `lxdbr0` 上的网卡的端口隔离。那次测试里，租户通过 macvlan 网卡上网，`lxdbr0` 网卡用的是静态地址，所以[准备主机](#prepare-the-host)里 `lxdbr0` 的 DHCP、NAT 和防火墙步骤没有实际用到，[进一步加固](#further-hardening-not-tested-with-havn)里的内容也都没有测试。
+测试过的内容（Havn v0.1.3、LXD 6.10、Ubuntu 24.04）：[创建租户](#create-a-tenant)里的容器选项，在容器里按[安装文档](install.md)安装、systemd 服务、Dashboard 和完整的验收探测套件，两个租户之间的隔离，以及接在 `lxdbr0` 上的网卡的端口隔离。那次测试里，租户通过 macvlan 网卡上网，`lxdbr0` 网卡用的是静态地址，所以[准备主机](#prepare-the-host)里 `lxdbr0` 的 DHCP、NAT 和防火墙步骤没有实际用到，[进一步加固](#further-hardening-not-tested-with-havn)里的内容也都没有测试。
 
 <a id="why-not-something-else"></a>
 ## 为什么不用别的方式
@@ -25,7 +25,7 @@ sudo lxd init --minimal
 
 `lxd init --minimal` 会创建网桥 `lxdbr0`，它给容器分配地址，并把容器的流量 NAT 到互联网。
 
-租户容器里的 root 不受 Havn 的 Agent 出站规则约束。它能通过 `lxdbr0` 地址访问主机自己的服务（sshd、LXD 的 DNS 和 DHCP、任何代理监听端口），也能访问云服务商的元数据地址，以及主机能路由到的任何内网。全新安装的 Ubuntu 上 UFW 默认没开，即便如此也要运行主机防火墙：像 LXD [防火墙指南](https://canonical.com/lxd/docs/latest/howto/network_bridge_firewalld/)里那套限制性的 UFW 规则一样，只允许客户机访问主机的 DHCP 和 DNS，并屏蔽其他租户不该访问的一切。
+租户容器里的 root 不受 Havn 的 Agent 出站规则约束。它能通过 `lxdbr0` 地址访问主机自己的服务（sshd、LXD 的 DNS 和 DHCP、任何代理监听端口），也能访问云服务商的元数据地址，以及主机能路由到的任何内网。全新安装的 Ubuntu 上 UFW 默认没开，即便如此也要运行主机防火墙：像 LXD [防火墙指南](https://canonical.com/lxd/docs/latest/howto/network_bridge_firewalld/)里那套限制性的 UFW 规则一样，只允许客户机访问主机的 DHCP 和 DNS，其余凡是租户不该访问的都要屏蔽。
 
 <a id="create-a-tenant"></a>
 ## 创建租户
@@ -51,9 +51,9 @@ lxc start acme
 ## 检查租户
 
 ```bash
-lxc exec acme -- havn doctor                      # no failures, Landlock enabled
-lxc exec acme -- cat /proc/self/uid_map           # a host range no other tenant has
-bridge -d link show master lxdbr0 | grep -c 'isolated on'   # one per running tenant
+lxc exec acme -- havn doctor                      # 没有失败项，Landlock 已启用
+lxc exec acme -- cat /proc/self/uid_map           # 一段其他租户都没有的主机范围
+bridge -d link show master lxdbr0 | grep -c 'isolated on'   # 每个运行中的租户一个
 ```
 
 通过 `lxc exec` 运行时，`havn doctor` 还会提示那个 shell 里没有设置 `HAVN_AGE_KEY`；systemd 服务会从 `/etc/havn/havn.env` 读取它。

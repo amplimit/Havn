@@ -8,7 +8,7 @@
 Agent 能做什么由一份 JSON 策略（`havn_core::Policy`）决定。其顶层键如下，括号内为省略该键时的默认值：
 
 - `max_agents`：一个用户可创建的 Agent 数量（1；不属于任何团队的用户为 50，或 `HAVN_MAX_AGENTS_PER_USER`）。
-- `allowed_models`：Agent 可使用的 `provider:model` id，或用 `*` 表示 `[[llm.models]]` 中的任意模型（`["*"]`）；参见[配置](configuration.md#configuration)。
+- `allowed_models`：Agent 可使用的 `provider:model` id，或用 `*` 表示 `[[llm.models]]` 中的任意模型（`["*"]`）；参见[模型](models.md)。
 - `resource_limits`：Agent 的 cgroup 限制，`memory_mb`（512）、`cpu_cores`（1.0）和 `pids_max`（64）。
 - `budget`：`max_tokens_per_day`（0，不设上限）和 `on_exhaust`（`warn_only`、`warn_and_pause` 或 `fail`；默认 `warn_and_pause`）；参见[安全模型](security.md#security-model)。
 - `permissions`：工具和功能开关：`can_use_shell`、`can_access_network`、`can_install_skills`、`can_schedule_cron`、`can_search_web`、`can_fetch_web`、`can_transcribe`、`can_watch_video` 和 `can_generate_images`（默认开），`can_use_mcp`、`can_spawn_subagents`、`can_query_other_agents` 和 `can_run_wake_checks`（默认关；后三项对单用户网关的 Agent 和运维者的 Agent 默认开）。`can_view_own_logs`、`can_export_memory` 和 `can_bind_channels` 属于 schema 的一部分，但 Havn 中没有任何地方检查它们。
@@ -48,7 +48,7 @@ PreToolUse 钩子在工具调用运行前，若其某个正则模式匹配到调
 
 Agent 工作区中也可以包含 `.havn/hooks.yaml`，其中是同样的 `pre_tool_use` 列表，因此现有文件可以原样粘贴进策略。由于 Agent 可以编辑自己的工作区，这个文件只能增加规则：运行时会同时应用策略中的规则和文件中的规则，修改或删除该文件永远不会移除策略规则。两者都在 Agent 启动时读取。单个 Agent 的策略覆盖可以增加钩子规则，但不能移除其所有者的规则；身兼多个角色的用户会获得每个角色的规则。一份策略最多包含 64 条规则和 256 个模式，每个模式最长 1024 字节，无效的策略在保存时会被拒绝。工作区文件的读取较为宽松：未知键会被忽略，无效模式以及超出上述上限的规则会被跳过并给出警告。针对 Agent 不具备的工具的规则，会在 Agent 启动时记录警告。
 
-钩子是防范模型失误的护栏，而不是安全边界。模式匹配的是文本，一个有意为之的 Agent 可以用任何模式都匹配不到的形式执行同样的操作（`rm  -rf`、`cd / && rm -rf`、脚本文件）。要真正阻止某个操作，请使用策略权限（`can_use_shell`、`can_access_network`）、`network_policy`、Agent 获得的挂载，以及上文所述的沙箱。
+钩子是防范模型失误的护栏，而不是安全边界。模式匹配的是文本，一个有意为之的 Agent 可以用任何模式都匹配不到的形式执行同样的操作（`rm  -rf`、`cd / && rm -rf`、脚本文件）。要真正阻止某个操作，请使用策略权限（`can_use_shell`、`can_access_network`）、`network_policy`、Agent 获得的挂载，以及[安全模型](security.md)中所述的沙箱。
 
 规则也可以用 `ask` 代替 `deny`：展平后的输入匹配 `ask` 模式（且不匹配任何 `deny` 模式）的调用会等待 Agent 所有者批准。Agent 的 Dashboard 聊天的每个标签页都会显示该工具及其完整输入，并提供批准、在本对话中批准（相同工具和输入，直到 Agent 重启）和拒绝三个选项，在等待期间新打开或重新加载的标签页也会显示；如果调用来自某个渠道会话，该会话会被告知正在等待，因为渠道的发送者（比如客户）不应批准 Agent 的操作。10 分钟内无人回应的调用会被拒绝；输入超过 4000 个字符的调用，以及在定时任务或心跳中、无人可问的调用，也会被拒绝。`.havn/hooks.yaml` 中无法编译的 `ask` 模式会对其工具的每次调用发起询问。`tool` 可以以 `*` 结尾来匹配前缀，例如某个 MCP 服务器的所有工具：
 
