@@ -103,7 +103,7 @@ pub async fn create(
     if !user.operator {
         return Err(ApiError::Forbidden(
             "teams are created by the gateway's operator, on the dashboard or with \
-             `havn team add --name <name> --admin <user-id>`"
+             `havn team add <name> --admin <user-id>`"
                 .into(),
         ));
     }

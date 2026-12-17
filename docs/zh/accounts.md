@@ -70,7 +70,7 @@ header = "X-Forwarded-Email"
 
 在 trust-header（多用户）模式下，以及对使用[账号](#accounts)时运维者以外的所有人：
 
-- 运维者创建团队（`havn team add --name <name> --admin <user-id>`；使用账号时也可以在 Dashboard 上创建）。团队角色定义每个成员的 Agent 能做什么。
+- 运维者创建团队（`havn team add <name> --admin <user-id>`；使用账号时也可以在 Dashboard 上创建）。团队角色定义每个成员的 Agent 能做什么。
 - 团队管理员可以为其团队的角色设置任何策略，但 `can_run_wake_checks` 除外，它只能由运维者开启。请谨慎任命。
 - 每个 Agent 的策略覆盖只能收窄成员的角色策略。
 
