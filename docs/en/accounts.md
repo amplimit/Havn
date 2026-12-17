@@ -70,7 +70,7 @@ header = "X-Forwarded-Email"
 
 In trust-header (multi-user) mode, and for everyone but the operator with [accounts](#accounts):
 
-- The operator creates teams (`havn team add --name <name> --admin <user-id>`; with accounts also on the dashboard). Team roles define what each member's agents may do.
+- The operator creates teams (`havn team add <name> --admin <user-id>`; with accounts also on the dashboard). Team roles define what each member's agents may do.
 - Team admins can set any policy on their team's roles, but for `can_run_wake_checks`, which is the operator's to turn on. Appoint them with care.
 - A per-agent policy override can only narrow the member's role policy.
 

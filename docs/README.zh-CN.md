@@ -71,6 +71,7 @@ havn model add anthropic:claude-sonnet-4-6
 ## 文档
 
 - [概览](zh/index.md)：Havn 是什么、怎样构成、适合谁。
+- [在公司部署 Havn](zh/deploy.md)：给 IT 的最短路径：一台服务器、登录、人员与团队、备份、升级。
 - [安装与升级](zh/install.md)：环境要求、安装、systemd、升级、备份与恢复、从源码构建。
 - [配置](zh/configuration.md)：配置文件、哪些修改即时生效、网页搜索与网页读取。
 - [模型](zh/models.md)：Agent 可用的模型、价格、思考、端点、本地模型、Claude Code。
