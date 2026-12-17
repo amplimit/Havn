@@ -68,7 +68,7 @@ const tasks = {
   withdraw: "撤回",
   reopen: "重新打开",
   record: "{count, plural, other {# 条记录}}",
-  gateway: "Lanting",
+  gateway: "兰亭",
   reached: "已送达",
   notReached: "未送达",
   state: {

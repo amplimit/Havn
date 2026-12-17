@@ -628,7 +628,7 @@ fn peer_agent(contents: &str) -> Option<AgentId> {
 /// creates `lanting` under) and accept exactly an agent's cgroup.
 /// Comparing the whole path matters: a cgroup the agent creates below its
 /// own, even one named after another agent, does not match. Neither does
-/// `/lanting.slice/agent-<id>`, where gateways before #66 put agents: those
+/// `/havn.slice/agent-<id>`, where gateways before #66 put agents: those
 /// belong to a gateway that is gone.
 #[cfg(target_os = "linux")]
 fn cgroup_agent(contents: &str) -> Option<AgentId> {
@@ -8391,7 +8391,7 @@ mod tests {
             id
         ));
         assert!(
-            !cgroup_belongs_to_agent(&format!("0::/lanting.slice/agent-{id}\n"), id),
+            !cgroup_belongs_to_agent(&format!("0::/havn.slice/agent-{id}\n"), id),
             "the cgroup of gateways before #66 must not match"
         );
         assert!(!cgroup_belongs_to_agent("0::/user.slice\n", id));

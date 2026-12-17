@@ -2,8 +2,8 @@
 //!
 //! The gateway holds a single [`sqlx::SqlitePool`] over the database file at
 //! `gateway.db_path`. Each agent has its own per-workspace `SQLite` (different
-//! crate / different file). Per [project scope](../project_lanting_scope.md),
-//! lanting does not depend on any non-`SQLite` datastore.
+//! crate / different file). Lanting
+//! depends on no datastore but `SQLite`.
 
 use std::path::Path;
 use std::time::Duration;

@@ -50,7 +50,7 @@ impl Verdict {
 }
 
 fn line(v: Verdict, area: &str, msg: &str) {
-    println!("{} {area:<14} {msg}", v.tag());
+    println!("{} {area:<16} {msg}", v.tag());
 }
 
 pub async fn run() -> anyhow::Result<()> {
@@ -458,7 +458,7 @@ fn check_cgroup_parent() -> Verdict {
 }
 
 /// `lanting_spawner::cgroup::RETIRED_PARENT`; the CLI does not link the spawner.
-const RETIRED_CGROUP_PARENT: &str = "lanting.slice";
+const RETIRED_CGROUP_PARENT: &str = "havn.slice";
 
 fn retired_parent_verdict(retired: &Path, agents: usize) -> (Verdict, String) {
     let path = retired.display();
@@ -467,7 +467,7 @@ fn retired_parent_verdict(retired: &Path, agents: usize) -> (Verdict, String) {
             Verdict::Ok,
             format!(
                 "{path} is left from an older gateway; the gateway removes it at start-up \
-                 unless systemd manages lanting.slice"
+                 unless systemd manages havn.slice"
             ),
         );
     }
@@ -1050,8 +1050,8 @@ mod tests {
     }
 
     #[test]
-    fn leftover_lanting_slice_is_reported() {
-        let retired = Path::new("/sys/fs/cgroup/lanting.slice");
+    fn leftover_havn_slice_is_reported() {
+        let retired = Path::new("/sys/fs/cgroup/havn.slice");
         let (v, msg) = retired_parent_verdict(retired, 0);
         assert!(matches!(v, Verdict::Ok));
         assert!(msg.contains("removes it at start-up"), "{msg}");

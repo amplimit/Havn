@@ -358,7 +358,7 @@ pub fn help(admin: bool, language: lanting_core::Language) -> String {
     ));
     out.push_str(language.pick(
         "\n\nLanting is free software (AGPL-3.0): source at ",
-        "\n\nLanting 是自由软件（AGPL-3.0），源码：",
+        "\n\n兰亭是自由软件（AGPL-3.0），源码：",
     ));
     out.push_str(&source_url());
     out

@@ -9,7 +9,7 @@ const teams = {
   create: "create team",
   emptyTitle: "no teams yet",
   emptyBody:
-    "Ask your operator to add you to a team, or keep your agents personal — lanting works fine in single-user mode forever.",
+    "Ask your operator to add you to a team, or keep your agents personal — Lanting works fine in single-user mode forever.",
   admin: "admin",
   created: "created {date}",
 } as const;

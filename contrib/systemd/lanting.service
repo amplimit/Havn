@@ -43,7 +43,7 @@ EnvironmentFile=/etc/lanting/lanting.env
 # service only manages the cgroups below its own); here Delegate=yes only
 # makes systemd keep the cpu, memory and pids controllers enabled on the
 # path from the root cgroup. "lanting" is not a unit name, so systemd leaves
-# the cgroup alone. Older gateways used /sys/fs/cgroup/lanting.slice; the
+# the cgroup alone. Older gateways used /sys/fs/cgroup/havn.slice; the
 # gateway removes what they left there when it starts.
 Delegate=yes
 # Stopping the unit does not signal the agents (they are outside its

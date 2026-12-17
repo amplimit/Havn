@@ -71,8 +71,8 @@ impl OpenAiProvider {
         base_url: OPENROUTER_URL,
         max_tokens_field: "max_tokens",
         extra_headers: &[
-            ("HTTP-Referer", "https://lanting.dev"),
-            ("X-Title", "lanting"),
+            ("HTTP-Referer", "https://github.com/amplimit/lanting"),
+            ("X-Title", "Lanting"),
         ],
     };
 

@@ -175,4 +175,4 @@ id           = "acme-bot"
 bot_username = "acme_bot"    # the Telegram bot's username, for https://t.me/acme_bot?start=<code>
 ```
 
-The reply to a link can be set like the other texts, with `{name}` for the account's name: `linked = "已连接到 Lanting 账号 {name}。"` under `[channel_texts.<channel>.<account>]`.
+The reply to a link can be set like the other texts, with `{name}` for the account's name: `linked = "已连接到兰亭账号 {name}。"` under `[channel_texts.<channel>.<account>]`.

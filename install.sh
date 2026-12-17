@@ -14,7 +14,7 @@
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/amplimit/lanting/main/install.sh | bash   # prebuilt fast path
 #   ./install.sh                                        # in a clone → builds source
-#   LANTING_VERSION=v0.1.0 ./install.sh                    # pin a specific release
+#   LANTING_VERSION=v0.4.0 ./install.sh                    # pin a specific release
 #   LANTING_FROM_SOURCE=1  ./install.sh                    # force a source build
 #   LANTING_PREBUILT=1     ./install.sh                    # force prebuilt even in a repo
 #   LANTING_PROFILE=debug  ./install.sh                    # faster source build (CI smoke)

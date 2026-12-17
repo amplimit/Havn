@@ -957,7 +957,7 @@ fn asked_in(
         None => language
             .pick(
                 "\nLanting saw it start no tool in the last 10 minutes.",
-                "\nLanting 最近 10 分钟没看到它启动工具。",
+                "\n兰亭最近 10 分钟没看到它启动工具。",
             )
             .to_string(),
     };

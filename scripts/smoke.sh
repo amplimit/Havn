@@ -103,8 +103,8 @@ case "${LANTING_SMOKE_EXPECT_SPAWNER:-}" in
         grep -q "agent spawner: NamespaceSpawner" "$GATEWAY_LOG" \
             || { tail -50 "$GATEWAY_LOG" >&2; die "gateway did not select NamespaceSpawner"; }
         CGROUP="/sys/fs/cgroup/lanting/agent-$AGENT_ID"
-        [ ! -e "/sys/fs/cgroup/lanting.slice/agent-$AGENT_ID" ] \
-            || die "agent cgroup also exists under the old /lanting.slice parent"
+        [ ! -e "/sys/fs/cgroup/havn.slice/agent-$AGENT_ID" ] \
+            || die "agent cgroup also exists under the old /havn.slice parent"
         for f in memory.max cpu.max pids.max cgroup.procs; do
             log "$f: $(paste -sd' ' "$CGROUP/$f" 2>&1)"
         done

@@ -179,4 +179,4 @@ id           = "acme-bot"
 bot_username = "acme_bot"    # Telegram 机器人的用户名，用于 https://t.me/acme_bot?start=<code>
 ```
 
-关联成功后的回复可以像其他文本一样设置，用 `{name}` 表示账号名称：在 `[channel_texts.<channel>.<account>]` 下设置 `linked = "已连接到 Lanting 账号 {name}。"`。
+关联成功后的回复可以像其他文本一样设置，用 `{name}` 表示账号名称：在 `[channel_texts.<channel>.<account>]` 下设置 `linked = "已连接到兰亭账号 {name}。"`。

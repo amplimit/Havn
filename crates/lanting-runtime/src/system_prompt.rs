@@ -67,13 +67,13 @@ const LEGACY_MEMORY: &str = "MEMORY.md";
 /// user to duplicate this information in SOUL.md.
 pub fn platform_context(agent_name: &str, agent_id: &str, tool_names: &[String]) -> String {
     let mut ctx = crate::lang().pick(format!(
-        "You are an autonomous agent running on lanting, a self-hosted agent platform.\n\
+        "You are an autonomous agent running on Lanting, a self-hosted agent platform.\n\
          \n\
          Agent: {agent_name} ({agent_id})\n\
          \n\
          You have access to these tools:"
     ), format!(
-        "你是运行在 lanting 上的自主 agent，lanting 是一个自托管的 agent 平台。\n\nAgent：{agent_name}（{agent_id}）\n\n你可以使用这些工具："
+        "你是运行在兰亭上的自主 agent，兰亭是一个自托管的 agent 平台。\n\nAgent：{agent_name}（{agent_id}）\n\n你可以使用这些工具："
     ));
     for name in tool_names {
         ctx.push_str(&format!("\n- {name}"));
@@ -464,7 +464,7 @@ mod tests {
                 "shell".into(),
             ],
         );
-        assert!(ctx.contains("lanting, a self-hosted agent platform"));
+        assert!(ctx.contains("Lanting, a self-hosted agent platform"));
         assert!(ctx.contains("Agent: dev assistant (agt-123)"));
         assert!(ctx.contains("- memory_remember"));
         assert!(ctx.contains("- memory_search"));
@@ -495,7 +495,7 @@ mod tests {
             &[(SOUL, Some("soul-body")), (HEARTBEAT, Some("hb-body"))],
         );
         let text = prompt.as_text().expect("some");
-        let plat_pos = text.find("lanting, a self-hosted").unwrap();
+        let plat_pos = text.find("Lanting, a self-hosted").unwrap();
         let soul_pos = text.find("soul-body").unwrap();
         let hb_pos = text.find("hb-body").unwrap();
         assert!(plat_pos < soul_pos, "platform context must precede SOUL");

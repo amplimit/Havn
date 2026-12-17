@@ -20,7 +20,7 @@
 //! substitute a tempdir; production binds
 //! `/sys/fs/cgroup` via [`CgroupController::system`].
 //!
-//! Gateways before #66 used `lanting.slice` as the parent, which is also the
+//! Gateways before #66 used `havn.slice` as the parent, which is also the
 //! cgroup of a systemd slice unit of that name. [`RETIRED_PARENT`] is kept
 //! only so start-up can remove what such a gateway left behind.
 
@@ -33,7 +33,7 @@ use thiserror::Error;
 use tracing::{debug, info, warn};
 
 /// Parent cgroup of agents under gateways before #66.
-pub const RETIRED_PARENT: &str = "lanting.slice";
+pub const RETIRED_PARENT: &str = "havn.slice";
 
 const REQUIRED_CONTROLLERS: &[&str] = &["cpu", "memory", "pids"];
 
@@ -95,8 +95,8 @@ pub struct CgroupController {
     parent: PathBuf,
 }
 
-/// The state systemd reports for a `lanting.slice` unit. While the unit is
-/// active systemd owns `/lanting.slice`, and the gateway must leave it alone.
+/// The state systemd reports for a `havn.slice` unit. While the unit is
+/// active systemd owns `/havn.slice`, and the gateway must leave it alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SliceUnit {
     Inactive,
@@ -192,19 +192,19 @@ impl CgroupController {
         agent_dirs(&self.parent, |name| name.starts_with(AGENT_CGROUP_PREFIX))
     }
 
-    /// `<root>/lanting.slice`, if a gateway before #66 left it.
+    /// `<root>/havn.slice`, if a gateway before #66 left it.
     pub fn retired_parent(&self) -> Option<PathBuf> {
         Some(self.root.join(RETIRED_PARENT)).filter(|p| p.is_dir())
     }
 
-    /// Agent cgroups a gateway before #66 left under `<root>/lanting.slice`.
-    /// Only `agent-<uuid>` counts: systemd units in a `lanting.slice` unit
+    /// Agent cgroups a gateway before #66 left under `<root>/havn.slice`.
+    /// Only `agent-<uuid>` counts: systemd units in a `havn.slice` unit
     /// (`agent-backup.service`, say) are not ours and are never killed.
     pub fn retired_agent_cgroups(&self) -> Vec<PathBuf> {
         agent_dirs(&self.root.join(RETIRED_PARENT), is_retired_agent)
     }
 
-    /// Remove `<root>/lanting.slice` once its agent cgroups are gone. It is
+    /// Remove `<root>/havn.slice` once its agent cgroups are gone. It is
     /// kept while systemd has, or may have, an active unit for it, and while
     /// anything else lives in it. Returns whether it was removed.
     pub fn remove_retired_parent(&self, unit: SliceUnit) -> bool {
@@ -216,7 +216,7 @@ impl CgroupController {
             SliceUnit::Active => {
                 info!(
                     parent = %parent.display(),
-                    "keeping the agent cgroup parent of older gateways: systemd manages it as lanting.slice"
+                    "keeping the agent cgroup parent of older gateways: systemd manages it as havn.slice"
                 );
                 return false;
             }
@@ -224,7 +224,7 @@ impl CgroupController {
                 warn!(
                     parent = %parent.display(),
                     "keeping the agent cgroup parent of older gateways: cannot tell whether \
-                     systemd manages it as lanting.slice; remove it by hand once it is empty"
+                     systemd manages it as havn.slice; remove it by hand once it is empty"
                 );
                 return false;
             }
@@ -478,12 +478,12 @@ pub(crate) fn fake_root(available: &str, enabled: &str) -> PathBuf {
     root
 }
 
-/// `<root>/lanting.slice` as a gateway before #66 left it, with one agent
+/// `<root>/havn.slice` as a gateway before #66 left it, with one agent
 /// cgroup per id.
 #[cfg(test)]
 pub(crate) fn retired_parent_with(root: &Path, agents: &[&str]) -> Vec<PathBuf> {
     let parent = root.join(RETIRED_PARENT);
-    fs::create_dir_all(&parent).expect("mkdir lanting.slice");
+    fs::create_dir_all(&parent).expect("mkdir havn.slice");
     fs::write(parent.join("cgroup.subtree_control"), "+cpu +memory +pids")
         .expect("write subtree_control");
     agents
@@ -804,7 +804,7 @@ mod tests {
         old.sort();
         assert_eq!(found, old);
         assert_eq!(ctl.agent_cgroups(), vec![current]);
-        assert_eq!(ctl.retired_parent(), Some(root.join("lanting.slice")));
+        assert_eq!(ctl.retired_parent(), Some(root.join("havn.slice")));
     }
 
     #[test]

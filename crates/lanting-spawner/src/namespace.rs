@@ -9,7 +9,7 @@
 //!   empty cgroup: one left over from an earlier instance is killed and
 //!   removed first, and [`NamespaceSpawner::reap_orphans`] clears those a
 //!   previous gateway run left behind, including the ones gateways before
-//!   #66 put under `/sys/fs/cgroup/lanting.slice`.
+//!   #66 put under `/sys/fs/cgroup/havn.slice`.
 //! - **User + mount + network + PID namespaces** — `unshare(CLONE_NEWUSER
 //!   | CLONE_NEWNS | CLONE_NEWNET | CLONE_NEWPID)` in `pre_exec`, the
 //!   agent's in-namespace UID 0 mapped to its own unprivileged host uid
@@ -160,8 +160,8 @@ impl NamespaceSpawner {
         self
     }
 
-    /// systemd's view of a `lanting.slice` unit. Without systemd as init
-    /// (no `<runtime>/system`) nothing can own `/lanting.slice`, unless the
+    /// systemd's view of a `havn.slice` unit. Without systemd as init
+    /// (no `<runtime>/system`) nothing can own `/havn.slice`, unless the
     /// cgroup root has `init.scope`: a container sharing the host's cgroup
     /// namespace, whose hierarchy the host's systemd owns.
     async fn slice_unit(&self) -> SliceUnit {
@@ -175,7 +175,7 @@ impl NamespaceSpawner {
         let systemctl = match crate::network::resolve_tool("systemctl") {
             Ok(path) => path,
             Err(e) => {
-                warn!(error = %e, "cannot ask systemd about lanting.slice");
+                warn!(error = %e, "cannot ask systemd about havn.slice");
                 return SliceUnit::Unknown;
             }
         };
@@ -188,7 +188,7 @@ impl NamespaceSpawner {
                 SliceUnit::from_active_state(&String::from_utf8_lossy(&out.stdout))
             }
             Ok(Ok(out)) => {
-                warn!(status = %out.status, "systemctl show lanting.slice failed");
+                warn!(status = %out.status, "systemctl show havn.slice failed");
                 SliceUnit::Unknown
             }
             Ok(Err(e)) => {
@@ -196,7 +196,7 @@ impl NamespaceSpawner {
                 SliceUnit::Unknown
             }
             Err(_) => {
-                warn!("systemctl show lanting.slice timed out");
+                warn!("systemctl show havn.slice timed out");
                 SliceUnit::Unknown
             }
         }
@@ -1239,7 +1239,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reap_orphans_clears_agents_an_older_gateway_left_in_lanting_slice() {
+    async fn reap_orphans_clears_agents_an_older_gateway_left_in_havn_slice() {
         let root = fake_cgroup_root();
         let ctl = CgroupController::with_root(root.clone()).expect("ctl");
         let current = ctl
@@ -1261,7 +1261,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reap_orphans_keeps_lanting_slice_holding_other_cgroups() {
+    async fn reap_orphans_keeps_havn_slice_holding_other_cgroups() {
         let root = fake_cgroup_root();
         let ctl = CgroupController::with_root(root.clone()).expect("ctl");
         let retired = retired_parent_with(&root, &[&AgentId::new().to_string()]);
@@ -1276,7 +1276,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reap_orphans_leaves_systemd_units_in_lanting_slice_alone() {
+    async fn reap_orphans_leaves_systemd_units_in_havn_slice_alone() {
         let root = fake_cgroup_root();
         let ctl = CgroupController::with_root(root.clone()).expect("ctl");
         let units = retired_parent_with(&root, &["x.service", "backup"]);
@@ -1295,7 +1295,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reap_orphans_keeps_lanting_slice_when_the_host_systemd_owns_the_hierarchy() {
+    async fn reap_orphans_keeps_havn_slice_when_the_host_systemd_owns_the_hierarchy() {
         let root = fake_cgroup_root();
         std::fs::create_dir(root.join("init.scope")).expect("init.scope");
         let ctl = CgroupController::with_root(root.clone()).expect("ctl");

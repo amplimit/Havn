@@ -65,7 +65,7 @@ jiff = { version = "1.0.3", default-features = false, features = ["std", "tzdb-b
 # CLI
 clap = { version = "4", features = ["derive", "env"] }
 
-# Database (SQLite only — see project_lanting_scope memory).
+# Database (SQLite only).
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros", "chrono", "uuid", "json"] }
 # Not used directly: a floor under the SQLite that sqlx bundles, which is
 # RUSTSEC-2026-0459 below 0.39 and which sqlx 0.9 alone would allow.

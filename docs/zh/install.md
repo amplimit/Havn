@@ -63,10 +63,12 @@ journalctl -u lanting -f
 
 保持 `/etc/lanting/lanting.env` 的权限为 0600、属主为 root，并用编辑器写入密钥，而不要用 `echo`——后者会把它留在 shell 历史中。systemd 会按字面解析单引号内的值；值中不能包含 `'` 或 `\`。
 
-Agent 的 cgroup 为 `/sys/fs/cgroup/lanting/agent-<id>`。网关自己创建这个顶层 cgroup 并把 Agent 移入其中，位于 unit 自身的 cgroup 之外，因此这不是 systemd 委派；`Delegate=yes` 只是让 cpu、memory 和 pids 控制器从根 cgroup 起一路保持启用。`lanting` 不是 unit 名，因此 systemd 不会干涉该 cgroup。旧版网关使用 `/sys/fs/cgroup/lanting.slice`：启动时，网关会杀掉仍在其中运行的 Agent，删除它们的 cgroup，并删除 `lanting.slice` 本身，除非 systemd 有一个活动的 `lanting.slice` unit 或其中还有其他东西。本地修改请放在 drop-in 中（`systemctl edit lanting`），而不要编辑已安装的文件，重新安装会覆盖它。
+Agent 的 cgroup 为 `/sys/fs/cgroup/lanting/agent-<id>`。网关自己创建这个顶层 cgroup 并把 Agent 移入其中，位于 unit 自身的 cgroup 之外，因此这不是 systemd 委派；`Delegate=yes` 只是让 cpu、memory 和 pids 控制器从根 cgroup 起一路保持启用。`lanting` 不是 unit 名，因此 systemd 不会干涉该 cgroup。旧版网关使用 `/sys/fs/cgroup/havn.slice`：启动时，网关会杀掉仍在其中运行的 Agent，删除它们的 cgroup，并删除 `havn.slice` 本身，除非 systemd 有一个活动的 `havn.slice` unit 或其中还有其他东西。本地修改请放在 drop-in 中（`systemctl edit lanting`），而不要编辑已安装的文件，重新安装会覆盖它。
 
 <a id="upgrading"></a>
 ## 升级
+
+兰亭在 0.3.8 及之前的版本中名为 Havn，本节提到的 0.4.0 之前的版本均指 Havn 的版本。`lanting update` 和 `install.sh` 只能安装兰亭的版本：已安装的 Havn 需要按 0.4.0 发布说明手动迁移到兰亭。
 
 自 v0.2.9 起，`sudo lanting update` 可以升级以 systemd unit `lanting` 运行的网关（即 install.sh 的安装方式）。它读取该网关的 `LANTING_CONFIG` 和 `HOME`，以找到其配置、数据和 `listen` 地址。然后它会：为本机下载最新发布版（或 `--version v0.2.10`），并用发布版的校验和文件核对压缩包的 sha256（这只能说明下载完整，不能说明是谁制作的：两者来自同一个发布版，与 install.sh 相同）；解包其中的二进制；备份当前安装（备份到 `~/lanting-backup-before-<version>-<time>.tar.gz`，在 `sudo` 下即 root 的家目录；`--no-backup` 可跳过）；用新二进制逐一替换与当前 `lanting` 同目录的旧二进制（旧版保留为 `<name>.old`，网关最后替换）；重启 unit；然后等待网关以新版本身份应答，只要 systemd 仍让它运行就一直等待（大型数据库迁移需要一些时间），最长 10 分钟。若网关失败，或被 systemd 重启，则恢复其先前的二进制并重启；如果此时它已经迁移了数据库，请用 `lanting restore` 恢复备份。安装比当前网关更旧的发布版需要 `--allow-downgrade`，因为旧网关无法打开由新网关迁移过的数据库。以其他方式运行的网关（在 shell 中、在其他 unit 中）不会被触碰：先停止它，运行 `lanting update`（此时只会替换二进制），再启动它。`lanting update --check` 只列出有哪些更新的发布版，不安装任何东西。发布版中的 `lanting.service` 不会覆盖你的 unit。网关每天还会检查一次是否有新版本（通过 GitHub 的 API，在启动一分钟后），Dashboard 会在其版本号旁边向所有使用者显示；在 config.toml 中设置 `update_check = false` 可关闭此功能。
 
