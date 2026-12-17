@@ -65,6 +65,8 @@ For a dev box without isolation, `HAVN_SPAWNER=subprocess havn start` runs agent
 
 ## Documentation
 
+Also at [amplimit.github.io/Havn](https://amplimit.github.io/Havn/), with search.
+
 - [Overview](docs/en/index.md): What Havn is, how it is built, and whom it is for.
 - [Deploying Havn at a company](docs/en/deploy.md): The short path for IT: one server, sign-in, people and teams, backups, upgrades.
 - [Installing and upgrading](docs/en/install.md): Requirements, installing, systemd, upgrading, backup and restore, building from source.

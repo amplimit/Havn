@@ -1,0 +1,96 @@
+# The documentation site, built from docs/ by .github/workflows/docs.yml
+# (issue #484). The Markdown in docs/en and docs/zh is the source; nothing
+# here adds to what it says.
+site_name: Havn
+site_description: Open infrastructure for running autonomous AI agents
+site_url: https://amplimit.github.io/Havn/
+repo_url: https://github.com/amplimit/Havn
+repo_name: amplimit/Havn
+edit_uri: edit/main/docs/
+docs_dir: docs
+exclude_docs: |
+  README.zh-CN.md
+  tasks/
+strict: true
+
+theme:
+  name: material
+  language: en
+  features:
+    - navigation.sections
+    - navigation.top
+    - search.highlight
+    - content.code.copy
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: indigo
+      toggle:
+        icon: material/weather-night
+        name: Dark
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: indigo
+      toggle:
+        icon: material/weather-sunny
+        name: Light
+
+hooks:
+  - .github/docs/hooks.py
+
+plugins:
+  - search
+  - i18n:
+      docs_structure: folder
+      languages:
+        - locale: en
+          default: true
+          name: English
+          build: true
+        - locale: zh
+          name: 简体中文
+          build: true
+          nav_translations:
+            Getting started: 开始
+            Running it: 运行与管理
+            Agents: Agent
+            People and teams: 人与团队
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.highlight
+  - pymdownx.superfences
+
+nav:
+  - Getting started:
+      - index.md
+      - deploy.md
+      - install.md
+      - whitepaper.md
+  - Running it:
+      - configuration.md
+      - models.md
+      - accounts.md
+      - security.md
+      - policy.md
+      - secrets.md
+      - multi-tenant.md
+      - dashboard.md
+  - Agents:
+      - chats.md
+      - memory.md
+      - skills.md
+      - mcp.md
+      - automation.md
+      - media.md
+      - subagents.md
+      - packs.md
+  - People and teams:
+      - people.md
+      - tasks.md
+      - channels.md
