@@ -49,7 +49,8 @@ GATEWAY_LOG="$LOG_DIR/readme-gateway.log"
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT_DIR"
 
-# The README commands this script follows. If the README changes them,
+# The README commands this script follows (the Quick Start of README.md
+# and of docs/en/install.md). If the README changes them,
 # fail here so the script is updated with it rather than testing a path
 # the README no longer describes.
 for line in \
@@ -60,8 +61,10 @@ for line in \
     "havn start" \
     "havn credential add anthropic " \
     "havn model add anthropic:"; do
-    awk -v p="$line" 'index($0, p) == 1 { found = 1 } END { exit !found }' README.md \
-        || die "README.md no longer has a line starting with '$line'; update $0 to match it"
+    for doc in README.md docs/en/install.md; do
+        awk -v p="$line" 'index($0, p) == 1 { found = 1 } END { exit !found }' "$doc" \
+            || die "$doc no longer has a line starting with '$line'; update $0 to match it"
+    done
 done
 
 wait_for() {

@@ -1,5 +1,7 @@
 # Several customers on one server
 
+**English** | [简体中文](../zh/multi-tenant.md)
+
 To serve several customers (tenants) from one server, give each tenant its own
 unprivileged [LXD](https://canonical.com/lxd) system container and install a
 separate Havn gateway inside it. Each tenant then has its own gateway, agents,
@@ -7,7 +9,7 @@ credentials, users and data. The kernel and the host's CPU, memory, disk and
 network are still shared.
 
 What was tested, with Havn v0.1.3 and LXD 6.10 on Ubuntu 24.04: the container
-options under [Create a tenant](#create-a-tenant), the README install, the
+options under [Create a tenant](#create-a-tenant), the [install](install.md), the
 systemd unit, the dashboard and the full acceptance probe suite inside the
 container, isolation between two tenants, and port isolation on NICs attached
 to `lxdbr0`. In that test the tenants reached the internet through a macvlan
@@ -86,8 +88,8 @@ lxc start acme
   it can still reach, and be reached by, all the others.
 
 Then open a shell in the container (`lxc exec acme -- bash`) and follow
-[Quick Start](../README.md#quick-start) and
-[Run under systemd](../README.md#run-under-systemd) as on a dedicated server,
+[Quick Start](install.md#quick-start) and
+[Run under systemd](install.md#run-under-systemd) as on a dedicated server,
 with a passphrase (`HAVN_AGE_KEY`) and LLM credentials of the tenant's own.
 `havn setup` may report that the nested user-namespace check failed; that only
 matters for capability packs whose workload nests user namespaces, such as
@@ -140,11 +142,11 @@ workspaces.
   with the `lxc config device add ... eth0` line above has its own `eth0`,
   which overrides the profile's, so it needs the option on that line.
 - **Dashboard access.** The dashboard asks for no login unless the tenant's
-  [accounts](../README.md#accounts) are on. To give a tenant access to it, add a proxy device that listens on the host's loopback
+  [accounts](accounts.md#accounts) are on. To give a tenant access to it, add a proxy device that listens on the host's loopback
   only, for example
   `lxc config device add acme dash proxy listen=tcp:127.0.0.1:3101 connect=tcp:127.0.0.1:3000`,
   and point an authenticating reverse proxy on the host at that port (see the
-  [README](../README.md#multi-user-mode-behind-an-sso-proxy) for what the
+  [accounts docs](accounts.md#multi-user-mode-behind-an-sso-proxy) for what the
   proxy must send). The proxy device connects to the gateway's dashboard from
   127.0.0.1 inside the container, so `trust_header.allowed_proxies` there is
   `["127.0.0.1/32"]`, not the address of the reverse proxy on the host. For the same
