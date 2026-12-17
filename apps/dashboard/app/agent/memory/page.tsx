@@ -43,8 +43,8 @@ const DEFAULT_DAYS: Record<MemoryKind, Record<MemoryEntry["source"], number | nu
  * remembers.
  * Reads are answered by the running agent from its own agent.db (409
  * when it is stopped). Delete buttons route through the agent socket as
- * `MemoryForgetRequest` frames so agent.db stays single-writer
- * (spec §5.2). The "delete" button shows a 409-aware message when
+ * `MemoryForgetRequest` frames so agent.db stays single-writer.
+ * The "delete" button shows a 409-aware message when
  * the agent isn't running.
  */
 export default function MemoryPage() {

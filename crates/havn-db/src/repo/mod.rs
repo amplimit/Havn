@@ -1,7 +1,7 @@
 //! Per-entity repository modules.
 //!
 //! Each module owns the queries for one (or a few closely-related) entities
-//! from spec §5.1. Functions return havn-core domain types (e.g. `UserId`,
+//! of the data model. Functions return havn-core domain types (e.g. `UserId`,
 //! `AgentId`) — internal DTOs use raw `Uuid` and convert at the boundary.
 
 use uuid::Uuid;

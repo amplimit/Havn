@@ -1,8 +1,8 @@
-//! seccomp-bpf syscall blocklist for the runtime process (spec §4.1).
+//! seccomp-bpf syscall blocklist for the runtime process.
 //!
 //! ## Why blocklist, not whitelist
 //!
-//! Spec §4.1 describes "syscall whitelist" — the *intent* is to forbid a
+//! The *intent* is to forbid a
 //! specific set of dangerous syscalls. A literal whitelist is impractical:
 //! Rust + tokio + sqlx + reqwest issue several hundred different syscalls
 //! across glibc versions and architectures, and an incomplete whitelist
@@ -26,7 +26,7 @@
 //!
 //! ## What's in the list
 //!
-//! Spec-derived (§4.1): `mount`, `umount`, `reboot`, `kexec_load`, `ptrace`,
+//! The core set: `mount`, `umount`, `reboot`, `kexec_load`, `ptrace`,
 //! `init_module`. Extended with the canonical "dangerous syscalls" set
 //! every mainstream container runtime blocks:
 //!
@@ -86,8 +86,8 @@ pub enum SeccompError {
 /// inherited across `fork` / `execve`. Calling this twice in a process is
 /// permitted by the kernel — the resulting filter chain is intersected.
 ///
-/// `allow_extra` lets the operator relax the blocklist by syscall name
-/// (spec §16.2). Names are matched against the static
+/// `allow_extra` lets the operator relax the blocklist by syscall name.
+/// Names are matched against the static
 /// [`OPERATOR_RELAXABLE_SYSCALLS`] table — a curated subset of names the
 /// operator is allowed to permit. Unknown / unrelaxable names refuse
 /// the call with `SeccompError::UnknownSyscall`. When that happens the
@@ -253,8 +253,8 @@ fn effective_blocklist(allow_extra: &[String]) -> Result<Vec<i64>, SeccompError>
         .collect())
 }
 
-/// Curated subset of blocked syscalls operators are allowed to relax
-/// (spec §16.2). Names are matched against `[seccomp.allow_extra]` in
+/// Curated subset of blocked syscalls operators are allowed to relax.
+/// Names are matched against `[seccomp.allow_extra]` in
 /// gateway config. Each entry must already be present in
 /// [`DANGEROUS_SYSCALLS`] — a syscall not blocked by default cannot be
 /// "relaxed" (it's already allowed); listing one here would be dead
@@ -359,7 +359,7 @@ mod tests {
 
     #[test]
     fn spec_named_syscalls_are_blocked() {
-        // Spec §4.1 explicitly names these. Don't let an edit silently drop
+        // The core set named in the module docs. Don't let an edit silently drop
         // any of them — that's the whole point of the security boundary.
         for required in &[
             libc::SYS_mount,

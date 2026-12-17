@@ -3,7 +3,7 @@
 //!
 //! Schema is independent from the gateway database: conversations, curated
 //! memory, and a skill index, each with FTS5 mirrors. Owned by the agent
-//! runtime process; the gateway never opens these files directly (spec §5.2).
+//! runtime process; the gateway never opens these files directly.
 
 use std::path::Path;
 use std::time::Duration;

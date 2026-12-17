@@ -1,9 +1,9 @@
 //! `McpToolHandle` — adapter that exposes one MCP server tool as a
-//! havn `Tool` (spec §13 Phase 3, decision #11).
+//! havn `Tool`.
 //!
 //! Tool name in the registry: `mcp__<server>__<tool>` — same convention
 //! as Claude Desktop. Disambiguates two MCP servers that both expose a
-//! tool called e.g. `search`, and lets PreToolUse hooks (§14b) match
+//! tool called e.g. `search`, and lets PreToolUse hooks match
 //! `^mcp__github__` to allow one server's tools but not another.
 //!
 //! Schema: the MCP server reports a JSON Schema for each tool's input

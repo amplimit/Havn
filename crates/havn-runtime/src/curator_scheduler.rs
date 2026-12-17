@@ -1,6 +1,6 @@
 //! Curator scheduler — periodic, idle-aware trigger for [`crate::curator::run_pass`].
 //!
-//! Cadence (spec §9.5): every 7 days, conditional on the agent being
+//! Cadence: every 7 days, conditional on the agent being
 //! idle ≥ 2 hours. Concretely, the scheduler:
 //!
 //! 1. Wakes every [`TICK_INTERVAL`] (24 h) — short enough to catch the

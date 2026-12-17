@@ -1,4 +1,4 @@
-//! Linux-namespace + Landlock + seccomp + cgroup spawner (spec §4.1).
+//! Linux-namespace + Landlock + seccomp + cgroup spawner.
 //!
 //! Current isolation layers:
 //!
@@ -20,7 +20,7 @@
 //!   child's status; the child is PID 1 in the new PID ns, mounts a fresh
 //!   `proc`, and exec's the runtime. Combined with the user ns this means
 //!   the agent's `ps -ef` / `ls /proc` shows nothing from the host or
-//!   other agents (spec §4.1).
+//!   other agents.
 //! - **Landlock** — rules computed here ([`crate::filesystem_rules`]) and
 //!   applied by `havn-init` right before it execs the runtime, so every
 //!   runtime thread and tool process inherits them.
@@ -403,7 +403,7 @@ impl AgentSpawner for NamespaceSpawner {
             cmd.arg("--is-subagent");
         }
         // The host's tool directories and the operator-declared extra
-        // bind-mounts (spec §4.1 v0.7). Encoded as `path:mode,path:mode,...`
+        // bind-mounts. Encoded as `path:mode,path:mode,...`
         // so havn-init can parse without serde_json (it has no logging
         // stack — diagnostics go to stderr). Empty list → empty string →
         // havn-init no-ops.
@@ -413,7 +413,7 @@ impl AgentSpawner for NamespaceSpawner {
                 crate::encode_extra_mounts(&extra_mounts),
             );
         }
-        // Operator-declared in-namespace tmpfs mounts (spec §16.2).
+        // Operator-declared in-namespace tmpfs mounts.
         // havn-init mounts them inside the new rootfs after pivot.
         if !config.tmpfs_mounts.is_empty() {
             cmd.env(
@@ -421,7 +421,7 @@ impl AgentSpawner for NamespaceSpawner {
                 crate::encode_tmpfs_mounts(&config.tmpfs_mounts),
             );
         }
-        // Operator-declared seccomp allowances (spec §16.2). The
+        // Operator-declared seccomp allowances. The
         // runtime — not havn-init — is the consumer (seccomp is applied
         // post-exec by the runtime, see havn-runtime/src/seccomp.rs).
         // We forward via env anyway so the data path stays uniform with
@@ -434,12 +434,12 @@ impl AgentSpawner for NamespaceSpawner {
                 crate::encode_seccomp_allow_extra(&config.seccomp_allow_extra),
             );
         }
-        // Network egress flag (spec §6.3 v0.7). Single source of truth
+        // Network egress flag. Single source of truth
         // is `policy.network_policy.egress_allowed`. havn-init gates
         // the /etc/resolv.conf write on it; this spawner gates
         // `configure_agent_network` (step 4 below) on the same bit.
-        // Default off — spec §1.5 says "agent processes never see API
-        // keys" and the original posture is "no direct outbound,
+        // Default off — agent processes never see API
+        // keys, and the original posture is "no direct outbound,
         // gateway proxies LLM calls"; per-role opt-in restores that
         // narrative.
         if policy.network_policy.egress_allowed {
@@ -465,7 +465,7 @@ impl AgentSpawner for NamespaceSpawner {
         //   - calls `libc::mount`, `setgroups`, `capset` and `prctl`
         //     (async-signal-safe).
         //
-        // Note: PID namespace was unshared above (spec §4.1), but the kernel
+        // Note: PID namespace was unshared above, but the kernel
         // semantic is "next fork enters the new PID ns" — the calling
         // process stays in the old one. We can't fork-and-block here
         // because std's `Command::spawn` uses a cloexec pipe to detect
@@ -514,7 +514,7 @@ impl AgentSpawner for NamespaceSpawner {
             .id()
             .ok_or_else(|| SpawnerError::Spawn("child has no pid".into()))?;
 
-        // 5. Per-agent veth + NAT setup (spec §4.1, §6.3 v0.7).
+        // 5. Per-agent veth + NAT setup.
         //
         //    **Gated on `policy.network_policy.egress_allowed`** (default
         //    false). The pre_exec hook above already unshared
@@ -523,8 +523,8 @@ impl AgentSpawner for NamespaceSpawner {
         //    credential-proxy paths over the Unix gateway socket still
         //    work, but shell downloads, MCP
         //    servers that reach the internet, and capability packs like
-        //    havn-pack-browser stay offline. This preserves the spec
-        //    §1.5 / §11 security narrative: agents do not directly
+        //    havn-pack-browser stay offline. This preserves the
+        //    security model: agents do not directly
         //    speak to the internet by default; the operator opts in
         //    per-role.
         //
@@ -537,8 +537,8 @@ impl AgentSpawner for NamespaceSpawner {
         //    The runtime's first action is Hello over the Unix domain
         //    socket, which doesn't need netns; its first **outbound
         //    HTTP** doesn't happen until a user message triggers a
-        //    tool call. **This ordering invariant is documented** in
-        //    spec §16 — startup-phase code MUST NOT assume the agent
+        //    tool call. **This ordering is an invariant**:
+        //    startup-phase code MUST NOT assume the agent
         //    netns is fully configured. If a future startup hook
         //    needs the network ready, add an explicit
         //    `await network_ready()` await point in the runtime; do

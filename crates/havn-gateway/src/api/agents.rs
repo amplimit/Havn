@@ -1,4 +1,4 @@
-//! `/agents` REST endpoints (spec §8.3).
+//! `/agents` REST endpoints.
 //!
 //! Lifecycle:
 //! - `POST /agents` — create DB row + workspace dir. Status `created`.
@@ -163,7 +163,7 @@ pub async fn create(
     check_shell_env(req.config.as_ref().and_then(|c| c.get("shell_env")))?;
     check_protect_secrets(req.config.as_ref().and_then(|c| c.get("protect_secrets")))?;
 
-    // Spec §6.3 enforcement: max_agents is checked here, before INSERT.
+    // Policy enforcement: max_agents is checked here, before INSERT.
     // policy_resolver::for_user is the single source of truth for "what
     // is this user allowed to do" (single-user returns a permissive
     // policy; team-aware role walk is Phase 3).
@@ -312,7 +312,7 @@ pub async fn first_agent(
 ///
 /// If the agent is currently running, the new config takes effect
 /// on the NEXT spawn — the running runtime keeps its frozen
-/// system prompt and Welcome-snapshot policy (spec §9.4 frozen-prompt
+/// system prompt and Welcome-snapshot policy (frozen-prompt
 /// invariant). The handler logs but doesn't auto-restart; the user
 /// can stop+next-message to apply, or just wait for an idle stop.
 pub async fn patch(
@@ -481,7 +481,7 @@ pub async fn start(
     let id = agent.id;
 
     // Idempotent — explicit POST /start is now mostly redundant since
-    // the WS handler auto-starts on chat connect (spec §4.3 lifecycle
+    // the WS handler auto-starts on chat connect (lifecycle
     // is preserved as data-model state, but most users never see it).
     // Operators who want to pre-warm an agent can still POST here. An
     // explicit start also gives an agent the supervisor gave up on a

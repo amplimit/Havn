@@ -4,7 +4,7 @@ import { current } from "./language";
 import { messages } from "@/messages";
 import type { Attachment } from "./protocol";
 /**
- * Thin REST client for the gateway management API (spec §8.3, §10.3).
+ * Thin REST client for the gateway management API.
  *
  * Calls go to `/api/*` on the dashboard's own origin: the gateway serves
  * both, and in development `server.mjs` proxies them to it.
@@ -666,7 +666,7 @@ export type CuratorReportsResponse = {
   uninitialised: boolean;
 };
 
-// ---- Team-management types (Phase 2 multi-tenant surface, spec §10.3) ----
+// ---- Team-management types ----
 
 export type TeamView = {
   id: string;
@@ -999,10 +999,10 @@ export type SecretsView = {
 export type BootstrapView = {
   /** Persona + identity (tone, values, name, purpose). null = file
    * absent or empty. Edits take effect on the agent's next start
-   * (frozen system prompt — spec §9.4). */
+   * (the system prompt is frozen while it runs). */
   system: string | null;
   /** Periodic-self-tick instructions. Re-read fresh on every tick
-   * (spec §9.4 / §9.6 — the deliberate exception to the frozen-prompt
+   * (the deliberate exception to the frozen-prompt
    * invariant), so edits take effect at the next heartbeat. */
   heartbeat: string | null;
 };
@@ -1764,7 +1764,7 @@ export const api = {
 
   bootstrap: {
     /** Read SOUL.md / HEARTBEAT.md from the agent's
-     * workspace (spec §5.3, §9.4 layer 2). Each field is `null` when
+     * workspace. Each field is `null` when
      * the file doesn't exist or is empty. (The `system` field name is
      * kept for backward compat; it maps to SOUL.md on disk.) */
     get: (agentId: string) =>
@@ -1783,8 +1783,7 @@ export const api = {
 
   mcp: {
     /** Read the agent's MCP whitelist + `can_use_mcp` flag + the list
-     * of binaries currently installed at /usr/share/havn/mcp-servers/
-     * (spec §13 Phase 3). */
+     * of binaries currently installed at /usr/share/havn/mcp-servers/. */
     get: (agentId: string) => request<McpView>(`/agents/${agentId}/mcp`),
     /** Patch the MCP config. `servers` is a full replacement when
      * present (omit to leave it untouched). Effects land on the
@@ -1854,7 +1853,7 @@ export const api = {
     },
     /**
      * DELETE the memory row for `key`. Routes through the agent socket
-     * (spec §5.2 — agent.db is single-writer). The runtime must be
+     * (agent.db is single-writer). The runtime must be
      * running; offline agents return 409.
      */
     forget: (agentId: string, key: string) =>
@@ -1991,7 +1990,7 @@ export const api = {
       request<void>(`/credentials/${id}`, { method: "DELETE" }),
   },
 
-  // ---- Team management (spec §10.3) ----------------------------------
+  // ---- Team management ----------------------------------
 
   teams: {
     list: () => request<TeamView[]>("/teams"),

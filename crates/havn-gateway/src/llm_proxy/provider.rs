@@ -1,4 +1,4 @@
-//! `LlmProvider` trait and per-status error mapping (spec §7.4 / §13 Phase 3).
+//! `LlmProvider` trait and per-status error mapping.
 //!
 //! The gateway's canonical request/response shape is **Anthropic Messages**
 //! (see [`super::AnthropicRequest`] / [`super::AnthropicResponse`]). The

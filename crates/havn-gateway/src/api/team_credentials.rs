@@ -1,5 +1,4 @@
-//! `/teams/{id}/credentials` — team-scoped LLM provider credentials
-//! (spec §7, §10.3).
+//! `/teams/{id}/credentials` — team-scoped LLM provider credentials.
 //!
 //! Mirrors `api::credentials` for `scope = team`. Admin-only mutations.
 //! Members can list (so they know which providers their team-shared
@@ -10,7 +9,7 @@
 //! max_requests_per_minute}`. The credential resolver consults these
 //! at LLM-proxy time (see `crate::credential_resolver::credential_caps`).
 //!
-//! Spec §1.5: "team-level credentials with per-user token / RPM caps".
+//! Team-level credentials carry per-user token / RPM caps.
 //! This module is the consume-side; the dashboard is the UI.
 
 use axum::Json;
@@ -34,7 +33,7 @@ use crate::perm;
 #[derive(Debug, Deserialize)]
 pub struct CreateTeamCredentialRequest {
     pub provider: String,
-    /// Optional v0.2 handle (spec §7.3). See `CreateCredentialRequest::name`.
+    /// Optional v0.2 handle. See `CreateCredentialRequest::name`.
     #[serde(default)]
     pub name: Option<String>,
     pub api_key: String,

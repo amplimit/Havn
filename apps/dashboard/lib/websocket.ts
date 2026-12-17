@@ -1,5 +1,5 @@
 /**
- * WebSocket client for the WebChat endpoint (spec §3.2 + §11).
+ * WebSocket client for the WebChat endpoint.
  *
  * The browser opens WS to the dashboard's own origin: the gateway serves
  * `/ws/*` beside the dashboard (and in development `server.mjs` proxies

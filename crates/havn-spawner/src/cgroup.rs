@@ -1,4 +1,4 @@
-//! cgroup v2 controller for per-agent resource limits (spec §4.1).
+//! cgroup v2 controller for per-agent resource limits.
 //!
 //! Layout:
 //!

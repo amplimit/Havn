@@ -2,11 +2,11 @@
 //! heartbeat, curator daemon, subagent spawning.
 //!
 //! - Connect to gateway socket, exchange Hello/Welcome.
-//! - Load bootstrap files into a frozen system prompt (spec §5.3, §9.4).
+//! - Load bootstrap files into a frozen system prompt.
 //! - Open the per-agent `SQLite` (conversations + memory + skills, all with
-//!   FTS5 mirrors; spec §5.2). Persist every user/assistant turn.
+//!   FTS5 mirrors). Persist every user/assistant turn.
 //! - Build context from recent persisted turns + frozen prompt.
-//! - Multi-iteration **tool-use loop** (spec §9.2, Anthropic Messages API):
+//! - Multi-iteration **tool-use loop** (Anthropic Messages API):
 //!   call LLM → if `stop_reason == "tool_use"`, dispatch each `tool_use` block
 //!   through the [`tools::ToolRegistry`], append a `tool_result` user turn,
 //!   call LLM again. Rounds are capped by the policy's `tool_rounds`
@@ -85,7 +85,6 @@ struct Args {
     database: Option<PathBuf>,
 
     /// True when this process is a subagent (no `subagent_spawn` tool, parent-bound lifetime).
-    /// See spec §4.5.
     #[arg(long, env = "HAVN_IS_SUBAGENT", default_value_t = false)]
     is_subagent: bool,
 }
@@ -146,13 +145,13 @@ struct Ctx {
     pending: Pending,
     pool: SqlitePool,
     system_prompt: Arc<SystemPrompt>,
-    /// Cron-mode prompt: identity + soul only (spec §8.5 `skip_memory: true`).
+    /// Cron-mode prompt: identity + soul only (`skip_memory: true`).
     cron_prompt: Arc<SystemPrompt>,
     /// Snapshot of HEARTBEAT.md taken at session start. Used as the fallback
     /// when the per-tick re-read fails (file deleted mid-session, I/O
     /// hiccup). For normal operation, [`handle_heartbeat`] re-reads the
     /// live file each tick — HEARTBEAT.md is the deliberate exception to
-    /// the spec §9.4 frozen-prompt invariant so users can edit ambient
+    /// the frozen-prompt invariant so users can edit ambient
     /// instructions and have the next tick pick them up.
     heartbeat_fallback: Arc<Option<String>>,
     /// Path to the agent's workspace — used for the per-tick HEARTBEAT.md
@@ -403,7 +402,7 @@ async fn run(
             }
         });
     }
-    // Spec §4.1: when launched inside a fresh PID namespace by
+    // When launched inside a fresh PID namespace by
     // NamespaceSpawner, the runtime IS PID 1. Its SIGTERM/SIGINT/SIGHUP
     // handlers are installed in `main`, before the database opens
     // (otherwise the kernel's default-ignore disposition for PID 1
@@ -450,7 +449,7 @@ async fn run(
 
     // 3. Connect to gateway socket and exchange Hello/Welcome — BEFORE
     //    building the tool registry. The Welcome frame carries the policy
-    //    snapshot the gateway resolved for this agent (spec §6); we need
+    //    snapshot the gateway resolved for this agent; we need
     //    it in hand before deciding which tools to register.
     let (mut reader, mut write, first_frame) =
         handshake(&args.gateway_socket, &args.agent_id).await?;
@@ -565,7 +564,7 @@ async fn run(
         }
     };
 
-    // 3a. Index the skills (spec §9.3), looked at again before each turn:
+    // 3a. Index the skills, looked at again before each turn:
     //     the Welcome says where those for every agent are.
     let library = Arc::new(skills::Library::default());
     if let Err(e) = library.refresh(&args.workspace, &pool).await {
@@ -580,8 +579,8 @@ async fn run(
     //     is covered.
     #[cfg(target_os = "linux")]
     {
-        // Union the MCP-server extra paths from policy (spec §13
-        // Phase 3) into the Landlock allowlist so the server
+        // Union the MCP-server extra paths from policy
+        // into the Landlock allowlist so the server
         // subprocesses can do their I/O. v1 doesn't isolate
         // per-server — see `havn_core::McpServerConfig` rationale.
         let (mut allow_rw, mut allow_ro): (Vec<&Path>, Vec<&Path>) =
@@ -602,7 +601,7 @@ async fn run(
             } else {
                 (Vec::new(), Vec::new())
             };
-        // Operator-declared extra_mounts (spec §4.1 v0.7) join the
+        // Operator-declared extra_mounts join the
         // same allowlist. The bind-mounts themselves were applied by
         // havn-init before pivot; this LSM entry is what makes them
         // *useful* to the agent.
@@ -613,7 +612,7 @@ async fn run(
                 allow_rw.push(path.as_path());
             }
         }
-        // Operator-declared tmpfs mounts (spec §16.2) — always RW
+        // Operator-declared tmpfs mounts — always RW
         // since the point of a tmpfs is for the workload to write to
         // it (e.g. Chromium's /dev/shm renderer IPC). The tmpfs is
         // already mounted by havn-init pre-pivot; Landlock just lets
@@ -742,7 +741,7 @@ async fn run(
             .map_err(|e| anyhow!("loading PreToolUse hooks failed: {e}"))?,
     );
 
-    // 4a. MCP servers (spec §13 Phase 3). Spawned AFTER Landlock +
+    // 4a. MCP servers. Spawned AFTER Landlock +
     //     seccomp so each MCP child process inherits both: Landlock
     //     propagates to fork()'d children automatically, and the
     //     seccomp filter is preserved across exec. The blocklist
@@ -757,7 +756,7 @@ async fn run(
     // 4b. Build the BASE tool registry from the gateway-supplied policy.
     //    "Base" = no `subagent_spawn`. The parent registry adds it below
     //    via `with_subagent`; subagent loops keep this base registry, which
-    //    is how spec §4.5 rule 3 (no recursive spawning) is enforced at
+    //    is how the no-recursive-spawning rule is enforced at
     //    the layer that controls what the LLM ever sees. MCP tools are
     //    folded in here so subagents inherit the same MCP surface as
     //    the parent (same trust boundary).
@@ -864,16 +863,16 @@ async fn run(
         })
     };
 
-    // 5b. Background memory aging pass (spec §9.4). Detached task; the
+    // 5b. Background memory aging pass. Detached task; the
     //     runtime exits cleanly when its parent process dies, which kills
     //     this task with it (same OS-process boundary that backstops
-    //     subagent cleanup, see spec §4.5 rule 1).
+    //     subagent cleanup).
     let aging_pool = pool.clone();
     let _aging_task = tokio::spawn(async move {
         memory_aging::run(aging_pool).await;
     });
 
-    // 5c. Curator scheduler (spec §9.5). Same lifecycle pattern as 5b.
+    // 5c. Curator scheduler. Same lifecycle pattern as 5b.
     //     Idle anchor lives in this Arc<RwLock> shared with the reader
     //     loop; bumped on every inbound message so the scheduler knows
     //     when to skip ("user is mid-conversation").
@@ -893,7 +892,7 @@ async fn run(
         curator_scheduler::run(curator_bridge, curator_last_inbound).await;
     });
 
-    // 6. Wire the same-process subagent bridge (spec §4.5). The bridge's
+    // 6. Wire the same-process subagent bridge. The bridge's
     //    `child_handle` carries the BASE registry — no subagent_spawn —
     //    so a subagent invocation cannot itself invoke subagent_spawn.
     //    Wrapping the parent registry happens just below.
@@ -1415,20 +1414,20 @@ fn takes_new_work(frame: &GatewayToAgent) -> bool {
 }
 
 /// Sentinel string the agent may return when its heartbeat tick decides nothing
-/// needs attention. Suppressed before delivery (spec §9.6 step 2).
+/// needs attention. Suppressed before delivery.
 const HEARTBEAT_OK: &str = "HEARTBEAT_OK";
 
 /// Stable per-agent channel id for heartbeat conversations. One thread of
 /// history per agent; doesn't collide with `WebChat` session ids (which are UUIDs).
 const HEARTBEAT_CHANNEL: &str = "agent:heartbeat";
 
-/// Run one heartbeat tick (spec §9.6). Synthesises a user turn from
+/// Run one heartbeat tick. Synthesises a user turn from
 /// HEARTBEAT.md, runs the normal tool loop in the main session context,
 /// suppresses `HEARTBEAT_OK`, otherwise broadcasts the output to the agent's
 /// open `WebChat` sessions.
 ///
 /// Reads HEARTBEAT.md **fresh** each tick (not from the frozen session-start
-/// snapshot). The frozen-prompt invariant (spec §9.4) covers SOUL / USER /
+/// snapshot). The frozen-prompt invariant covers SOUL / USER /
 /// MEMORY / IDENTITY only — HEARTBEAT.md is the deliberate exception so a
 /// user can edit `~/.../workspace/HEARTBEAT.md` and the next 30-min tick
 /// picks up the change without restarting the agent. On read failure we
@@ -1460,7 +1459,7 @@ async fn handle_heartbeat(tick: HeartbeatTick, ctx: Ctx) {
         return;
     };
 
-    // Spec §9.4 "open work" → dialectic infer: piggyback on the
+    // Dialectic infer: piggyback on the
     // heartbeat (which already runs in main session context every 30
     // min) instead of standing up a separate periodic LLM pass. The
     // agent has the parent's recent conversation in its prompt
@@ -2017,7 +2016,7 @@ fn is_silent_output(text: &str) -> bool {
     text.trim().to_uppercase().contains(SILENT_MARKER)
 }
 
-/// Run one cron tick (spec §8.5). Fresh context: the cron-mode system prompt
+/// Run one cron tick. Fresh context: the cron-mode system prompt
 /// (`skip_memory`: identity + soul only), no conversation history loaded, the
 /// job's prompt as the only user turn. `[SILENT]` prefix on the final text
 /// flags the result so the gateway suppresses delivery.
@@ -3444,7 +3443,7 @@ async fn handle_inbound(
 
     // Tool-use loop.
     // Augment the frozen system prompt with FTS-retrieved skills relevant
-    // to the user's turn (spec §9.3). Per-call only; base stays frozen.
+    // to the user's turn. Per-call only; base stays frozen.
     let augmented = augment_with_skills(
         &ctx,
         // Public facts in every chat, whoever it is with (issue #309).
@@ -4397,7 +4396,7 @@ fn opens_memory(msg: &InboundMessage) -> bool {
 }
 
 /// Build a per-turn system prompt by appending sections to the frozen base
-/// (per-call only — the base stays untouched per spec §9.4):
+/// (per-call only — the frozen base stays untouched):
 ///
 /// 1. **Recent events (last 7 days)** — auto-loaded from typed memory
 ///    (kind = event), so the agent knows what just happened without
@@ -5738,8 +5737,8 @@ async fn answer_data_request(req: DataRequest, ctx: &Ctx) -> DataResponse {
     }
 }
 
-/// Handle a dashboard-initiated `memory_forget` (spec §5.2 nuance —
-/// agent.db is single-writer; routing through the runtime preserves
+/// Handle a dashboard-initiated `memory_forget`
+/// (agent.db is single-writer; routing through the runtime preserves
 /// the typed-memory invariants in `havn_db::agent::memory::forget`).
 async fn handle_memory_forget(req: MemoryForgetRequest, ctx: Ctx) {
     use havn_db::agent::memory;

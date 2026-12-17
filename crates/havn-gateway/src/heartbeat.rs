@@ -1,4 +1,4 @@
-//! Per-agent heartbeat scheduler — implements spec §9.6 dispatch side.
+//! Per-agent heartbeat scheduler — the dispatch side.
 //!
 //! Every [`TICK_RESOLUTION`], the scheduler walks the agent registry and
 //! sends a `HeartbeatTick` frame to any connected agent whose configured
@@ -9,8 +9,8 @@
 //! starts a fresh heartbeat cadence.
 //!
 //! The agent runtime side handles the tick — the scheduler is intentionally
-//! ignorant of HEARTBEAT.md content and `HEARTBEAT_OK` suppression (spec
-//! §9.6 step 2). The tick names where the result goes (issue #226):
+//! ignorant of HEARTBEAT.md content and `HEARTBEAT_OK` suppression.
+//! The tick names where the result goes (issue #226):
 //! `heartbeat.deliver` is `"last"` (the default: the owner's conversation
 //! they wrote in last), `"web"`, or a channel such as `"telegram"`.
 

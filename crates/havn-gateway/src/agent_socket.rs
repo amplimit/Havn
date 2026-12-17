@@ -98,7 +98,7 @@ pub struct AgentSocketCtx {
     pub http: reqwest::Client,
     pub webchat_router: WebChatRouter,
     /// Per-(channel, account) outbound mpsc map for connected channel
-    /// adapter daemons (spec §3). Drained by [`crate::channel_router::
+    /// adapter daemons. Drained by [`crate::channel_router::
     /// ChannelRouter::deliver`] when an agent's `OutboundMessage` carries
     /// a channel-adapter `channel_id` (decoded via `channel_id_codec`).
     pub channel_router: crate::channel_router::ChannelRouter,
@@ -146,7 +146,7 @@ pub struct AgentSocketCtx {
     /// subprocess spawner there is nothing to check against.
     pub verify_peer_cgroup: bool,
     /// Operator-declared extra bind-mounts shipped to each runtime in
-    /// Welcome so it can add Landlock entries (spec §4.1 v0.7). Cloned
+    /// Welcome so it can add Landlock entries. Cloned
     /// from `GatewayConfig::extra_mounts` at startup. The namespace
     /// spawner binds these and the host's tool directories
     /// (`havn_spawner::agent_mounts`) and has havn-init apply the Landlock
@@ -154,16 +154,16 @@ pub struct AgentSocketCtx {
     pub extra_mounts: Vec<havn_spawner::ExtraMount>,
     /// The directory of the skills for every agent, one of `extra_mounts`.
     pub shared_skills: Arc<std::path::PathBuf>,
-    /// Operator-declared in-namespace tmpfs mounts (spec §16.2). The
+    /// Operator-declared in-namespace tmpfs mounts. The
     /// runtime needs the paths in the Welcome frame so it can add them
     /// to its Landlock rw-allowlist; the actual `mount tmpfs` happens
     /// in havn-init before the runtime starts.
     pub tmpfs_mounts: Vec<havn_spawner::TmpfsMount>,
-    /// Operator-declared seccomp allowances (spec §16.2). The runtime
+    /// Operator-declared seccomp allowances. The runtime
     /// validates names against `libc::SYS_*` and removes them from the
     /// blocklist. Empty list = the v0.6 baseline blocklist applies.
     pub seccomp_allow_extra: Vec<String>,
-    /// Operator's credential decryption key (spec §13 Phase 3).
+    /// Operator's credential decryption key.
     /// `None` only on a fresh install with no credentials yet — in
     /// that mode `LlmRequest`s short-circuit with NoCredential
     /// rather than touching the proxy.
@@ -733,7 +733,7 @@ async fn handle_connection(
 
     // 2. Resolve policy + send Welcome.
     //
-    //    Policy is data, not code (spec §6.1). The runtime builds its tool
+    //    Policy is data, not code. The runtime builds its tool
     //    registry from this snapshot — without it, the runtime would fall
     //    back to `Policy::default()` and ignore per-agent restrictions.
     //
@@ -768,8 +768,7 @@ async fn handle_connection(
             let name = Some(agent.name.clone());
             // for_session walks per-agent override → user/team
             // merged → default. Same chain used at spawn time so
-            // cgroup limits and tool registry stay consistent
-            // (spec §6.3).
+            // cgroup limits and tool registry stay consistent.
             let mut policy = policy_resolver::for_session(&ctx.db, &agent, ctx.multi_user).await;
             // The model that titles chats, as the runtime uses it.
             policy.chat_titles.model = title_model(&policy, &ctx.models.load());
@@ -2040,7 +2039,7 @@ pub(crate) async fn deliver_outbound(
     //  1. "broadcast" sentinel — fan out to all open WebChat
     //     sessions for this agent (heartbeat/cron output).
     //  2. `ch|<channel>|<account>|<sender>` — channel adapter
-    //     codec (spec §3, channel_id_codec). Decode +
+    //     codec (channel_id_codec). Decode +
     //     deliver via channel_router to the right WS.
     //  3. Anything else — assumed to be a WebChat session
     //     UUID; route via webchat_router.
@@ -3228,7 +3227,7 @@ async fn handle_llm_request(
 
     // Resolve the agent's owner — the LLM call bills against THEIR
     // credentials, not against whichever HTTP user happens to be online.
-    // Spec §1.7: agent ownership drives credential resolution; the
+    // Agent ownership drives credential resolution; the
     // X-User-ID middleware decides who's allowed to TALK to the agent
     // via the dashboard, but mid-conversation LLM proxy calls always
     // attribute to the agent's owner.

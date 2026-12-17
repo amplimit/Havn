@@ -7,7 +7,7 @@ use reqwest::Client;
 use serde::de::DeserializeOwned;
 
 /// Override for tests + non-default deployments. Defaults to the same loopback
-/// address the gateway binds to in single-user mode (spec §11 / §12.1).
+/// address the gateway binds to in single-user mode.
 const ENV_GATEWAY: &str = "HAVN_GATEWAY";
 const DEFAULT_GATEWAY: &str = "http://127.0.0.1:8080";
 

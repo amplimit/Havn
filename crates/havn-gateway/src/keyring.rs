@@ -1,4 +1,4 @@
-//! Credential encryption-at-rest (spec §13 Phase 3).
+//! Credential encryption-at-rest.
 //!
 //! Single passphrase from the `HAVN_AGE_KEY` environment variable,
 //! age symmetric encryption (scrypt-based passphrase mode). Operator
@@ -11,9 +11,9 @@
 //!   key; we don't have that use case (gateway both encrypts on
 //!   write and decrypts on use). One env var is the simplest
 //!   operator UX.
-//! - **Key in env, ciphertext on disk.** Spec §1.6 design philosophy:
-//!   "havn reads `HAVN_AGE_KEY` from env, encrypts/decrypts; never
-//!   persists the key." So an attacker who steals only the SQLite
+//! - **Key in env, ciphertext on disk.** havn reads `HAVN_AGE_KEY`
+//!   from env, encrypts/decrypts, and never persists the key. So an
+//!   attacker who steals only the SQLite
 //!   file (backup leak / stolen disk image) has useless ciphertext;
 //!   they need the gateway's `/proc/<pid>/environ` too.
 //! - **Fail-closed boot.** If the env is missing AND credentials

@@ -85,7 +85,7 @@ static FORWARD_TARGET_PID: AtomicI32 = AtomicI32::new(0);
 /// possible until policy explicitly grants a veth pair (Phase 2).
 ///
 /// PID: agent cannot see any other process on the host or in any other
-/// agent's namespace via `/proc` (spec §4.1). Has the unusual semantic that
+/// agent's namespace via `/proc`. Has the unusual semantic that
 /// the calling process is NOT moved into the new ns — only the first fork
 /// after the unshare lands a child as PID 1 inside it. The caller pairs
 /// `unshare_namespaces` with [`fork_into_pid_namespace_and_become_init`] to
@@ -584,7 +584,7 @@ pub unsafe fn mount_proc() -> io::Result<()> {
     }
 }
 
-/// Path used as the construction site for the agent's new rootfs (spec §4.1).
+/// Path used as the construction site for the agent's new rootfs.
 /// Lives in the agent's mount namespace only — invisible to the host once
 /// `pivot_root` flips it into `/`. Per-process unique because each agent gets
 /// its own mount ns.
@@ -592,7 +592,7 @@ const NEW_ROOT_DIR: &CStr = c"/tmp/.havn-newroot";
 const NEW_ROOT_PATH: &str = "/tmp/.havn-newroot";
 
 /// Build a minimal read-only rootfs and `pivot_root` the calling process
-/// into it (spec §4.1 mount-namespace requirements).
+/// into it (mount-namespace requirements).
 ///
 /// **Layout produced** (the agent sees this as `/` after the call returns):
 ///
@@ -688,8 +688,8 @@ pub unsafe fn pivot_root_into_minimal_rootfs(
         // 5. Symlinks for /lib, /lib64, /bin, /sbin → /usr/*.
         //    Modern Ubuntu / Debian / Fedora put everything in /usr;
         //    legacy distros that have real /lib etc. would need a
-        //    different path here, but our deployment target (Ubuntu 24.04
-        //    per spec §1.4) uses the unified layout.
+        //    different path here, but our deployment target (Ubuntu 24.04)
+        //    uses the unified layout.
         symlink_under_newroot("usr/lib", "lib")?;
         symlink_under_newroot("usr/lib64", "lib64")?;
         symlink_under_newroot("usr/bin", "bin")?;
@@ -834,7 +834,7 @@ pub unsafe fn pivot_root_into_minimal_rootfs(
         //     creates an empty placeholder at the target then binds.
         mirror_bind_file_into_newroot(host, gateway_socket)?;
 
-        // 9d. Operator-declared extra mounts (spec §4.1 v0.7). Each
+        // 9d. Operator-declared extra mounts. Each
         //     gets a mirror-bind at the same absolute path. RO is the
         //     common case; capability packs that drop binaries under
         //     /opt/havn/<pack>/ use this so agents can exec them. RW
@@ -858,7 +858,7 @@ pub unsafe fn pivot_root_into_minimal_rootfs(
             mirror_bind_into_newroot(host, &mount.path, read_only)?;
         }
 
-        // 9e. Operator-declared tmpfs mounts (spec §16.2). Pack-agnostic;
+        // 9e. Operator-declared tmpfs mounts. Pack-agnostic;
         //     `mount -t tmpfs` at the declared path with the declared
         //     size_mb. `MS_NOSUID|MS_NODEV` mirror the rootfs / `/tmp`
         //     tmpfs hardening posture. Path must be relative to the
@@ -1702,9 +1702,9 @@ mod tests {
         assert_ne!(NAMESPACE_FLAGS & libc::CLONE_NEWUSER, 0);
         assert_ne!(NAMESPACE_FLAGS & libc::CLONE_NEWNS, 0);
         assert_ne!(NAMESPACE_FLAGS & libc::CLONE_NEWNET, 0);
-        // PID namespace pinned ON: spec §4.1 requires "Agent cannot see any
-        // other process on the host or any other agent. PID 1 inside the
-        // namespace is the agent process itself." Pair with
+        // PID namespace pinned ON: the agent must not see any other
+        // process on the host or any other agent, and PID 1 inside the
+        // namespace is the agent process itself. Pair with
         // `fork_into_pid_namespace_and_become_init` to make the agent PID 1.
         assert_ne!(NAMESPACE_FLAGS & libc::CLONE_NEWPID, 0);
     }

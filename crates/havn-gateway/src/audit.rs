@@ -1,12 +1,12 @@
-//! Audit log writer (spec §10.3) — fire-and-forget convenience over
+//! Audit log writer — fire-and-forget convenience over
 //! [`havn_db::repo::audit`].
 //!
 //! Every consequential mutation in the gateway calls one of these
 //! helpers. They log a structured event but **never** propagate
 //! errors to the caller — an audit-write failure must not cause an
 //! agent-create or credential-rotate to fail. Worst case we print a
-//! warning and keep going. Spec §11 threat model assumes the audit
-//! log is a soft signal, not a security control.
+//! warning and keep going. The audit log is a soft signal, not a
+//! security control.
 //!
 //! Conventions for `action`:
 //! - lower-snake-case `<resource>.<verb>` strings, e.g.

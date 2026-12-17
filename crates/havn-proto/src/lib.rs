@@ -3,8 +3,6 @@
 //! Frames are JSON, newline-terminated, over a Unix socket (single-host)
 //! or a mutually-authenticated TCP stream (multi-node). Both directions
 //! use the same encoding; only the message type set differs.
-//!
-//! See spec §8.2 (LLM proxy) and §9.1 (core loop).
 
 pub mod channel;
 pub mod codec;
@@ -65,16 +63,16 @@ pub enum AgentToGateway {
     /// Request an LLM completion via the gateway proxy.
     LlmRequest(LlmRequest),
     /// Cron job finished — gateway records a `CronRun` row, writes the output
-    /// to disk, and optionally broadcasts via `deliver` (spec §8.5).
+    /// to disk, and optionally broadcasts via `deliver`.
     CronResult(CronResult),
     /// Sent every [`LIVENESS_PING_INTERVAL`] from its own task. The
     /// gateway restarts an agent whose pings stop while it stays connected.
     LivenessPing,
     /// Reply to a [`GatewayToAgent::MemoryForgetRequest`]. Carries the
     /// matching `request_id` so the gateway can resolve the pending
-    /// future. Spec Phase-2 §13: lets the dashboard's read-only memory
+    /// future. Lets the dashboard's read-only memory
     /// page get a delete button without violating the "agent is the
-    /// only writer to agent.db" invariant (spec §5.2).
+    /// only writer to agent.db" invariant.
     MemoryForgetResponse(MemoryForgetResponse),
     /// Reply to a [`GatewayToAgent::SkillPinRequest`]. Same correlation
     /// shape as `MemoryForgetResponse`.
@@ -392,7 +390,7 @@ pub struct ApprovalDecision {
 pub enum GatewayToAgent {
     /// Hello accepted. Sent in response to a successful `Hello`.
     ///
-    /// `policy` carries the runtime-enforcement policy (spec §6) the gateway
+    /// `policy` carries the runtime-enforcement policy the gateway
     /// resolved for this agent (per-agent override, then team role, then
     /// system default). The runtime builds its tool registry from this snapshot
     /// instead of `Policy::default()` — that's what turns "policy is data" from
@@ -421,7 +419,7 @@ pub enum GatewayToAgent {
         model: Option<String>,
         #[serde(default)]
         max_tokens: Option<u32>,
-        /// Operator-declared extra bind-mounts (spec §4.1 v0.7) the
+        /// Operator-declared extra bind-mounts the
         /// runtime should add to its Landlock allowlist. Populated from
         /// the gateway's `[[extra_mounts]]` config; the spawner has
         /// already done the actual `mount --bind` before the runtime
@@ -431,14 +429,14 @@ pub enum GatewayToAgent {
         /// gateways still interop.
         #[serde(default)]
         extra_mounts: Vec<ExtraMountWire>,
-        /// Operator-declared in-namespace tmpfs mounts (spec §16.2).
+        /// Operator-declared in-namespace tmpfs mounts.
         /// Same purpose as `extra_mounts` from the runtime's view: the
         /// actual `mount tmpfs` already happened in havn-init; this
         /// field is for the runtime's Landlock rw-allowlist. Defaulted
         /// for older-gateway interop.
         #[serde(default)]
         tmpfs_mounts: Vec<TmpfsMountWire>,
-        /// Operator-declared seccomp allowances (spec §16.2). The
+        /// Operator-declared seccomp allowances. The
         /// runtime validates names against `libc::SYS_*` at startup
         /// and removes matching entries from the syscall blocklist.
         /// Defaulted for older-gateway interop.
@@ -521,11 +519,11 @@ pub enum GatewayToAgent {
     /// LLM call has completed (success or error). Phase 1 is non-streaming;
     /// streaming chunks land in a follow-up vertical (separate frame variant).
     LlmResponse(LlmResponse),
-    /// Heartbeat-tick injection — fired per agent's HEARTBEAT.md schedule (§9.6).
+    /// Heartbeat-tick injection — fired per agent's HEARTBEAT.md schedule.
     /// Runs in the live session context.
     HeartbeatTick(HeartbeatTick),
     /// Cron-job tick — runs in a fresh context (`skip_memory: true`,
-    /// `cron_system_prompt`, no history). Spec §8.5.
+    /// `cron_system_prompt`, no history).
     CronTick(CronTick),
     /// A webhook was called (issue #236): what it brought is acted on in a
     /// fresh context, as for someone other than the owner, and kept in the
@@ -538,7 +536,7 @@ pub enum GatewayToAgent {
     /// caller gets a synchronous outcome.
     ///
     /// Why a frame instead of having the gateway write directly?
-    /// Spec §5.2: agent.db has a single writer (the agent runtime).
+    /// Only the agent runtime writes agent.db.
     /// Gateway-side writes would race with the runtime's typed-memory
     /// invariants (supersedes chain, key-suffixing). Routing through
     /// the runtime preserves the invariant and lets the runtime echo
@@ -1094,11 +1092,10 @@ pub enum LlmOutcome {
 pub struct LlmUsage {
     pub input_tokens: u64,
     pub output_tokens: u64,
-    // (no `estimated_usd` — havn doesn't maintain a model pricing table.
-    //  See spec §7.3 v0.6.)
+    // (no `estimated_usd` — havn doesn't maintain a model pricing table.)
 }
 
-/// Wire form of an operator-declared extra bind-mount (spec §4.1 v0.7).
+/// Wire form of an operator-declared extra bind-mount.
 /// Mirrors `havn_spawner::ExtraMount` but lives here so the proto crate
 /// doesn't take a dep on havn-spawner (and its libc / linux-only
 /// modules). The runtime translates these into Landlock RW/RO entries
@@ -1118,8 +1115,8 @@ fn default_extra_mount_mode() -> String {
     "ro".into()
 }
 
-/// Wire form of an operator-declared in-namespace tmpfs mount
-/// (spec §16.2). Mirrors `havn_spawner::TmpfsMount` in proto-friendly
+/// Wire form of an operator-declared in-namespace tmpfs mount.
+/// Mirrors `havn_spawner::TmpfsMount` in proto-friendly
 /// types. The runtime translates these into Landlock rw entries; the
 /// `mount tmpfs` itself happened in havn-init before the runtime ran.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1205,7 +1202,7 @@ pub struct CronTick {
     /// Free-form prompt to inject as the first (and only) user turn.
     pub prompt: String,
     /// Subset of tool names to expose for this run (empty = the agent's
-    /// default policy-allowed set; spec §6.2 `context_toolsets.cron`).
+    /// default policy-allowed set; see `context_toolsets.cron`).
     #[serde(default)]
     pub enabled_toolsets: Vec<String>,
     /// The chat the task was scheduled in; its result is kept there.

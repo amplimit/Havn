@@ -1,4 +1,4 @@
-//! Per-agent policy resolution (spec §6).
+//! Per-agent policy resolution.
 //!
 //! `for_user` derives a user's policy from their team roles (or the
 //! single-user default when they belong to no team); `for_team_member`
@@ -383,7 +383,7 @@ pub async fn clamps(db: &SqlitePool, owner: UserId, multi_user: bool) -> bool {
             })
 }
 
-/// Full per-session resolution chain (spec §6.3): the owner's policy
+/// Full per-session resolution chain: the owner's policy
 /// ([`for_owner`]), with the per-agent override applied on top (clamped
 /// to the owner's policy when [`clamps`] says so). In both modes the owner's
 /// hook rules are kept, so an override can add hooks but not remove them.

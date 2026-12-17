@@ -94,7 +94,7 @@ impl ToolHook {
 }
 
 /// Loaded hook configuration. Wrapped in `Arc<ArcSwap<...>>` in the
-/// runtime so the gateway's hot-reload (spec §8.4) can drop a fresh
+/// runtime so the gateway's hot-reload can drop a fresh
 /// HookSet in atomically without locking the dispatch path.
 #[derive(Debug, Default, Clone)]
 pub struct HookSet {

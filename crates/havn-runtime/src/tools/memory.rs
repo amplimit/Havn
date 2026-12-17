@@ -1,4 +1,4 @@
-//! Typed memory tools (spec §9.4): `memory_remember`, `memory_search`,
+//! Typed memory tools: `memory_remember`, `memory_search`,
 //! `memory_forget`. Backed by the agent-side SQLite `memory` table with
 //! `kind` + `source` + `ttl_days` + `archived_at`. And
 //! `conversation_search` over the past chats of the person talking

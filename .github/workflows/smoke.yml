@@ -1,6 +1,6 @@
 name: smoke
 
-# Spec §12.1: ≤ 10-minute "install → first-chat-ready" SLO. Runs the full
+# ≤ 10-minute "install → first-chat-ready" SLO. Runs the full
 # install.sh + agent-spawn + WS-upgrade path on a fresh Ubuntu 24.04 image
 # and asserts the wall clock stays under the SLO ceiling.
 

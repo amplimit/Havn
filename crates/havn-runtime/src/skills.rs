@@ -1,4 +1,4 @@
-//! Skill loader, indexer, and retriever (spec §9.3).
+//! Skill loader, indexer, and retriever.
 //!
 //! ## File format
 //!
@@ -36,21 +36,21 @@
 //! whoever put them there.
 //!
 //! Earlier drafts shipped a bundled set of demo skills compiled into
-//! the runtime via `include_dir!`. Removed in v0.6 (spec §9.3): they
+//! the runtime via `include_dir!`. They are gone: they
 //! were placeholder content nobody used in production, and "what skills
 //! should every agent have" turns out to be a deeply project-specific
 //! question. Operators write their own SKILL.md or let the agent
 //! create them via `skill_manage`.
 //!
 //! Loaded skills are written to the per-agent `skills_index` table
-//! (spec §5.2 layer 3) which has FTS5 mirror `skills_fts` for retrieval.
+//! which has FTS5 mirror `skills_fts` for retrieval.
 //!
 //! ## Retrieval
 //!
 //! At each user turn, [`relevant_for`] runs an FTS5 query over
 //! name/description/body and returns the top-K matches. The runtime
 //! prepends their bodies to the system prompt for *that* LLM call only —
-//! the frozen-prompt invariant (spec §9.4) is unaffected.
+//! the frozen-prompt invariant is unaffected.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -681,7 +681,7 @@ const USE_BUMP_TOP_K: usize = 3;
 /// stale workflows.
 ///
 /// As a side effect, the top [`USE_BUMP_TOP_K`] rows have `use_count`
-/// incremented and `last_used_at` set to now. The curator (§9.5) reads
+/// incremented and `last_used_at` set to now. The curator reads
 /// these columns to decide what's safe to archive.
 pub async fn relevant_for(
     pool: &SqlitePool,

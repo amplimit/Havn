@@ -1,10 +1,10 @@
 //! Reusable LLM ↔ tool loop, factored out so both the parent runtime
 //! (handle_inbound / handle_heartbeat / handle_cron) and same-process
-//! subagents (spec §4.5) share the same semantics.
+//! subagents share the same semantics.
 //!
 //! Why extract: the subagent_spawn tool needs to recursively run a tool
-//! loop with a *different* tool registry (subagent_spawn itself stripped
-//! per spec §4.5 rule 3) and a forked message vec, but otherwise the
+//! loop with a *different* tool registry (subagent_spawn itself stripped,
+//! so no recursive spawning) and a forked message vec, but otherwise the
 //! exact same per-iteration logic — append assistant turn, dispatch
 //! tool_use blocks, append tool_result user turn, repeat until
 //! stop_reason != tool_use or the iteration cap is hit. Duplicating that

@@ -6,7 +6,7 @@
 //!   tokens with [`reserve`], then [`settle`] records the actual usage or
 //!   [`release`] drops the reservation
 //!
-//! v0.6 dropped the `estimated_usd` column (spec §7.3): havn doesn't
+//! There is no `estimated_usd` column: havn doesn't
 //! maintain a model pricing table. Operators that need $ visibility
 //! compute it from token counts in their own analytics pipeline.
 
@@ -449,8 +449,8 @@ pub struct TeamUserUsage {
 /// non-member appears when they used the team's resources (a former
 /// member, or a cross-agent caller billed for a team agent's work).
 ///
-/// Spec §10.3 admin view: "aggregate CPU / memory / token usage per
-/// user / credential". Token usage is the live one.
+/// Backs the admin usage view: usage per user / credential. Of CPU,
+/// memory and token usage, token usage is the one recorded here.
 pub async fn list_team_usage(
     pool: &SqlitePool,
     team_id: havn_core::TeamId,

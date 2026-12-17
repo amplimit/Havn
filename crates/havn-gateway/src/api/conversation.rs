@@ -1,4 +1,4 @@
-//! The caller's dashboard chats with an agent (spec §5.2, issue #126).
+//! The caller's dashboard chats with an agent (issue #126).
 //!
 //! `GET /agents/:id/conversation` returns the last N turns of one chat of
 //! the caller's webchat session (UUIDv5 of `(user_id, agent_id)`, as in

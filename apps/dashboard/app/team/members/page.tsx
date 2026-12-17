@@ -1,12 +1,12 @@
 "use client";
 
 /**
- * `/team/members?id=` — admin-only roster (spec §10.3).
+ * `/team/members?id=` — admin-only roster.
  *
  * Add/remove members + change their role. Uses the team's roles API
  * to populate the role dropdown so admins always see the actual set
- * of roles available in this team. Spec §10.3 calls out: "no invite
- * link / email flow — that's the upstream auth proxy's job"; the
+ * of roles available in this team. There is no invite link or email
+ * flow — that's the upstream auth proxy's job; the
  * admin types a known X-User-ID (CLI: `havn user list`).
  */
 

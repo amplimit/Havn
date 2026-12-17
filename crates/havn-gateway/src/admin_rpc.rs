@@ -1,6 +1,5 @@
 //! Request/response correlation for dashboard-initiated agent RPCs
-//! (spec Phase-2 §13: `MemoryForgetRequest/Response`,
-//! `SkillPinRequest/Response`).
+//! (`MemoryForgetRequest/Response`, `SkillPinRequest/Response`).
 //!
 //! The agent socket is bidirectional but the LLM proxy already owns
 //! one form of req/res correlation (`LlmRequest`/`LlmResponse`). For

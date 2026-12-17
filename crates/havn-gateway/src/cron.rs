@@ -1,4 +1,4 @@
-//! Cron scheduler — gateway side of spec §8.5.
+//! Cron scheduler — gateway side.
 //!
 //! Every 60 seconds the scheduler asks the DB for jobs whose `next_run_at`
 //! has elapsed, optionally runs each job's `wake_check` script
@@ -41,19 +41,19 @@ use tracing::{debug, info, warn};
 use crate::agent_registry::AgentRegistry;
 use crate::webchat::WebChatRouter;
 
-/// Dedicated system user the wake-check subprocess setuid()s to (spec §8.5 / §11).
+/// Dedicated system user the wake-check subprocess setuid()s to.
 /// Created by `install.sh`; missing in dev environments — see [`resolve_wakecheck_creds`].
 const WAKECHECK_USERNAME: &str = "havn-wakecheck";
 
-/// Tick cadence per spec §8.5.
+/// Tick cadence.
 const TICK_INTERVAL: Duration = Duration::from_secs(60);
 /// Per-tick cap on jobs picked up — bounds load when many jobs are due at once.
 const TICK_BATCH_LIMIT: u32 = 100;
-/// Max wall-clock for any single wake-check subprocess (spec §8.5).
+/// Max wall-clock for any single wake-check subprocess.
 const WAKE_CHECK_TIMEOUT: Duration = Duration::from_secs(10);
-/// Max stdout bytes captured from a wake-check (spec §8.5: 64 KiB).
+/// Max stdout bytes captured from a wake-check (64 KiB).
 const WAKE_CHECK_STDOUT_CAP: usize = 64 * 1024;
-/// Default global concurrency for wake-check subprocesses (spec §8.5: 16).
+/// Default global concurrency for wake-check subprocesses (16).
 const WAKE_CHECK_CONCURRENCY: usize = 16;
 /// Max bytes of a `CronResult` output written to disk and broadcast.
 const CRON_OUTPUT_CAP: usize = 256 * 1024;
@@ -404,7 +404,7 @@ impl CronScheduler {
             .process_group(0)
             .kill_on_drop(true);
 
-        // Spec §8.5 / §11: wake-checks run as a dedicated unprivileged UID,
+        // Wake-checks run as a dedicated unprivileged UID,
         // distinct from the gateway's. Resolved at startup; only effective
         // when the gateway runs as root (otherwise `setuid` is impossible
         // and we already logged the downgrade).
@@ -739,7 +739,7 @@ fn resolve_wakecheck_creds() -> Option<WakeCheckCreds> {
             user = WAKECHECK_USERNAME,
             "user not found; wake-check scripts cannot be isolated. \
              Run install.sh (or `useradd --system --no-create-home --shell /usr/sbin/nologin havn-wakecheck`) \
-             to enable spec §8.5 / §11 isolation."
+             to enable that isolation."
         );
         return None;
     };

@@ -1,6 +1,6 @@
 //! Memory repository — typed, agent-curated facts with FTS5 mirror.
 //!
-//! Spec §9.4 layer 3 (typed structured memory). Distinct from `MEMORY.md`
+//! The typed structured memory layer. Distinct from `MEMORY.md`
 //! which lives on disk and is frozen into the system prompt at session
 //! start. This table is the runtime side of the `memory_remember` /
 //! `memory_search` / `memory_forget` tools and the daily aging pass.
@@ -18,7 +18,7 @@ use uuid::Uuid;
 use crate::agent::conversations::Keywords;
 use crate::{DbError, Result};
 
-/// What flavour of fact a memory row holds. Spec §9.4 — see the docstring
+/// What flavour of fact a memory row holds. See the docstring
 /// on each variant for default lifetime and use case.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Kind {
@@ -55,7 +55,7 @@ impl Kind {
 
     /// Default TTL when the caller doesn't specify one, weighted by
     /// `source` — facts the user told us directly are worth keeping
-    /// longer than the agent's guesses (spec §9.4).
+    /// longer than the agent's guesses.
     ///
     /// | kind        | user_told  | agent_inferred |
     /// |-------------|-----------:|---------------:|
@@ -209,7 +209,7 @@ fn inserted(rule: VisibilityRule, replaced: Option<(Visibility, bool)>) -> (Visi
 }
 
 /// Insert a new entry, or replace the value for an existing key while
-/// preserving an audit trail (spec §9.4 supersedes chain).
+/// preserving an audit trail (supersedes chain).
 ///
 /// Behaviour by current state of `key`:
 /// - **No row exists** → INSERT a fresh row.
@@ -284,8 +284,9 @@ async fn write(pool: &SqlitePool, new: NewEntry<'_>, ttl_choice: Ttl) -> Result<
     match existing {
         // Active + value/kind unchanged → idempotent refresh. Without an
         // explicit lifetime it follows the (possibly upgraded) source, so
-        // promoting an agent_inferred row to user_told extends it per
-        // §9.4; the agent repeating a user_told fact changes neither.
+        // promoting an agent_inferred row to user_told extends it to the
+        // user_told default; the agent repeating a user_told fact changes
+        // neither.
         Some((_id, ref v, ref k, None, ref was, kept, _, _))
             if v == new.value && k == new.kind.as_str() =>
         {
@@ -901,7 +902,7 @@ pub async fn list_archived_for_key(pool: &SqlitePool, key: &str) -> Result<Vec<E
 /// Soft-delete: set `archived_at = now` and suffix the key so the
 /// UNIQUE(key) constraint stays open for a future `remember` of the same
 /// key. Returns `true` if a row was flipped from active to archived;
-/// `false` if no active row existed. Spec §9.4: never DELETE so the
+/// `false` if no active row existed. Never DELETE, so the
 /// dashboard's audit trail holds.
 pub async fn forget(pool: &SqlitePool, key: &str) -> Result<bool> {
     let res = sqlx::query(
@@ -1153,7 +1154,7 @@ pub async fn list_active(pool: &SqlitePool, limit: u32) -> Result<Vec<Entry>> {
     Ok(rows.into_iter().map(Entry::from).collect())
 }
 
-/// Daily aging pass (spec §9.4). Archives any active row whose
+/// Daily aging pass. Archives any active row whose
 /// **freshness anchor** — `MAX(updated_at, last_recalled_at)` — is older
 /// than `ttl_days`. The `last_recalled_at` term is the OpenClaw-inspired
 /// fix to time-only aging: a 30-day-old event the agent has cited via
@@ -1937,8 +1938,8 @@ mod tests {
 
     #[test]
     fn source_weighted_default_ttl() {
-        // user_told facts get longer (or no) TTL than agent_inferred ones
-        // — spec §9.4. Locks in the table the docstring promises.
+        // user_told facts get longer (or no) TTL than agent_inferred ones.
+        // Locks in the table the docstring promises.
         assert_eq!(Kind::Identity.default_ttl_days(Source::UserTold), None);
         assert_eq!(Kind::Identity.default_ttl_days(Source::AgentInferred), None);
         assert_eq!(Kind::Preference.default_ttl_days(Source::UserTold), None);

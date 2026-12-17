@@ -4,7 +4,7 @@
 //!
 //! [`namespace::NamespaceSpawner`] is the Linux-native isolation backend
 //! (user/mount/net/pid namespaces, minimal-rootfs pivot, cgroup v2 limits;
-//! Landlock applied by `havn-init`, seccomp by the runtime; spec §4.1). The gateway refuses to
+//! Landlock applied by `havn-init`, seccomp by the runtime). The gateway refuses to
 //! start when it cannot initialise.
 //!
 //! [`subprocess::SubprocessSpawner`] is plain `tokio::process::Command` exec
@@ -40,7 +40,7 @@ pub struct AgentSpawnConfig {
     pub agent_id: AgentId,
     /// Workspace dir on the host. The spawner ensures this exists with the
     /// expected layout (`SOUL.md`, `HEARTBEAT.md`, `IDENTITY.md`,
-    /// `skills/`) before launching the runtime — see spec §5.3.
+    /// `skills/`) before launching the runtime.
     pub workspace_dir: PathBuf,
     /// Directory of the agent's own database on the host, outside its
     /// workspace: the runtime reads and writes it, the processes its tools
@@ -51,7 +51,7 @@ pub struct AgentSpawnConfig {
     /// Path to the `havn-runtime` binary the spawner exec()s.
     pub runtime_binary: PathBuf,
     /// Path to the `havn-init` shim binary. Only used by the
-    /// [`namespace::NamespaceSpawner`] (spec §4.1 PID-namespace dance):
+    /// [`namespace::NamespaceSpawner`] (PID-namespace dance):
     /// spawner exec's `havn-init <runtime> <args>`, init forks so one side
     /// becomes PID 1 in the new PID ns and exec's the runtime, the other
     /// side waits + `_exit`s. `None` means subprocess fallback skips the
@@ -61,15 +61,15 @@ pub struct AgentSpawnConfig {
     /// Path to the gateway's listening socket. The runtime dials this on startup.
     pub gateway_socket: PathBuf,
     /// Passes `--is-subagent` to the runtime. The gateway spawns no subagent
-    /// processes today: subagents run as tasks inside the parent runtime
-    /// (spec §4.5). Every process a spawner starts is SIGKILLed by the kernel
+    /// processes today: subagents run as tasks inside the parent runtime.
+    /// Every process a spawner starts is SIGKILLed by the kernel
     /// when the gateway dies (`PR_SET_PDEATHSIG`, set in the child before
     /// exec; under the namespace spawner `havn-init` sets it again for the
     /// runtime), and the gateway reaps leftover agent cgroups at startup.
     #[serde(default)]
     pub is_subagent: bool,
     /// Operator-declared extra host paths to mirror-bind into the agent
-    /// namespace at the same absolute path (spec §4.1 v0.7). Sourced from
+    /// namespace at the same absolute path. Sourced from
     /// the gateway's `[[extra_mounts]]` config. **Operator-only**: an
     /// agent's per-agent config CANNOT specify mounts (would let any
     /// owner escalate to arbitrary host paths). Common case: capability
@@ -77,7 +77,7 @@ pub struct AgentSpawnConfig {
     /// agents to see them.
     #[serde(default)]
     pub extra_mounts: Vec<ExtraMount>,
-    /// Operator-declared in-namespace tmpfs mounts (spec §16.2). Mounted
+    /// Operator-declared in-namespace tmpfs mounts. Mounted
     /// inside the new rootfs after pivot, with `MS_NOSUID|MS_NODEV` always
     /// on. The classic motivating case is `/dev/shm` for any workload that
     /// uses POSIX shared memory (Chromium-based browsers crash without it
@@ -86,8 +86,8 @@ pub struct AgentSpawnConfig {
     /// `extra_mounts`.
     #[serde(default)]
     pub tmpfs_mounts: Vec<TmpfsMount>,
-    /// Syscall names to **remove** from the runtime's seccomp blocklist
-    /// (spec §16.2). Operators relax the blocklist by name — the runtime
+    /// Syscall names to **remove** from the runtime's seccomp blocklist.
+    /// Operators relax the blocklist by name — the runtime
     /// validates against `libc::SYS_*` and refuses unknown names. Carried
     /// here so the gateway has a single struct to populate and the
     /// spawner can forward to havn-init / runtime via env / Welcome.
@@ -95,7 +95,7 @@ pub struct AgentSpawnConfig {
     #[serde(default)]
     pub seccomp_allow_extra: Vec<String>,
     /// DNS servers written into the agent namespace's `/etc/resolv.conf`
-    /// when egress is allowed (spec §6.3 v0.7). Operator-configurable
+    /// when egress is allowed. Operator-configurable
     /// via `[network] agent_dns = [...]` in the gateway config; the
     /// spawner forwards via env, havn-init writes the file. Empty list
     /// is treated as "use the kernel default" — practically meaning
@@ -318,8 +318,8 @@ pub fn agent_mounts(root: &Path, extra_mounts: &[ExtraMount]) -> Vec<ExtraMount>
     mounts
 }
 
-/// One operator-declared tmpfs mount carried into the agent namespace
-/// (spec §16.2). Pack-agnostic — the spawner doesn't know what's going
+/// One operator-declared tmpfs mount carried into the agent namespace.
+/// Pack-agnostic — the spawner doesn't know what's going
 /// to use the path. Always mounted with `MS_NOSUID|MS_NODEV` for the
 /// same hardening reasons as the rootfs and `/tmp` tmpfs that
 /// `pivot_root_into_minimal_rootfs` already mounts.

@@ -1,7 +1,7 @@
-//! Audit log repository (spec §5.1, §10.3).
+//! Audit log repository.
 //!
 //! Append-only structured log of every consequential mutation in the
-//! gateway. Spec §10.3 requires a "searchable, filterable" admin view;
+//! gateway. Admins get a searchable, filterable view of it;
 //! the repo gives us the storage + a typed list API. The gateway-side
 //! `audit::record` helper is fire-and-forget — a logging failure
 //! must never block the underlying mutation.

@@ -1,4 +1,4 @@
-//! Roles repository (spec §5.1, §6.4).
+//! Roles repository.
 //!
 //! A role is a name + a [`havn_core::Policy`] JSON blob, optionally
 //! scoped to a team. `team_id IS NULL` marks the system-wide built-ins

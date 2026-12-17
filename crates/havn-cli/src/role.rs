@@ -1,10 +1,10 @@
 //! `havn role {add,list,delete,show,set-policy}` — operator-side role
-//! management (spec §6, §10.3).
+//! management.
 //!
 //! Same direct-DB pattern as `havn team` / `havn user`. Role policies
 //! are JSON files on disk: `havn role set-policy <id> ./role.json`.
 //! That keeps the CLI surface small while letting operators version
-//! their role policies in their own dotfiles repo (spec §6.4 — "no
+//! their role policies in their own dotfiles repo ("no
 //! role marketplace").
 
 use std::path::Path;

@@ -1,11 +1,11 @@
 "use client";
 
 /**
- * Persistent sidebar — agent list (DESIGN.md sidebar pattern §10.2).
+ * Persistent sidebar — agent list.
  *
  * Polls `/agents` every 5 s so status pills (`running` / `connected`) reflect
  * lifecycle changes without a full reload. WebSocket-based push lands when
- * we ship `/ws/status` (spec §8.3) — for Phase 1 polling is acceptable.
+ * we ship `/ws/status`; until then polling is acceptable.
  */
 
 import Link from "next/link";

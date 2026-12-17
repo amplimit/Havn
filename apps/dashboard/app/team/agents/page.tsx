@@ -2,7 +2,7 @@
 
 /**
  * `/team/agents?id=` — every agent created in this team
- * (spec §10.3 admin view "Team Agents"). Members can view; admins
+ * (admin view "Team Agents"). Members can view; admins
  * who want to bulk-stop click into individual agents (the lifecycle
  * endpoints already gate on owner_id, so cross-user start/stop from
  * here is intentionally NOT exposed — admins ask the owner).

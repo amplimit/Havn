@@ -1,12 +1,11 @@
-//! `/agents/:id/mcp` — read & write the agent's MCP configuration
-//! (spec §13 Phase 3).
+//! `/agents/:id/mcp` — read & write the agent's MCP configuration.
 //!
 //! This endpoint pair gives the dashboard a focused window into the
 //! agent's `policy.permissions.can_use_mcp` flag + `policy.mcp_servers`
 //! map without making the operator hand-edit the SQLite row. Both
 //! fields live as JSON inside `agent.config.policy`; the per-session
 //! resolver (`policy_resolver::override_for`) lays them over the owner's
-//! policy at every agent start (spec §6.3 / §9.4 frozen-prompt invariant —
+//! policy at every agent start (frozen-prompt invariant —
 //! edits land on the next restart). The view shows the override's own
 //! values, which the editor sends back whole; servers the owner's role
 //! grants without the override naming them are not listed.
@@ -18,9 +17,8 @@
 //!
 //! `available_binaries` lists names under `/usr/share/havn/mcp-servers/`
 //! at GET time so the dashboard can present a dropdown of binaries
-//! the operator already pre-installed (matches the spec §13 bonus
-//! decision: "agent self can't acquire new MCP servers — only
-//! whitelisted ones already on the host").
+//! the operator already pre-installed (the agent itself can't acquire
+//! new MCP servers — only whitelisted ones already on the host).
 
 //!
 //! Remote servers (issue #234) are entries with a `url`. One whose `auth`

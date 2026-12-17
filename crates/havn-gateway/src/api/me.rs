@@ -1,7 +1,7 @@
 //! `GET /me` — info about the caller.
 //!
-//! Who that is comes from the dashboard's login or the upstream reverse proxy
-//! (spec §1.7). Single-user-mode loopback returns the bootstrap user.
+//! Who that is comes from the dashboard's login or the upstream reverse proxy.
+//! Single-user-mode loopback returns the bootstrap user.
 
 use axum::Json;
 use axum::extract::State;

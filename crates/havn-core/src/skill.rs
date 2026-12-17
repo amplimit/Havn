@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 
-/// Hermes-derived per-skill body cap (spec §9.3, §1.5 compatibility row).
+/// Per-skill body cap, the same as Hermes's so its skills fit unchanged.
 pub const MAX_BODY_BYTES: usize = 100 * 1024;
 /// Largest front matter read, and how deep lists and maps may go in it: what
 /// reads YAML takes a time that grows with the square of its brackets.

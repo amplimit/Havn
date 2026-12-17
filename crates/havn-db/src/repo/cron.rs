@@ -1,4 +1,4 @@
-//! Cron jobs + cron runs (spec §8.5).
+//! Cron jobs + cron runs.
 //!
 //! Phase 1 schedule grammar — kept narrow on purpose so callers can extend
 //! it later without breaking stored values:

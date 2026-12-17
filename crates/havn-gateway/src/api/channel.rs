@@ -1,5 +1,5 @@
 //! `/api/v1/channel` — bidirectional WebSocket for external channel
-//! adapter daemons (spec §3.1).
+//! adapter daemons.
 //!
 //! One open WebSocket per (adapter daemon, channel account). Adapter
 //! authenticates with `X-Adapter-Token`; gateway resolves
@@ -12,7 +12,7 @@
 //! frames through [`crate::channel_router`], whose replay buffer serves
 //! `resume`.
 //!
-//! Security: webchat is **not** a channel adapter (spec §3.6); this
+//! Security: webchat is **not** a channel adapter; this
 //! endpoint is for external daemons only. webchat continues to use
 //! `/ws/chat/:agent_id`.
 
@@ -45,7 +45,7 @@ use crate::config::DmPolicy;
 use havn_core::secret_ref::{self, SecretRef};
 
 /// Header carrying the operator-generated adapter authentication
-/// token (spec §3.3). The matching credential row is keyed by
+/// token. The matching credential row is keyed by
 /// `(provider = "channel:<channel>", name = <account_id>)`; the gateway
 /// finds it by handle and constant-time-compares the decrypted bytes
 /// against this header.
@@ -287,7 +287,7 @@ pub struct ChannelQuery {
     pub channel: String,
     /// Operator-supplied account id within that channel; matches the
     /// credential row's `name` column and the `[[bindings]] account_id`
-    /// references in gateway config (spec §3.4 / §3.5).
+    /// references in gateway config.
     pub account: String,
     /// On the WebSocket upgrade: the last outbound seq the adapter had
     /// (havn-channel-telegram issue #23). The replay of what came after it
@@ -681,7 +681,7 @@ async fn authenticate(
 
     // Resolve the configured channel account. The query params name a
     // (channel, account_id) pair; that pair MUST be declared in
-    // `[[channels.<channel>.accounts]]` (spec §3.4) — operators
+    // `[[channels.<channel>.accounts]]` — operators
     // explicitly enrol each bot identity. Connections for unknown
     // accounts get 401 even if the right token would match a stray
     // credential row (defence against an operator who manually
@@ -700,8 +700,8 @@ async fn authenticate(
             ApiError::Unauthorized
         })?;
 
-    // Parse the operator-supplied `secret:<provider>:<name>` reference
-    // per spec §7.3. If the operator wrote `adapter_token_ref =
+    // Parse the operator-supplied `secret:<provider>:<name>` reference.
+    // If the operator wrote `adapter_token_ref =
     // "secret:channel:telegram:alice-tg-bot"` we look up the
     // credentials row by exactly (provider="channel:telegram",
     // name="alice-tg-bot"). The reference parser is strict; malformed
@@ -814,9 +814,9 @@ fn tokens_match(a: &[u8], b: &[u8]) -> bool {
 
 /// Cap on consecutive `account_id`-mismatched inbound frames before
 /// the gateway drops the WS. A misbehaving (or malicious) adapter
-/// shouldn't be allowed to spam the gateway forever. Spec §3.1 says
-/// the gateway "rejects frames whose account_id doesn't match" but
-/// doesn't bound retries; this is the bound.
+/// shouldn't be allowed to spam the gateway forever. The gateway
+/// rejects each frame whose account_id doesn't match; this bounds how
+/// many it takes in a row.
 const MAX_ACCOUNT_MISMATCHES: u32 = 10;
 
 /// mpsc capacity for outbound frames queued toward this WS. 64 is
@@ -826,7 +826,7 @@ const ADAPTER_OUTBOUND_CAPACITY: usize = 64;
 
 /// Send the adapter of `key` (through `frame_tx`) the outbound frames kept
 /// after `since_seq`, and those delivered while it does, until the buffer
-/// has nothing newer (spec §3.2).
+/// has nothing newer.
 async fn replay(
     state: &AppState,
     key: &AccountKey,
@@ -1013,7 +1013,7 @@ async fn handle_session(
         match parsed {
             ChannelFrame::Inbound(inb) => {
                 if inb.account_id != account_id {
-                    // Per spec §3.1: gateway rejects frames whose
+                    // The gateway rejects frames whose
                     // account_id doesn't match the WS upgrade's account.
                     mismatch_count = mismatch_count.saturating_add(1);
                     warn!(
@@ -1041,7 +1041,7 @@ async fn handle_session(
                 warn!(channel = %channel_id, account = %account_id, "dropping unexpected Outbound frame from adapter");
             }
             ChannelFrame::Resume(r) => {
-                // Spec §3.2: replay buffered outbound frames with
+                // Replay buffered outbound frames with
                 // seq > since_seq through the adapter's mpsc.
                 let Some(frame_tx) = registered.upgrade() else {
                     break;
@@ -1091,7 +1091,7 @@ async fn handle_session(
 }
 
 /// Route an inbound frame to the agent bound to `(channel,
-/// account_id)` via gateway config `[[bindings]]` (spec §3.5). When
+/// account_id)` via gateway config `[[bindings]]`. When
 /// no binding exists, log + drop — the user gets no reply, which is
 /// the operator-visible signal that they need to add a binding (the
 /// startup `dangling_bindings` warning catches the inverse case).
@@ -1124,7 +1124,7 @@ async fn handle_inbound(state: &AppState, channel: &str, mut inb: ChannelInbound
         }
     };
 
-    // Defence-in-depth: spec §3 requires sender_id to use a
+    // Defence-in-depth: sender_id uses a
     // platform-prefixed format that doesn't include the channel_id
     // codec separator. Reject anything containing `|`.
     if let Err(e) = channel_id_codec::validate_channel_id_part("sender_id", &inb.sender_id) {
@@ -1189,7 +1189,7 @@ async fn handle_inbound(state: &AppState, channel: &str, mut inb: ChannelInbound
         }
     }
 
-    // --- dm_policy enforcement (spec §3.4, issues #23 and #25) ---
+    // --- dm_policy enforcement (issues #23 and #25) ---
     //
     // The adapter-daemon WS connection is already authenticated (token
     // match above), but the *individual sender* must also be authorized

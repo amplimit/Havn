@@ -1,7 +1,6 @@
 //! Policy schema — the data form of every agent permission and quota.
 //!
 //! Stored as JSONB in `Role.policy`; serialized as YAML in role-manager exports.
-//! See spec §6.2 for the full field list and enforcement points.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -19,7 +18,7 @@ pub struct Policy {
     pub network_policy: NetworkPolicy,
     pub context_toolsets: ContextToolsets,
     pub admin_visibility: AdminVisibility,
-    /// Whitelist of MCP servers this agent may invoke (spec §13 Phase 3).
+    /// Whitelist of MCP servers this agent may invoke.
     /// Empty (the default) means "no MCP servers". Each entry's
     /// `binary` is a name looked up under `/usr/share/havn/mcp-servers/`
     /// — never a host path, so an agent cannot escape to anything the
@@ -350,7 +349,7 @@ pub fn agent_cgroup(agent_id: impl std::fmt::Display) -> String {
 pub struct BudgetPolicy {
     /// 0 = unlimited.
     ///
-    /// v0.6 (spec §7.3): tokens are the only first-class budget unit
+    /// Tokens are the only first-class budget unit
     /// havn enforces. Earlier drafts had `max_usd_per_day` driven by a
     /// model-pricing table; cut because pricing changes weekly and a
     /// stale table is worse than no table. Operators who care about $
@@ -369,12 +368,12 @@ pub enum BudgetExhaustAction {
     Fail,
 }
 
-/// Permission flags. Mirrors spec §6.2 one-to-one — each flag maps to a
-/// concrete enforcement point listed in §6.3, so the field set is fixed
-/// by the spec rather than free design space.
+/// Permission flags. Each flag maps to one concrete enforcement point in
+/// the gateway or the runtime, so the field set is fixed rather than
+/// free design space.
 #[allow(
     clippy::struct_excessive_bools,
-    reason = "policy schema mirrors spec §6.2"
+    reason = "each permission is its own flag, with its own enforcement point"
 )]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -392,7 +391,7 @@ pub struct Permissions {
     /// reaches what listens on the host's loopback. On a single-user gateway
     /// it is on unless an agent's own policy turns it off.
     pub can_run_wake_checks: bool,
-    /// Master gate for the `mcp_servers` whitelist (spec §13 Phase 3).
+    /// Master gate for the `mcp_servers` whitelist.
     /// When false the runtime skips spawning every MCP server in
     /// `policy.mcp_servers` and the `mcp__*__*` tools never reach the
     /// LLM. Default off, same as `can_spawn_subagents` — pricier
@@ -538,8 +537,8 @@ pub fn domain_listed(domains: &[String], host: &str) -> bool {
     })
 }
 
-/// One MCP server allowed to run as an agent-runtime child process
-/// (spec §13 Phase 3, decision #4 + bonus). The operator pre-installs
+/// One MCP server allowed to run as an agent-runtime child process.
+/// The operator pre-installs
 /// the binary under `/usr/share/havn/mcp-servers/<binary>`; the
 /// spawner bind-mounts that directory RO into the agent's mount
 /// namespace. Per-server `extra_paths_*` are unioned into the agent's
@@ -907,7 +906,7 @@ pub struct ContextToolsetEntry {
 
 #[allow(
     clippy::struct_excessive_bools,
-    reason = "policy schema mirrors spec §6.2"
+    reason = "each permission is its own flag, with its own enforcement point"
 )]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]

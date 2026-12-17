@@ -16,7 +16,7 @@
 @import "tailwindcss";
 
 @theme {
-  /* === Color tokens (DESIGN.md §2) === */
+  /* === Color tokens === */
   --color-stripe-purple: #533afd;
   --color-stripe-purple-hover: #4434d4;
   --color-stripe-purple-deep: #2e2b8c;
@@ -57,7 +57,7 @@
   --color-attention-text: #7a5218;
   --color-attention-tint: rgba(155, 104, 41, 0.12);
 
-  /* === Radius scale (DESIGN.md §5 — conservative 4–8px) === */
+  /* === Radius scale (conservative 4–8px) === */
   --radius-tight: 4px;
   --radius-standard: 5px;
   --radius-comfortable: 6px;
@@ -66,7 +66,7 @@
   /* A widget tile and the sheet it opens (agent settings). */
   --radius-tile: 12px;
 
-  /* === Shadow stack (DESIGN.md §6 — blue-tinted multi-layer) === */
+  /* === Shadow stack (blue-tinted multi-layer) === */
   --shadow-ambient:
     rgba(23, 23, 23, 0.06) 0px 3px 6px;
   --shadow-standard:
@@ -96,7 +96,7 @@
     /* `ss01` is Inter's stylistic-set toggle for the geometric `g` / `l`
      * variants — it's the closest single-feature analog to Stripe's
      * `ss01` rule that "modifies character shapes for a distinctly
-     * geometric, modern feel" (DESIGN.md §1). */
+     * geometric, modern feel". */
     font-feature-settings: "ss01" on, "cv11" on;
     font-optical-sizing: auto;
     -webkit-font-smoothing: antialiased;
@@ -119,12 +119,12 @@
   h6 {
     color: var(--color-heading);
     font-weight: 600;
-    /* Letter-spacing decreases as size grows (DESIGN.md §3). Component
+    /* Letter-spacing decreases as size grows. Component
      * styles refine the per-size value; this is the baseline. */
     letter-spacing: -0.01em;
   }
 
-  /* Tabular numerals for data (DESIGN.md §3 — `tnum` for financial data) */
+  /* Tabular numerals for data (`tnum` for financial data) */
   .tabular {
     font-feature-settings: "tnum" on, "ss01" on;
   }
@@ -165,7 +165,7 @@
 }
 
 @layer components {
-  /* === Buttons (DESIGN.md §4) === */
+  /* === Buttons === */
   .btn-primary {
     background-color: var(--color-stripe-purple);
     color: #ffffff;
@@ -213,7 +213,7 @@
     background-color: rgba(234, 34, 97, 0.05);
   }
 
-  /* === Cards (DESIGN.md §4) === */
+  /* === Cards === */
   .card {
     background-color: var(--color-surface);
     border: 1px solid var(--color-border-default);
@@ -228,7 +228,7 @@
     border-radius: var(--radius-large);
   }
 
-  /* === Inputs (DESIGN.md §4) === */
+  /* === Inputs === */
   .input {
     background-color: var(--color-surface);
     border: 1px solid var(--color-border-default);
@@ -376,7 +376,7 @@
     cursor: not-allowed;
   }
 
-  /* === Display headlines (DESIGN.md §3) === */
+  /* === Display headlines === */
   .display-h1 {
     font-size: 30px;
     line-height: 1.2;
@@ -414,7 +414,7 @@
 
 /* === Markdown content (chat bubbles + composer preview) ===
  * Keep prose tight — chat bubbles are narrow columns, not articles.
- * Code blocks use SourceCodePro per DESIGN.md §3 (12px / line-height 2).
+ * Code blocks use SourceCodePro (12px / line-height 2).
  */
 .markdown {
   /* Inherit text color from parent (bubble) so user/agent contrast stays */

@@ -1,4 +1,4 @@
-//! Config reload — gateway side of spec §8.4.
+//! Config reload — gateway side.
 //!
 //! At a high level:
 //!
@@ -59,7 +59,7 @@ pub enum ReloadKind {
     None,
 }
 
-/// Static rule table — see spec §8.4.
+/// Static rule table.
 ///
 /// We list more-specific paths first by convention, but the matcher picks the
 /// longest-prefix match regardless of declaration order.
@@ -69,7 +69,7 @@ pub const RULES: &[ReloadRule] = &[
         kind: ReloadKind::Hot,
     },
     // New config fields default to "restart required". `[[bindings]]` stays
-    // restart-class (spec §3.5): an agent's routing is fixed while it runs.
+    // restart-class: an agent's routing is fixed while it runs.
     // `[channels]` is hot (issue #273): who may reach a bot is set from the
     // dashboard too, and an account's adapter uses a new token ref when it
     // next connects.
@@ -197,7 +197,7 @@ fn longest_match(path: &str, rules: &[ReloadRule]) -> ReloadRule {
 
 /// Recursively diff two JSON values; produce a flat list of dot-path strings
 /// where they differ. Map keys are joined with `.`; arrays are compared as a
-/// whole (any element change emits the whole array's path). Matches spec §8.4
+/// whole (any element change emits the whole array's path). Matches the
 /// rule grammar — rules pivot on top-level config field names.
 pub fn diff_paths(old: &Value, new: &Value) -> Vec<String> {
     let mut out = Vec::new();
@@ -607,7 +607,7 @@ mod tests {
     fn plan_separates_hot_from_deploy_time_paths() {
         // The watcher applies hot_paths in place and only reports
         // restart_paths to the operator — no self-restart. bindings edits
-        // are restart-class (spec §3.5).
+        // are restart-class.
         let plan = ReloadPlan::build(&[
             "allowed_origins".into(),
             "bindings".into(),

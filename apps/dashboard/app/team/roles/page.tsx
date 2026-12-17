@@ -1,10 +1,10 @@
 "use client";
 
 /**
- * `/team/roles?id=` — admin-only role editor (spec §6.4, §10.3).
+ * `/team/roles?id=` — admin-only role editor.
  *
- * Two-pane: list of roles on top, JSON editor inline. Spec §10.3
- * calls for "form-based policy editor (not raw YAML)" — JSON in a
+ * Two-pane: list of roles on top, JSON editor inline. A form-based
+ * policy editor would be friendlier — JSON in a
  * textarea is a deliberate compromise. The full Policy schema is too
  * wide for a generated form (boolean toggles for permissions plus
  * nested objects for resource_limits / context_toolsets / network_policy).

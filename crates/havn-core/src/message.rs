@@ -13,7 +13,7 @@ pub struct InboundMessage {
     /// (`[[channels.<channel>.accounts]]` in TOML). `"webchat"` for
     /// havn's built-in console; whatever the operator chose otherwise.
     /// Core deliberately does not enumerate channels — that would
-    /// re-couple havn to specific platforms (§1.6 / Phase 5).
+    /// re-couple havn to specific platforms.
     pub channel: String,
     pub content: MessageContent,
     pub timestamp: DateTime<Utc>,
@@ -250,7 +250,7 @@ pub enum MessageContent {
     },
     /// Voice / audio. The transcript is what the agent's LLM reads;
     /// runtime renders it with a `[voice, Ns]:` marker so the model
-    /// knows the original was speech (spec §3 content-type universality
+    /// knows the original was speech (content-type universality
     /// criterion — 4+ platforms support voice with a common shape). The
     /// adapter does STT before the message ever reaches havn; raw audio
     /// bytes never touch the gateway or agent process.

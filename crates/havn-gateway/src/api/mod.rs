@@ -72,7 +72,7 @@ pub enum ApiError {
     Unauthorized,
 
     /// Authenticated but the policy doesn't allow this action — quota
-    /// exhausted, capability disabled, etc. (spec §6.3 enforcement).
+    /// exhausted, capability disabled, etc.
     #[error("forbidden: {0}")]
     Forbidden(String),
 

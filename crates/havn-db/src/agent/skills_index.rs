@@ -1,4 +1,4 @@
-//! Per-agent skill metadata repo (spec §9.5).
+//! Per-agent skill metadata repo.
 //!
 //! The runtime's `skills_index` table holds the FTS-mirrored body of
 //! every active skill plus the curator-relevant signals (`source`,
@@ -244,7 +244,7 @@ pub async fn remove(pool: &SqlitePool, name: &str) -> Result<bool> {
 /// Ordered by `last_used_at NULLS FIRST` so the rule-based aging phase
 /// hits the cold candidates first. Bounded by `limit` so a runaway
 /// curator doesn't try to reason about thousands of skills in one LLM
-/// call (spec §9.5 implies a per-pass cap).
+/// call.
 pub async fn list_curatable(pool: &SqlitePool, limit: u32) -> Result<Vec<CuratableSkill>> {
     let rows: Vec<Row> = sqlx::query_as::<_, Row>(sqlx::AssertSqlSafe(format!(
         "SELECT {COLUMNS} FROM skills_index \
@@ -309,7 +309,7 @@ pub async fn list_archived(pool: &SqlitePool, limit: u32) -> Result<Vec<Curatabl
 }
 
 // ---------------------------------------------------------------- //
-// Keyword retrieval — FTS5 + use count (spec §13).                 //
+// Keyword retrieval — FTS5 + use count.                 //
 // ---------------------------------------------------------------- //
 
 /// Active skills with the terms of `query`

@@ -1,7 +1,7 @@
 //! `shell` and `process` tools — run commands in the agent's environment.
 //!
 //! Under `NamespaceSpawner` the shell runs inside the agent's namespaces,
-//! cgroup, Landlock and seccomp confinement (spec §4.1), in the Landlock
+//! cgroup, Landlock and seccomp confinement, in the Landlock
 //! domain of tool processes (`sandbox::confine_tool`). Under the dev-only
 //! `SubprocessSpawner` it inherits whatever the runtime can do on the
 //! host.

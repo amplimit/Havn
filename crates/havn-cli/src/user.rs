@@ -1,5 +1,5 @@
 //! `havn user {add,set-external-id,list,delete}` — operator-side user
-//! provisioning (spec §1.7).
+//! provisioning.
 //!
 //! The CLI talks **directly** to the gateway SQLite, not via HTTP.
 //! Reasoning: the operator who provisions users is on the same host as
