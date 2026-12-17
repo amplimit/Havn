@@ -53,7 +53,7 @@ const agentChat = {
     someAgent: "another agent of yours",
     networkHosts: "It wants to reach {hosts}{source, select, none {} other { ({source})}}, not on its allowed domains.",
     networkRunning: "The last step it reported{place} was {tool}; that may be what wants it.",
-    networkIdle: "Havn saw it start no tool in the last 10 minutes.",
+    networkIdle: "Lanting saw it start no tool in the last 10 minutes.",
     inWebChat: " in the web chat",
     inChatApp: " in a chat app",
     inCron: " in a scheduled task",

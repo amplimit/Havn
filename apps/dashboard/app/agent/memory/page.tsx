@@ -30,7 +30,7 @@ const MAX_KEY_CHARS = 256;
 const LIST_LIMIT = 1000;
 
 /** Days a kind keeps an unused entry by default, by source (null: until
- * forgotten); mirrors `Kind::default_ttl_days` in havn-db. */
+ * forgotten); mirrors `Kind::default_ttl_days` in lanting-db. */
 const DEFAULT_DAYS: Record<MemoryKind, Record<MemoryEntry["source"], number | null>> = {
   identity: { user_told: null, agent_inferred: null },
   preference: { user_told: null, agent_inferred: 180 },

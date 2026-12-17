@@ -48,7 +48,7 @@ const SOURCE_URL = process.env.NEXT_PUBLIC_SOURCE_URL;
 const COUNT_STYLE = { backgroundColor: "var(--color-stripe-purple)", color: "#fff", border: "none" };
 const ACTIVE_BG = "rgba(83, 58, 253, 0.07)";
 /** Where the browser keeps whether the sidebar is narrowed to its icons. */
-const NARROW_KEY = "havn.sidebar.narrow";
+const NARROW_KEY = "lanting.sidebar.narrow";
 // Without storage, the choice lasts while the page is open.
 let narrowHere = false;
 const narrowListeners = new Set<() => void>();
@@ -228,7 +228,7 @@ function Bar() {
       >
         {/* eslint-disable-next-line no-restricted-syntax -- the product's name */}
         <Link href="/" style={LOGO_STYLE}>
-          havn
+          lanting
         </Link>
         <button
           ref={menuButton}
@@ -275,7 +275,7 @@ function Bar() {
       <div className={`flex items-center justify-between ${narrow ? "md:justify-center" : ""}`}>
         {/* eslint-disable-next-line no-restricted-syntax -- the product's name */}
         <Link href="/" className={`px-5 py-5 ${narrow ? "md:hidden" : ""}`} style={LOGO_STYLE}>
-          havn
+          lanting
         </Link>
         <button
           type="button"

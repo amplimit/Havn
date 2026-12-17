@@ -68,7 +68,7 @@ const tasks = {
   withdraw: "withdraw",
   reopen: "reopen",
   record: "{count, plural, one {# event} other {# events}}",
-  gateway: "Havn",
+  gateway: "Lanting",
   reached: "delivered",
   notReached: "not delivered",
   state: {

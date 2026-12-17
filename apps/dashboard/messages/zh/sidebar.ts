@@ -45,7 +45,7 @@ const sidebar = {
   versionNotReported: "未报告版本",
   source: "源代码",
   differentReleases: "版本不一致：请刷新页面。",
-  newerRelease: "{version} 已发布：在服务器上运行 <code>havn update</code> 即可安装。",
+  newerRelease: "{version} 已发布：在服务器上运行 <code>lanting update</code> 即可安装。",
 } as const satisfies Dictionary["sidebar"];
 
 export default sidebar;

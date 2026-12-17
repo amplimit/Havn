@@ -1623,15 +1623,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "havn-cli"
+name = "lanting-cli"
 version = "0.3.8"
 dependencies = [
  "anyhow",
  "chrono",
  "clap",
  "flate2",
- "havn-core",
- "havn-db",
+ "lanting-core",
+ "lanting-db",
  "libc",
  "reqwest",
  "serde",
@@ -1646,7 +1646,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "havn-core"
+name = "lanting-core"
 version = "0.3.8"
 dependencies = [
  "chrono",
@@ -1663,12 +1663,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "havn-db"
+name = "lanting-db"
 version = "0.3.8"
 dependencies = [
  "chrono",
  "getrandom 0.4.3",
- "havn-core",
+ "lanting-core",
  "libsqlite3-sys",
  "serde",
  "serde_json",
@@ -1682,7 +1682,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "havn-gateway"
+name = "lanting-gateway"
 version = "0.3.8"
 dependencies = [
  "age",
@@ -1699,10 +1699,10 @@ dependencies = [
  "flate2",
  "futures-util",
  "getrandom 0.4.3",
- "havn-core",
- "havn-db",
- "havn-proto",
- "havn-spawner",
+ "lanting-core",
+ "lanting-db",
+ "lanting-proto",
+ "lanting-spawner",
  "hayro",
  "heifer",
  "htmd",
@@ -1748,19 +1748,19 @@ dependencies = [
 ]
 
 [[package]]
-name = "havn-init"
+name = "lanting-init"
 version = "0.3.8"
 dependencies = [
- "havn-spawner",
+ "lanting-spawner",
  "libc",
 ]
 
 [[package]]
-name = "havn-proto"
+name = "lanting-proto"
 version = "0.3.8"
 dependencies = [
  "chrono",
- "havn-core",
+ "lanting-core",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -1768,7 +1768,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "havn-runtime"
+name = "lanting-runtime"
 version = "0.3.8"
 dependencies = [
  "anyhow",
@@ -1778,9 +1778,9 @@ dependencies = [
  "clap",
  "flate2",
  "futures-util",
- "havn-core",
- "havn-db",
- "havn-proto",
+ "lanting-core",
+ "lanting-db",
+ "lanting-proto",
  "jiff",
  "landlock",
  "libc",
@@ -1804,11 +1804,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "havn-spawner"
+name = "lanting-spawner"
 version = "0.3.8"
 dependencies = [
  "async-trait",
- "havn-core",
+ "lanting-core",
  "landlock",
  "libc",
  "serde",

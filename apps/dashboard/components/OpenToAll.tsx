@@ -6,8 +6,8 @@ import Link from "next/link";
 import { useSyncExternalStore } from "react";
 import { useTranslations } from "use-intl";
 
-const KEY = "havn.openToAll.dismissed";
-const EVENT = "havn-open-to-all";
+const KEY = "lanting.openToAll.dismissed";
+const EVENT = "lanting-open-to-all";
 
 function listen(listener: () => void): () => void {
   window.addEventListener(EVENT, listener);

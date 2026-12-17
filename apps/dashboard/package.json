@@ -1,10 +1,10 @@
 {
-  "name": "havn-dashboard",
+  "name": "lanting-dashboard",
   "version": "0.3.8",
   "private": true,
   "license": "AGPL-3.0-only",
-  "repository": "https://github.com/amplimit/havn",
-  "description": "havn dashboard — agent list, chat, credentials, settings.",
+  "repository": "https://github.com/amplimit/lanting",
+  "description": "lanting dashboard — agent list, chat, credentials, settings.",
   "engines": {
     "node": ">=22.13"
   },

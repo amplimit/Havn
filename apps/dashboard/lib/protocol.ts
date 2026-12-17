@@ -1,5 +1,5 @@
 /**
- * WebChat wire protocol — mirrors `havn-gateway::webchat::{ClientMessage,ServerMessage}`.
+ * WebChat wire protocol — mirrors `lanting-gateway::webchat::{ClientMessage,ServerMessage}`.
  * Keep aligned by hand: this file is the only client-side authority.
  */
 

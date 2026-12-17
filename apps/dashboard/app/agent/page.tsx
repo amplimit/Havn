@@ -3864,7 +3864,7 @@ function TypingBubble({ step }: { step: Step | null }) {
                 height: 6,
                 borderRadius: "50%",
                 background: "var(--color-stripe-purple)",
-                animation: "havn-breathe 1.6s ease-in-out infinite",
+                animation: "lanting-breathe 1.6s ease-in-out infinite",
               }}
             />
             {doing}
@@ -3895,7 +3895,7 @@ function Spinner() {
         borderTopColor: "white",
         borderRadius: "50%",
         display: "inline-block",
-        animation: "havn-spin 0.7s linear infinite",
+        animation: "lanting-spin 0.7s linear infinite",
       }}
     />
   );
@@ -3911,7 +3911,7 @@ function Dot({ delayMs }: { delayMs: number }) {
         borderRadius: "50%",
         background: "var(--color-body)",
         opacity: 0.5,
-        animation: "havn-typing 1.2s ease-in-out infinite",
+        animation: "lanting-typing 1.2s ease-in-out infinite",
         animationDelay: `${delayMs}ms`,
       }}
     />
@@ -4128,7 +4128,7 @@ function Composer({
                       height: 6,
                       borderRadius: "50%",
                       background: "var(--color-stripe-purple)",
-                      animation: "havn-breathe 1.6s ease-in-out infinite",
+                      animation: "lanting-breathe 1.6s ease-in-out infinite",
                     }}
                   />
                   {waiting > 1 ? t("composer.replyingQueued", { count: String(waiting - 1) }) : t("composer.replying")}

@@ -1,6 +1,6 @@
-# havn dashboard
+# lanting dashboard
 
-Next.js dashboard for the havn gateway. Includes:
+Next.js dashboard for the lanting gateway. Includes:
 
 - **agent list** (`/`) — start / stop / delete with live status pills
 - **agent creation** (`/agents/new`) — name + model picker
@@ -28,7 +28,7 @@ argument, not in the message.
 ## Release
 
 `npm run build` exports static pages to `out/`. Build it before the
-gateway: `havn-gateway` embeds `out/` and serves it on `dashboard_listen`
+gateway: `lanting-gateway` embeds `out/` and serves it on `dashboard_listen`
 with the API under `/api` and the web chat under `/ws` (see the
 [dashboard docs](../../docs/en/dashboard.md#dashboard)). The release workflow and
 install.sh do both. Pages that show one agent or team take its id from the
@@ -51,10 +51,10 @@ Settings, read at startup:
 | Variable | Default | Meaning |
 |---|---|---|
 | `PORT` | `3000` | Dashboard port |
-| `HAVN_DASHBOARD_HOST` | `127.0.0.1` | Listen address |
-| `HAVN_GATEWAY_URL` | `http://127.0.0.1:8080` | Gateway address (http only) |
-| `HAVN_DASHBOARD_TRUSTED_PROXIES` | empty | Comma-separated peer addresses allowed to set the identity header |
-| `HAVN_DASHBOARD_IDENTITY_HEADER` | unset | Optional check: refuse to start unless the gateway's `trust_header.header` has this name |
+| `LANTING_DASHBOARD_HOST` | `127.0.0.1` | Listen address |
+| `LANTING_GATEWAY_URL` | `http://127.0.0.1:8080` | Gateway address (http only) |
+| `LANTING_DASHBOARD_TRUSTED_PROXIES` | empty | Comma-separated peer addresses allowed to set the identity header |
+| `LANTING_DASHBOARD_IDENTITY_HEADER` | unset | Optional check: refuse to start unless the gateway's `trust_header.header` has this name |
 
 The proxy presents WebSocket upgrades to the gateway with
 `Origin: http://127.0.0.1:<PORT>`. The default port is in the gateway's
@@ -70,24 +70,24 @@ they are allowed to send. Keep it on `127.0.0.1`. To try it multi-user:
 - **An authenticating reverse proxy** on the same host. The
   proxy logs the user in and sets the identity header (the gateway's
   `trust_header.header`, for example `X-Forwarded-User`) to the user's
-  external id (`havn user add --external-id`) or havn user id on every
+  external id (`lanting user add --external-id`) or lanting user id on every
   request it forwards, replacing any value the client sent, including on
-  routes it does not authenticate. Set `HAVN_DASHBOARD_TRUSTED_PROXIES`
+  routes it does not authenticate. Set `LANTING_DASHBOARD_TRUSTED_PROXIES`
   to the exact address the proxy connects from (for example `127.0.0.1`;
   no ranges or host names). The dashboard learns the header name from the
   gateway (`GET /auth/info`) at startup and every 10 seconds, forwards it
   only from those addresses, and drops other common identity headers
   (`X-User-ID`, `Remote-User`, `X-Forwarded-Email`, ..., and every name
   the gateway reported before) from every peer. Each forwarded request
-  names the header it was filtered for in `X-Havn-Identity-Header`; the
+  names the header it was filtered for in `X-Lanting-Identity-Header`; the
   gateway refuses it if that is not its own.
   While the gateway has not reported the name, `/api` and `/ws` get 503.
   See the [accounts docs](../../docs/en/accounts.md#multi-user-mode-behind-an-sso-proxy)
   for proxy recipes.
   Trusting `127.0.0.1` trusts every process on the host, including other
-  OS users and agents run with `HAVN_SPAWNER=subprocess`.
+  OS users and agents run with `LANTING_SPAWNER=subprocess`.
 
-Setting `HAVN_DASHBOARD_HOST=0.0.0.0` exposes the dashboard without
+Setting `LANTING_DASHBOARD_HOST=0.0.0.0` exposes the dashboard without
 authentication to every network the host is on, including the per-agent
 interfaces that sandboxed agents with network access can reach. Do that
 only behind a firewall that admits nothing but the proxy.

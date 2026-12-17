@@ -7,7 +7,7 @@ import { ConfirmHost } from "@/components/Confirm";
 import { LanguageProvider } from "@/lib/i18n";
 
 export const metadata: Metadata = {
-  title: "havn dashboard",
+  title: "lanting dashboard",
   description:
     "Multi-tenant autonomous agent platform — manage agents, credentials, and chat sessions.",
 };

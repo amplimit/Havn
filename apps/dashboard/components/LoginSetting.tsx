@@ -83,7 +83,7 @@ function TurnOn({ view }: { view: LoginSettings }) {
         onChange={setName}
         autoComplete="username"
         readOnly={view.name !== null}
-        hint={view.name !== null ? t("nameKept", { command: "havn user set-external-id" }) : undefined}
+        hint={view.name !== null ? t("nameKept", { command: "lanting user set-external-id" }) : undefined}
       />
       <LoginField
         label={t("password")}

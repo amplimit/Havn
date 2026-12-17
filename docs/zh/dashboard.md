@@ -14,7 +14,7 @@
 因此主机名解析到 127.0.0.1 的网页无法使用它；`listen` 上的管理 API 也做同样的检查。
 从其他机器访问时，请使用 SSH 隧道
 （`ssh -L 3000:127.0.0.1:3000 <server>`），或在前面放一个代理并让大家登录：
-使用 [Havn 自己的账号](accounts.md#accounts)，或[你们的单点登录](accounts.md#multi-user-mode-behind-an-sso-proxy)。
+使用 [兰亭自己的账号](accounts.md#accounts)，或[你们的单点登录](accounts.md#multi-user-mode-behind-an-sso-proxy)。
 
 它可以显示为 English 或中文，由每个用户在侧边栏底部选择，
 并随用户保存在网关上（`PUT /me/language`，加上
@@ -22,7 +22,7 @@
 另一个浏览器也会沿用；在用户选择之前，由浏览器的语言决定。网关
 自己给出的回答（错误、拒绝）保持网关原本的说法。Dashboard 的
 语言与 Agent 的语言（`config.language`，见 [语言](chats.md#language)）相互独立，
-后者决定 Havn 为该 Agent 编写内容所用的语言。
+后者决定兰亭为该 Agent 编写内容所用的语言。
 
 从源码构建的网关，如果先构建了 Dashboard（在 `apps/dashboard` 中运行
 `npm ci && npm run build`，需要 Node.js 22.13+；install.sh 检测到 npm 时会自动执行），
@@ -37,14 +37,14 @@ Dashboard 的 **usage** 页面（`GET /usage?days=30`）显示调用者的模型
 <a id="metrics"></a>
 ## 指标
 
-在 config.toml 中设置 `metrics_listen`（例如 `"127.0.0.1:9464"`；默认为空，即不提供），网关便会在该地址的 `/metrics` 上以文本格式提供 Prometheus 指标，且无需登录：请将其限制在回环地址或只有你的 Prometheus 能访问的网络上（不是回环地址时网关会发出警告，但仍会提供服务，这一点与 `listen` 不同）。它必须使用独立的端口，并在 `havn gateway restart` 时生效；如果端口被占用，网关会提示并在没有指标的情况下运行。计数器在网关启动时从零开始：
+在 config.toml 中设置 `metrics_listen`（例如 `"127.0.0.1:9464"`；默认为空，即不提供），网关便会在该地址的 `/metrics` 上以文本格式提供 Prometheus 指标，且无需登录：请将其限制在回环地址或只有你的 Prometheus 能访问的网络上（不是回环地址时网关会发出警告，但仍会提供服务，这一点与 `listen` 不同）。它必须使用独立的端口，并在 `lanting gateway restart` 时生效；如果端口被占用，网关会提示并在没有指标的情况下运行。计数器在网关启动时从零开始：
 
-- `havn_build_info{version}`、`havn_uptime_seconds`；
-- `havn_agents_connected` 和 `havn_channel_adapters_connected`，当前值；
-- `havn_llm_calls_total{provider, model, outcome}`，为 Agent 发起的 LLM 调用，对提供商的每次调用只计一次，无论尝试了多少个凭据（网关缩短后重新发送的请求会再计一次；`web_fetch` 尝试的每个模型也各计一次）。通过 OpenRouter 进行的网页搜索不计入此处，网关自身的调用（例如检查模型）也不计入。`outcome` 为 `ok`、`no_credential`、`unavailable`、`upstream_error`、`transport_error`、`budget_exhausted` 或 `other_error`；
-- `havn_llm_tokens_total{provider, model, direction}`，有应答的调用的输入 token（含缓存读取和写入）和输出 token；
-- `havn_channel_messages_total{channel, direction}`，适配器传入的消息（全部，包括被拒绝的）以及写给适配器的回复（分段发送的回复每段都计数；适配器重连后重写的回复只计一次）；
-- `havn_cron_runs_total{outcome}`，定时任务的运行次数：`success`、`failure`（也包括无法发送给其 Agent 或其输出无法保存的情况），或被唤醒检查 `skipped`。
+- `lanting_build_info{version}`、`lanting_uptime_seconds`；
+- `lanting_agents_connected` 和 `lanting_channel_adapters_connected`，当前值；
+- `lanting_llm_calls_total{provider, model, outcome}`，为 Agent 发起的 LLM 调用，对提供商的每次调用只计一次，无论尝试了多少个凭据（网关缩短后重新发送的请求会再计一次；`web_fetch` 尝试的每个模型也各计一次）。通过 OpenRouter 进行的网页搜索不计入此处，网关自身的调用（例如检查模型）也不计入。`outcome` 为 `ok`、`no_credential`、`unavailable`、`upstream_error`、`transport_error`、`budget_exhausted` 或 `other_error`；
+- `lanting_llm_tokens_total{provider, model, direction}`，有应答的调用的输入 token（含缓存读取和写入）和输出 token；
+- `lanting_channel_messages_total{channel, direction}`，适配器传入的消息（全部，包括被拒绝的）以及写给适配器的回复（分段发送的回复每段都计数；适配器重连后重写的回复只计一次）；
+- `lanting_cron_runs_total{outcome}`，定时任务的运行次数：`success`、`failure`（也包括无法发送给其 Agent 或其输出无法保存的情况），或被唤醒检查 `skipped`。
 
 每个提供商最多记录 1000 个模型，渠道最多 1000 个；超出后新出现的一律计为 `__other__`。
 
@@ -58,4 +58,4 @@ Agent 的所有者可以在 Dashboard（Agent 的 **workspace** 页面）中浏�
 browse = true   # 默认 false
 ```
 
-Dashboard 的 **settings** 页面可开启或关闭它并写入 config.toml（开启 `trust_header` 时只能通过文件修改）；修改立即生效。开启时，每个 Agent 都有该页面，除非其所有者在 Agent 设置页面关闭（`PUT /agents/{id}/workspace/access`）；关闭时，所有 Agent 都没有该页面，Agent 的设置也无法开启它。只有所有者可以浏览，且不能从其他站点的页面访问。工作区中的链接会列出其指向但从不跟随；Agent 的数据库和 `.havn` 从不列出或发送（按名称判断：Agent 复制到别处的副本会像普通文件一样显示，因为 Agent 本来就能读取它们）；超过 50 MB 的文件不会发送；图片就地显示，其他内容均作为下载发送。变更记入审计日志 `workspace.browse.changed` 和 `agent.workspace_browse.changed`。
+Dashboard 的 **settings** 页面可开启或关闭它并写入 config.toml（开启 `trust_header` 时只能通过文件修改）；修改立即生效。开启时，每个 Agent 都有该页面，除非其所有者在 Agent 设置页面关闭（`PUT /agents/{id}/workspace/access`）；关闭时，所有 Agent 都没有该页面，Agent 的设置也无法开启它。只有所有者可以浏览，且不能从其他站点的页面访问。工作区中的链接会列出其指向但从不跟随；Agent 的数据库和 `.lanting` 从不列出或发送（按名称判断：Agent 复制到别处的副本会像普通文件一样显示，因为 Agent 本来就能读取它们）；超过 50 MB 的文件不会发送；图片就地显示，其他内容均作为下载发送。变更记入审计日志 `workspace.browse.changed` 和 `agent.workspace_browse.changed`。

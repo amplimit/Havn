@@ -7,8 +7,8 @@ const credentials = {
   yours:
     "这里的 API 密钥属于你：只有你的 Agent 会使用。要共享 API 密钥，请团队管理员在<link>团队</link>下该团队的凭据页面中添加；之后每位成员的个人 Agent 以及该团队的 Agent 都可以使用它。",
   encryptedTitle:
-    "以 age 加密的密文存储。网关的环境中需要有它的加密密钥（HAVN_AGE_KEY），才能在使用时解密；仅窃取数据库文件，没有该加密密钥也毫无用处。",
-  encrypted: "API 密钥用网关的加密密钥（HAVN_AGE_KEY）以 age 静态加密存储",
+    "以 age 加密的密文存储。网关的环境中需要有它的加密密钥（LANTING_AGE_KEY），才能在使用时解密；仅窃取数据库文件，没有该加密密钥也毫无用处。",
+  encrypted: "API 密钥用网关的加密密钥（LANTING_AGE_KEY）以 age 静态加密存储",
   add: {
     title: "添加 API 密钥",
     provider: "提供商",

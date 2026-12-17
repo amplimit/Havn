@@ -44,7 +44,7 @@ const sidebar = {
   versionNotReported: "version not reported",
   source: "source",
   differentReleases: "Different releases: reload the page.",
-  newerRelease: "{version} is out: <code>havn update</code> on the server installs it.",
+  newerRelease: "{version} is out: <code>lanting update</code> on the server installs it.",
 } as const;
 
 export default sidebar;

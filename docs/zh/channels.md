@@ -5,16 +5,16 @@
 <a id="channel-adapters"></a>
 ## 渠道适配器
 
-Havn 在 `/api/v1/channel` 提供一套稳定的 HTTP + WebSocket 协议，供外部适配器守护进程接入。适配器运行在 havn 的信任边界之外，负责在聊天平台与 havn 的传输格式之间进行转换。
+兰亭在 `/api/v1/channel` 提供一套稳定的 HTTP + WebSocket 协议，供外部适配器守护进程接入。适配器运行在兰亭的信任边界之外，负责在聊天平台与兰亭的传输格式之间进行转换。
 
 | 适配器 | 仓库 | 状态 |
 |---------|-----------|--------|
-| Telegram | [havn-channel-telegram](https://github.com/amplimit/havn-channel-telegram) | 可用 |
-| Lark / Feishu | [havn-channel-lark](https://github.com/amplimit/havn-channel-lark) | 可用 |
-| Discord | [havn-channel-discord](https://github.com/amplimit/havn-channel-discord) | 可用（需网关 0.2.11 或更高版本） |
+| Telegram | [lanting-channel-telegram](https://github.com/amplimit/lanting-channel-telegram) | 可用 |
+| Lark / Feishu | [lanting-channel-lark](https://github.com/amplimit/lanting-channel-lark) | 可用 |
+| Discord | [lanting-channel-discord](https://github.com/amplimit/lanting-channel-discord) | 可用（需网关 0.2.11 或更高版本） |
 | Slack | — | 计划中 |
 
-自 v0.2.13 起，`sudo havn update` 会在更新网关之后更新本机上的适配器，每个适配器各自更新到其最新发布版本（见[升级](install.md#upgrading)）。
+自 v0.2.13 起，`sudo lanting update` 会在更新网关之后更新本机上的适配器，每个适配器各自更新到其最新发布版本（见[升级](install.md#upgrading)）。
 
 Lark / Feishu 适配器通过 Lark 的长连接（无需公网 URL）或 HTTP Webhook（`im.message.receive_v1`）接收 Lark 的事件。它回复私聊，以及群和群中的话题（thread）：在群中提及机器人、回复它的某条消息或发送命令，都算是向它发话，每个话题是一个独立的对话（见[群聊](#group-chats)）。配置方法、群聊所需的权限及其支持的消息类型见其 README。
 
@@ -24,10 +24,10 @@ Agent 只能通过 `[[bindings]]` 绑定给它的渠道账号发送消息。若�
 
 **放行与连接。** 这是两件不同的事，所有者自己的账号需要的是后者：
 
-- *放行*（`allow_from`、邀请码，或 `open` 账号上的任何人）：机器人会回复该发送者。无论对方是谁，Havn 都把他们视为 Agent 所有者以外的人。
-- *连接*（关联到某个 Havn 账号；见“连接聊天账号”）：机器人以该 Havn 用户的身份回复他们；如果他们是 Agent 的所有者，则以所有者身份回复。
+- *放行*（`allow_from`、邀请码，或 `open` 账号上的任何人）：机器人会回复该发送者。无论对方是谁，兰亭都把他们视为 Agent 所有者以外的人。
+- *连接*（关联到某个兰亭账号；见“连接聊天账号”）：机器人以该兰亭用户的身份回复他们；如果他们是 Agent 的所有者，则以所有者身份回复。
 
-如果所有者自己的聊天应用账号只是被放行，那么在那里他会被当作别人：Agent 的 shell、文件和记忆工具需要等待他批准，而他只能在 Web 聊天中批准（见[他人对话中的工具](chats.md#tools-in-other-peoples-conversations)）；他在那里说的任何话都不会改变 Agent 的记忆；管理命令（`/model` 等）需要列入 `admins`，即便如此，需要等待所有者批准的调用（shell、文件、记忆、MCP）也只能在 Web 聊天中批准；这些聊天也不会与他的其他聊天一起被搜索，也不会列在 Web 聊天中。因此，即使机器人已经会回复你自己的账号，也请在 Agent 的设置页面（**chat apps** > **connect**）连接它：打开显示的链接，或给机器人发送 `/start <code>`（单独发送代码只能连接机器人尚未回复的账号；对已在回复的账号，代码会被转交给 Agent）。账号仍保持原先的放行状态。**chat apps** 区域只列出已连接的账号。`havn access list` 显示通过 `allow_from` 或邀请放行的发送者，已连接的会在旁边标注 `linked="<name>"`（`open` 账号的发送者不会列出）。
+如果所有者自己的聊天应用账号只是被放行，那么在那里他会被当作别人：Agent 的 shell、文件和记忆工具需要等待他批准，而他只能在 Web 聊天中批准（见[他人对话中的工具](chats.md#tools-in-other-peoples-conversations)）；他在那里说的任何话都不会改变 Agent 的记忆；管理命令（`/model` 等）需要列入 `admins`，即便如此，需要等待所有者批准的调用（shell、文件、记忆、MCP）也只能在 Web 聊天中批准；这些聊天也不会与他的其他聊天一起被搜索，也不会列在 Web 聊天中。因此，即使机器人已经会回复你自己的账号，也请在 Agent 的设置页面（**chat apps** > **connect**）连接它：打开显示的链接，或给机器人发送 `/start <code>`（单独发送代码只能连接机器人尚未回复的账号；对已在回复的账号，代码会被转交给 Agent）。账号仍保持原先的放行状态。**chat apps** 区域只列出已连接的账号。`lanting access list` 显示通过 `allow_from` 或邀请放行的发送者，已连接的会在旁边标注 `linked="<name>"`（`open` 账号的发送者不会列出）。
 
 <a id="chat-commands"></a>
 ## 聊天命令
@@ -47,11 +47,11 @@ Agent 只能通过 `[[bindings]]` 绑定给它的渠道账号发送消息。若�
 | `/usage [days]` | 按模型统计 Agent 的模型调用次数和 token（默认 30 天） |
 | `/approve [always] [id]`、`/deny [id]` | 答复此对话中等待批准的步骤：指定请求 id 的那一个，否则为等待最久的那一个 |
 | `/allow <sender>`、`/allow group <id>` | Agent 的所有者在与机器人的已连接私聊中，放行被机器人拒绝的某人或某个群（见[谁能触达机器人](#who-can-reach-a-bot)） |
-| `/disconnect` | 在聊天应用中，解除此账号与 Havn 账号的关联（见[连接聊天账号](#connecting-a-chat-account)） |
+| `/disconnect` | 在聊天应用中，解除此账号与兰亭账号的关联（见[连接聊天账号](#connecting-a-chat-account)） |
 | `/whoami` | 网关认为你是谁，以及你能否使用管理命令 |
 | `/help`（`/commands`） | 列出所有命令 |
 
-`/model`、`/think`、`/agent_model`、`/usage`、`/approve` 和 `/deny` 会消耗 Agent 所有者的凭据或放行某个步骤，因此只有管理员可以使用：在 Dashboard 中是 Agent 的所有者；在渠道中，是已将该聊天账号连接到自己 Havn 账号的 Agent 所有者（见[连接聊天账号](#connecting-a-chat-account)），以及账号 `admins` 中列出的发送者（默认没有）：
+`/model`、`/think`、`/agent_model`、`/usage`、`/approve` 和 `/deny` 会消耗 Agent 所有者的凭据或放行某个步骤，因此只有管理员可以使用：在 Dashboard 中是 Agent 的所有者；在渠道中，是已将该聊天账号连接到自己兰亭账号的 Agent 所有者（见[连接聊天账号](#connecting-a-chat-account)），以及账号 `admins` 中列出的发送者（默认没有）：
 
 ```toml
 [[channels.telegram.accounts]]
@@ -70,16 +70,16 @@ admins = ["tg:123456789"]
 运维者无需把每个团队成员都加入 `allow_from` 再重启网关，而可以为 `allowlist` 账号发放一次性邀请码：
 
 ```sh
-havn invite create --channel telegram --account acme-bot           # 24 小时后过期
-havn invite create --channel telegram --account acme-bot --expires 2h
+lanting invite create --channel telegram --account acme-bot           # 24 小时后过期
+lanting invite create --channel telegram --account acme-bot --expires 2h
 ```
 
 该命令只会打印一次邀请码，例如 `7K3M-QX9P-2HWD-RT4B`。请通过你信任的渠道把它发给对方（你发放邀请码的方式本身就是对对方身份的担保）。对方在私聊中把邀请码发给机器人，或打开 `https://t.me/<bot>?start=<code>`（它会发送 `/start <code>`）；大小写、短横线和空格均不影响。随后网关会把对方的发送者 id 加入该账号的允许列表，将邀请码标记为已使用，记录一条 `channel_access.granted` 审计条目，并回复一条简短的欢迎语。邀请码本身不会传给 Agent。对方之后的消息会像 `allow_from` 中的任何人一样到达 Agent。
 
-- 每个邀请码只能使用一次，只对创建它时指定的渠道和账号有效，并在 `--expires` 之后过期（默认 24h，最长 30d）。havn 只保存其 SHA-256 哈希。
+- 每个邀请码只能使用一次，只对创建它时指定的渠道和账号有效，并在 `--expires` 之后过期（默认 24h，最长 30d）。兰亭只保存其 SHA-256 哈希。
 - 错误、已使用、已过期或已撤销的邀请码得到的回复都相同（“That pairing code is not valid or has expired.”），因此发送者无法分辨是哪种情况。每个发送者在每个账号上每 15 分钟有 5 次尝试机会；超出后，任何邀请码（包括有效的）都会得到“Too many tries”的回复，直到这 15 分钟结束。失败的尝试会记录日志。
 - 在 `dm_policy = "open"` 的账号上，所有人本来就已被放行，因此邀请码会作为普通消息传给 Agent。
-- 邀请码只是放行发送者，并不会把他们连接到 Havn 账号。对于运维者或 Agent 所有者自己的聊天应用账号，请改用 **chat apps** > **connect**（见“连接聊天账号”）；如果账号已被放行，也请同样执行连接。
+- 邀请码只是放行发送者，并不会把他们连接到兰亭账号。对于运维者或 Agent 所有者自己的聊天应用账号，请改用 **chat apps** > **connect**（见“连接聊天账号”）；如果账号已被放行，也请同样执行连接。
 
 尚未配对的发送者会收到回复，但其消息永远不会到达 Agent：`/start` 会收到一条要求提供配对码的欢迎语，`/help` 会说明如何配对，其他任何消息则收到“Not paired yet. Send your pairing code, or /help.”。每条消息都会得到回复，但每个发送者每分钟最多 3 条（每个账号同时最多针对 10,000 个发送者），因此陌生人无法让机器人发送更多消息。命令不区分大小写，带不带 `@botname` 均可识别。这些文本可以按账号设置，以便机器人使用其他语言；省略或留空的文本保持默认值，更改无需重启即可生效：
 
@@ -95,19 +95,19 @@ too_many_tries = "尝试次数太多，请几分钟后再发送配对码。"
 
 每条文本最多截取 2000 个字符；对于配置中未声明的账号的文本，网关会发出警告。
 
-Agent 的所有者也可以在其设置页面完成同样的操作（见[谁能触达机器人](#who-can-reach-a-bot)）。运维者使用与 `havn user` 相同的直接操作数据库的命令来管理邀请和已放行的发送者（无需重启网关）：
+Agent 的所有者也可以在其设置页面完成同样的操作（见[谁能触达机器人](#who-can-reach-a-bot)）。运维者使用与 `lanting user` 相同的直接操作数据库的命令来管理邀请和已放行的发送者（无需重启网关）：
 
 ```sh
-havn invite list [--channel telegram] [--account acme-bot]   # 每个邀请的状态；邀请码不会再次显示
-havn invite revoke <invite-id>                               # 撤销一个未使用的邀请
-havn access list [--channel telegram] [--account acme-bot]   # allow_from 条目和受邀发送者
-havn access revoke --channel telegram --account acme-bot tg:123456789
-havn access revoke --all --account acme-bot [--channel telegram]   # 该账号的所有受邀发送者
+lanting invite list [--channel telegram] [--account acme-bot]   # 每个邀请的状态；邀请码不会再次显示
+lanting invite revoke <invite-id>                               # 撤销一个未使用的邀请
+lanting access list [--channel telegram] [--account acme-bot]   # allow_from 条目和受邀发送者
+lanting access revoke --channel telegram --account acme-bot tg:123456789
+lanting access revoke --all --account acme-bot [--channel telegram]   # 该账号的所有受邀发送者
 ```
 
 `access revoke` 从该发送者的下一条消息起生效，Agent 也无法再给对方发消息。`allow_from` 中的条目只能在配置文件中删除；如果被移除的发送者仍列在那里，`access revoke` 会发出警告。
 
-受邀发送者按账号保存，不受配置编辑的影响。如果某个账号被删除或改为 `open`，其授权不再生效但会保留，当该账号恢复为 `allowlist` 时重新生效。网关会在启动时对此类授权发出警告，`access list` 也会标注它们；可用 `havn access revoke --all` 清除。
+受邀发送者按账号保存，不受配置编辑的影响。如果某个账号被删除或改为 `open`，其授权不再生效但会保留，当该账号恢复为 `allowlist` 时重新生效。网关会在启动时对此类授权发出警告，`access list` 也会标注它们；可用 `lanting access revoke --all` 清除。
 
 <a id="group-chats"></a>
 ## 群聊
@@ -145,7 +145,7 @@ allow_groups = ["tg:-1001234567890"] # 配合 "allowlist" 使用
 Agent 的设置页面无需 CLI 即可管理其机器人（**who can reach the bot**，仅所有者可用；`GET /agents/{id}/channel-access`）。对于绑定到该 Agent 的每个账号，它可以设置谁能在私聊中给它发消息（`dm_policy`：已放行的人，或任何人），以及在群中的规则（`group_policy`：关闭、已放行的群，或它被加入的任何群）。更改会写入 config.toml 中该账号的 `[[channels.<channel>.accounts]]` 表，保留文件的其余部分（包括注释），并立即生效，无需重启（`PUT .../channel-access/policy`，以 `channel_account.policy.changed` 记入审计日志，并附带原值）。写入的内容必须能被加载：如果 config.toml 以其他方式（内联表）定义该账号，或者存在网关无法加载的手动编辑，则文件保持原样、不做任何更改，页面会说明原因。将机器人向任何人开放之前会先确认。启用 `trust_header` 时，这些设置只能通过 config.toml 修改。开启群功能后，所有者会再次收到关闭期间被拒绝的群的通知；群功能关闭时无法放行群。该页面列出：
 
 - `allow_from` 中的发送者（只能在 config.toml 中修改）；
-- 通过邀请码或连接码、或由所有者放行的发送者，以及每个人是否已连接到 Havn 账号（所有者自己的账号会被标注）。**remove** 会从其下一条消息起收回其访问权限（`DELETE .../channel-access/senders`）；所有者自己的已连接账号在连接期间始终保持放行。
+- 通过邀请码或连接码、或由所有者放行的发送者，以及每个人是否已连接到兰亭账号（所有者自己的账号会被标注）。**remove** 会从其下一条消息起收回其访问权限（`DELETE .../channel-access/senders`）；所有者自己的已连接账号在连接期间始终保持放行。
 - 为它创建的邀请码。**make an invite code**（1 小时到 30 天）只显示一次邀请码，在已知机器人用户名时还会附带一个 `t.me` 链接；未使用的邀请码可以撤销。连接码属于各自用户本人，不会列出。
 - 可以使用它的群：`allow_groups` 中的群、所有者放行的群（**remove**），以及在 `open` 下它曾被使用过的群（群功能为 `off` 时不使用任何群，但已放行的群会保留，待开启后使用）。整个放行的服务器会标注为服务器，被放行的频道会注明其所属服务器；服务器中的频道按其适配器最近一次报告的名称显示，无论之后是否改过名，也无论它和它的服务器谁先被放行；
 - 它最近拒绝的发送者和群，群以其标题显示，服务器中的频道会附带其服务器，**let in the whole server** 会放行该服务器及其中的所有频道：显示是谁、大约多少次（按得到回复的次数计，每分钟最多 3 次）、最后一次的时间，以及最后所说内容的开头，其中看起来像配对码的部分会被略去。**let in** 放行他们（`POST .../channel-access/senders`），**dismiss** 则将其遗忘。每个账号保留最近发言的 100 个，保留 30 天。通过其他方式已放行的人（`allow_from`、邀请码、所有者的已连接账号）发送无效代码时不会被列出。
@@ -159,15 +159,15 @@ Agent 的设置页面无需 CLI 即可管理其机器人（**who can reach the b
 <a id="connecting-a-chat-account"></a>
 ## 连接聊天账号
 
-Havn 用户可以自行把自己的 Telegram 账号（或其他聊天应用的账号）连接到自己的 Havn 账号，无需运维者参与。Agent 的所有者应当连接自己用来与其机器人对话的账号：在此之前，机器人会把该账号当作别人来回复（见“放行与连接”）。在 Agent 的设置页面上，**chat apps** > **connect** 会为该 Agent 绑定的每个渠道账号生成一个配对码；配对码只能使用一次，有效期 10 分钟。用户把它发给机器人，或打开旁边显示的链接（它会发送 `/start <code>`）。随后网关会像处理邀请一样放行该发送者，把该发送者关联到生成配对码的 Havn 用户，并回复“Connected to Havn account <name>.”。
+兰亭用户可以自行把自己的 Telegram 账号（或其他聊天应用的账号）连接到自己的兰亭账号，无需运维者参与。Agent 的所有者应当连接自己用来与其机器人对话的账号：在此之前，机器人会把该账号当作别人来回复（见“放行与连接”）。在 Agent 的设置页面上，**chat apps** > **connect** 会为该 Agent 绑定的每个渠道账号生成一个配对码；配对码只能使用一次，有效期 10 分钟。用户把它发给机器人，或打开旁边显示的链接（它会发送 `/start <code>`）。随后网关会像处理邀请一样放行该发送者，把该发送者关联到生成配对码的兰亭用户，并回复“Connected to 兰亭 account <name>.”。
 
-- 拥有该 Agent 的已关联发送者无需列入 `admins` 即可使用管理命令（`/model`、`/approve` 等）；`admins` 保留给没有 Havn 账号的人使用。
+- 拥有该 Agent 的已关联发送者无需列入 `admins` 即可使用管理命令（`/model`、`/approve` 等）；`admins` 保留给没有兰亭账号的人使用。
 - 已关联的发送者无需另一个配对码，即可给同一用户所有 Agent 的机器人发消息。
-- 一个发送者只属于一个用户，一个用户在每个渠道上只有一个发送者：再次关联会替换之前的关联，之前的发送者会失去该用户的配对码所赋予的权限。为已关联到其他用户的发送者生成的配对码会被拒绝（“already connected to another Havn account”）：用户需先给机器人发送 `/disconnect`，无论关联到谁，都会解除该关联（运维者可用 `havn access unlink --channel telegram tg:123` 达到同样效果）。已经能给机器人发消息的发送者，同样通过该链接（`/start <code>`）进行关联；以这种方式发送的普通邀请码会留给其对应的人。
+- 一个发送者只属于一个用户，一个用户在每个渠道上只有一个发送者：再次关联会替换之前的关联，之前的发送者会失去该用户的配对码所赋予的权限。为已关联到其他用户的发送者生成的配对码会被拒绝（“already connected to another 兰亭 account”）：用户需先给机器人发送 `/disconnect`，无论关联到谁，都会解除该关联（运维者可用 `lanting access unlink --channel telegram tg:123` 达到同样效果）。已经能给机器人发消息的发送者，同样通过该链接（`/start <code>`）进行关联；以这种方式发送的普通邀请码会留给其对应的人。
 - 关联可以在任一 Agent 设置页面的 **chat apps** 下列出和删除（`GET` 和 `DELETE /me/channel-links`）。断开连接会收回该用户的配对码赋予该发送者的访问权限；通过其他方式获得的放行（`allow_from`、邀请码）保持不变。
 - 绑定到多个 Agent（`[[bindings]]`）的账号会把消息发给第一个 Agent；只有该 Agent 的所有者能为其生成配对码。
-- 关联是按渠道进行的，因此适配器的发送者 id 必须在该渠道的每个账号上都对应同一个人，Telegram 的用户 id 就是如此。在 Lark 上，发送者是其 `union_id`，它在同一租户的所有自建应用中都对应同一个人（早先的 Lark 适配器给的是按应用区分的 `open_id`）。每条消息都会注明其发送者之前使用的 id，网关会为该账号记下它（以 `channel_sender.alias_noted` 记入审计日志），并保留旧 id 名下已有的内容：旧 id 的放行对新 id 同样有效，反之亦然（Agent 可以给其中任一个发消息），因此旧 id 的聊天、定时任务和正在发送中的回复仍能到达这个人；`allow_from` 或 `admins` 中的旧 id 仍然匹配，网关日志会提示把它替换掉。只有关联会转移到新 id，因为一个用户在每个渠道上只有一个发送者；而且只有当消息所经由的账号认识这个旧 id 时（放行过或拒绝过它，或它在那里用过配对码）才会转移：一个账号无法夺取另一个账号的发送者的关联。每个账号为每个发送者最多保留 4 个旧 id，即最新的几个以及关联被转移的那个。这里信任的是该账号的适配器：令牌泄露的适配器可以把这样的 id 声明为它选定的某个 id 的旧 id，后者随即在该渠道的每个账号上都成为那个人（见[安全模型](security.md#security-model)）。如果新 id 已有关联，则保留它，删除旧 id 的关联。两种情况都以 `channel_link.moved` 记入审计日志，若有关联被删除，还会附带双方的用户。关联转移后，旧 id 的聊天会与新 id 的聊天一起列在 **in chat apps** 下。0.2.17 之前的网关不接受新 id，适配器会给它发送旧 id。回退：重新给出旧 id 的适配器会在原处找到它们的放行和聊天，但已转移的关联在新 id 名下，因此需要重新连接；0.2.17 之前的网关无法打开本版本迁移过的数据库，因此回退到这样的网关意味着要使用更新前所做的备份（`havn restore`），其中没有新 id，而继续给出新 id 的适配器（Lark 适配器一旦有网关接受过新 id 就会如此）会带着网关不认识的发送者连上它：其 README 说明了如何重新给出旧 id。`havn access list` 显示每个发送者关联到了谁。生成配对码、关联和解除关联分别以 `channel_link.code_created`、`channel_link.created` 和 `channel_link.removed` 记入审计日志。
-- 用 `havn invite create` 创建的邀请码照常有效：它们放行发送者，但不把发送者关联到任何人。
+- 关联是按渠道进行的，因此适配器的发送者 id 必须在该渠道的每个账号上都对应同一个人，Telegram 的用户 id 就是如此。在 Lark 上，发送者是其 `union_id`，它在同一租户的所有自建应用中都对应同一个人（早先的 Lark 适配器给的是按应用区分的 `open_id`）。每条消息都会注明其发送者之前使用的 id，网关会为该账号记下它（以 `channel_sender.alias_noted` 记入审计日志），并保留旧 id 名下已有的内容：旧 id 的放行对新 id 同样有效，反之亦然（Agent 可以给其中任一个发消息），因此旧 id 的聊天、定时任务和正在发送中的回复仍能到达这个人；`allow_from` 或 `admins` 中的旧 id 仍然匹配，网关日志会提示把它替换掉。只有关联会转移到新 id，因为一个用户在每个渠道上只有一个发送者；而且只有当消息所经由的账号认识这个旧 id 时（放行过或拒绝过它，或它在那里用过配对码）才会转移：一个账号无法夺取另一个账号的发送者的关联。每个账号为每个发送者最多保留 4 个旧 id，即最新的几个以及关联被转移的那个。这里信任的是该账号的适配器：令牌泄露的适配器可以把这样的 id 声明为它选定的某个 id 的旧 id，后者随即在该渠道的每个账号上都成为那个人（见[安全模型](security.md#security-model)）。如果新 id 已有关联，则保留它，删除旧 id 的关联。两种情况都以 `channel_link.moved` 记入审计日志，若有关联被删除，还会附带双方的用户。关联转移后，旧 id 的聊天会与新 id 的聊天一起列在 **in chat apps** 下。0.2.17 之前的网关不接受新 id，适配器会给它发送旧 id。回退：重新给出旧 id 的适配器会在原处找到它们的放行和聊天，但已转移的关联在新 id 名下，因此需要重新连接；0.2.17 之前的网关无法打开本版本迁移过的数据库，因此回退到这样的网关意味着要使用更新前所做的备份（`lanting restore`），其中没有新 id，而继续给出新 id 的适配器（Lark 适配器一旦有网关接受过新 id 就会如此）会带着网关不认识的发送者连上它：其 README 说明了如何重新给出旧 id。`lanting access list` 显示每个发送者关联到了谁。生成配对码、关联和解除关联分别以 `channel_link.code_created`、`channel_link.created` 和 `channel_link.removed` 记入审计日志。
+- 用 `lanting invite create` 创建的邀请码照常有效：它们放行发送者，但不把发送者关联到任何人。
 
 **Web 聊天中的聊天应用聊天。** 连接之后，用户在该聊天应用中与某个 Agent 的聊天也会列在该 Agent 的 Web 聊天中，位于 **in chat apps** 下，并标注所属应用（`GET /agents/{id}/channel-chats`）；只列出用户本人的聊天，绝不包括其他人与该 Agent 的聊天。这类聊天以只读方式打开：显示其消息，以及 `/retry` 和 `/undo` 留下的版本，可以像在 Web 聊天中一样切换。消息输入框的位置会显示一行说明，指出该聊天存在于应用中并在那里继续，旁边有 **continue on the web**（`POST /agents/{id}/chats/{chat}/move`）。该操作会永久迁移聊天：它成为用户的 Web 聊天之一；如果它是应用当前的聊天，应用的下一条消息会开启一个新聊天；在其中创建的定时任务此后会投递到 Web 聊天；机器人会在应用中说明该聊天已迁移。当聊天中有回复正在进行或等待时，迁移会被拒绝；迁移与应用的消息按顺序处理，因此迁移之后不会有消息落入该聊天。机器人会注明之前已迁移的聊天，以免被误认为当前聊天。迁移以 `chat.moved_to_web` 记入审计日志。Agent 发送的文件只在用户本人的聊天（Web 聊天或已关联的聊天）中列出和下载，不包括它在聊天应用中发给其他人的文件。
 
@@ -179,4 +179,4 @@ id           = "acme-bot"
 bot_username = "acme_bot"    # Telegram 机器人的用户名，用于 https://t.me/acme_bot?start=<code>
 ```
 
-关联成功后的回复可以像其他文本一样设置，用 `{name}` 表示账号名称：在 `[channel_texts.<channel>.<account>]` 下设置 `linked = "已连接到 Havn 账号 {name}。"`。
+关联成功后的回复可以像其他文本一样设置，用 `{name}` 表示账号名称：在 `[channel_texts.<channel>.<account>]` 下设置 `linked = "已连接到兰亭账号 {name}。"`。

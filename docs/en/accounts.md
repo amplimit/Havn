@@ -8,25 +8,25 @@
 Off by default. Turned on, the dashboard asks everyone to sign in with a name and a password, at one address: each person sees their own agents, with their chats, memory, skills and settings, and nobody else's. A company with single sign-on uses [that](#multi-user-mode-behind-an-sso-proxy) instead, where whoever leaves loses access with their company account and a second factor is that system's. A gateway uses one of the two: it does not start with both.
 
 ```sh
-havn login on ada                    # on the gateway's host; or on the dashboard's settings page
-havn user invite bob                 # or on its people page
+lanting login on ada                    # on the gateway's host; or on the dashboard's settings page
+lanting user invite bob                 # or on its people page
 ```
 
-Each prints a link, good once and for 24 hours, by which the person chooses their own password (at least 12 characters). Nobody signs up by themselves, and nobody sees or sets another's password. Whoever forgot theirs gets another link, from the **people** page or with `havn login link bob`; that is also the way back in for the operator. `havn login off` turns it off, signs everyone out and keeps the accounts. All of it holds at once, without a restart.
+Each prints a link, good once and for 24 hours, by which the person chooses their own password (at least 12 characters). Nobody signs up by themselves, and nobody sees or sets another's password. Whoever forgot theirs gets another link, from the **people** page or with `lanting login link bob`; that is also the way back in for the operator. `lanting login off` turns it off, signs everyone out and keeps the accounts. All of it holds at once, without a restart.
 
-**Who may do what.** The gateway's first user, whose agents were there before, is its *operator*: they change on the dashboard what is the whole gateway's (models, media, skills for every agent and the rules on skills, dreaming's defaults, protecting secrets, browsing workspaces, bots' policies), make teams, and add people. `havn user operator bob` names another, `--remove` takes it back. Everyone else has what members have [with `trust_header`](#multi-user-mode-behind-an-sso-proxy): their role's policy holds, which their agents' settings can only narrow, and the gateway's pages are there to read. Where this README says that with `trust_header` only config.toml changes something, the dashboard refuses it to everyone but the operator. Nobody reads another's chats, memory, files or secrets, and the dashboard gives the operator no way to; but who can give someone a link can also use it themselves, so an operator is someone to trust. A link used shows: the person's own password stops working, and the audit log has it. Put people in a [team](policy.md#policy) to share credentials and give them a policy; a team's administrator adds them by the name they sign in with.
+**Who may do what.** The gateway's first user, whose agents were there before, is its *operator*: they change on the dashboard what is the whole gateway's (models, media, skills for every agent and the rules on skills, dreaming's defaults, protecting secrets, browsing workspaces, bots' policies), make teams, and add people. `lanting user operator bob` names another, `--remove` takes it back. Everyone else has what members have [with `trust_header`](#multi-user-mode-behind-an-sso-proxy): their role's policy holds, which their agents' settings can only narrow, and the gateway's pages are there to read. Where this README says that with `trust_header` only config.toml changes something, the dashboard refuses it to everyone but the operator. Nobody reads another's chats, memory, files or secrets, and the dashboard gives the operator no way to; but who can give someone a link can also use it themselves, so an operator is someone to trust. A link used shows: the person's own password stops working, and the audit log has it. Put people in a [team](policy.md#policy) to share credentials and give them a policy; a team's administrator adds them by the name they sign in with.
 
-**Someone who leaves** is disabled, on the people page or with `havn user disable bob`: they are signed out at once, cannot sign in, and their agents stop and do not start. Their scheduled tasks and webhooks do nothing meanwhile. Nothing is deleted, and `havn user enable bob` lets them in again; their agents start when they are next used.
+**Someone who leaves** is disabled, on the people page or with `lanting user disable bob`: they are signed out at once, cannot sign in, and their agents stop and do not start. Their scheduled tasks and webhooks do nothing meanwhile. Nothing is deleted, and `lanting user enable bob` lets them in again; their agents start when they are next used.
 
-**In front of it** there is still a proxy with a certificate, as a password must not cross a network in the clear, an office's neither; the gateway refuses to listen beyond loopback itself. Forward `dashboard_listen` only: `listen`, the port of the CLI, the agents and the channel adapters, asks for no login, so whoever has a shell on the gateway's host can do everything. Add the public address to `allowed_origins` in config.toml, in the line `havn setup` wrote (a key is there once), and pass the `Host` header on:
+**In front of it** there is still a proxy with a certificate, as a password must not cross a network in the clear, an office's neither; the gateway refuses to listen beyond loopback itself. Forward `dashboard_listen` only: `listen`, the port of the CLI, the agents and the channel adapters, asks for no login, so whoever has a shell on the gateway's host can do everything. Add the public address to `allowed_origins` in config.toml, in the line `lanting setup` wrote (a key is there once), and pass the `Host` header on:
 
 ```toml
-allowed_origins = ["http://localhost:3000", "http://127.0.0.1:3000", "https://havn.example.com"]
+allowed_origins = ["http://localhost:3000", "http://127.0.0.1:3000", "https://lanting.example.com"]
 ```
 
 ```
 # Caddy
-havn.example.com {
+lanting.example.com {
     reverse_proxy 127.0.0.1:3000
 }
 ```
@@ -35,7 +35,7 @@ havn.example.com {
 map $http_upgrade $connection_upgrade { default upgrade; '' close; }
 server {
     listen 443 ssl;
-    server_name havn.example.com;
+    server_name lanting.example.com;
     # ssl_certificate …
     client_max_body_size 50m;
     location / {
@@ -49,7 +49,7 @@ server {
 }
 ```
 
-Passwords are kept as Argon2id hashes in the gateway's database. A browser holds a random token in a cookie (`HttpOnly`, `SameSite=Lax`, `Secure` over https) of which the database has a hash; it is signed out after 30 days unused, when its person signs it out (the **account** page lists them), or changes their password on another. After five wrong passwords for a name each further try waits, up to 30 seconds, except on browsers the person signed in on before (a second cookie, `havn_browser`, tells them): someone who keeps guessing keeps no one out of theirs. On a new browser in such a case, a link lets them in. Sign-ins, failed ones, links and changes are in the audit log (`login.*`, `user.*`), those made on the host too, with `on_host`; a try with a name nobody has is in the gateway's log. A [backup](install.md#backup-and-restore) has the accounts with the hashes of their passwords, but no browser's sign-in and no link.
+Passwords are kept as Argon2id hashes in the gateway's database. A browser holds a random token in a cookie (`HttpOnly`, `SameSite=Lax`, `Secure` over https) of which the database has a hash; it is signed out after 30 days unused, when its person signs it out (the **account** page lists them), or changes their password on another. After five wrong passwords for a name each further try waits, up to 30 seconds, except on browsers the person signed in on before (a second cookie, `lanting_browser`, tells them): someone who keeps guessing keeps no one out of theirs. On a new browser in such a case, a link lets them in. Sign-ins, failed ones, links and changes are in the audit log (`login.*`, `user.*`), those made on the host too, with `on_host`; a try with a name nobody has is in the gateway's log. A [backup](install.md#backup-and-restore) has the accounts with the hashes of their passwords, but no browser's sign-in and no link.
 
 <a id="multi-user-mode-behind-an-sso-proxy"></a>
 ## Multi-user mode behind an SSO proxy
@@ -70,11 +70,11 @@ header = "X-Forwarded-Email"
 
 In trust-header (multi-user) mode, and for everyone but the operator with [accounts](#accounts):
 
-- The operator creates teams (`havn team add <name> --admin <user-id>`; with accounts also on the dashboard). Team roles define what each member's agents may do.
+- The operator creates teams (`lanting team add <name> --admin <user-id>`; with accounts also on the dashboard). Team roles define what each member's agents may do.
 - Team admins can set any policy on their team's roles, but for `can_run_wake_checks`, which is the operator's to turn on. Appoint them with care.
 - A per-agent policy override can only narrow the member's role policy.
 
-The gateway reads the user's identity from one header, `trust_header.header` (default `X-User-ID`), and only on connections from an `allowed_proxies` peer. It resolves the value to a havn user in this order:
+The gateway reads the user's identity from one header, `trust_header.header` (default `X-User-ID`), and only on connections from an `allowed_proxies` peer. It resolves the value to a Lanting user in this order:
 
 1. When `match_user_id` is on and the value is an internal user id in canonical form (lowercase, hyphenated): that user. `match_user_id` defaults to on for `X-User-ID` and off for any other header. Turn it on for another header only if users cannot choose their own names at the identity provider, otherwise a user could take another user's internal id as their name.
 2. The user whose external id equals the value. Matching is exact and case-sensitive: `Alice@example.com` and `alice@example.com` are different identities, so provision the value exactly as your proxy emits it. External ids are visible ASCII (inner spaces allowed), without commas, and cannot be UUIDs.
@@ -84,11 +84,11 @@ Anything else gets 403; users are never created on the fly. A request carrying t
 Provision users with the value the proxy will send:
 
 ```sh
-havn user add --external-id alice@example.com --display-name "Alice"   # generates the internal id
-havn user add 0190a3c4-... --display-name "Bob"                         # internal id only (X-User-ID setups)
-havn user list                                                          # id, name, external id
-havn user set-external-id <existing-id> ops@example.com                 # e.g. the single-user bootstrap user
-havn user set-external-id <existing-id> --clear
+lanting user add --external-id alice@example.com --display-name "Alice"   # generates the internal id
+lanting user add 0190a3c4-... --display-name "Bob"                         # internal id only (X-User-ID setups)
+lanting user list                                                          # id, name, external id
+lanting user set-external-id <existing-id> ops@example.com                 # e.g. the single-user bootstrap user
+lanting user set-external-id <existing-id> --clear
 ```
 
 Point the SSO proxy at `dashboard_listen`. Its `/api` is the same API as `listen`, under the same rule: the identity header is read only from an `allowed_proxies` peer, so with the proxy on the gateway host `allowed_proxies = ["127.0.0.1/32"]` covers it. Route the UI, `/api` and `/ws` through the SSO proxy, without unauthenticated paths: a path the proxy skips would pass through whatever header the client sent. The web chat's WebSocket is accepted from the page's own origin (its scheme and `Host`) or from one in `allowed_origins`, so have the proxy pass the `Host` header on (oauth2-proxy does by default, nginx with `proxy_set_header Host $host`), or list the dashboard's public origin there.
@@ -102,7 +102,7 @@ oauth2-proxy \
   --http-address=127.0.0.1:4180 \
   --upstream=http://127.0.0.1:3000/ \
   --provider=oidc --oidc-issuer-url=https://sso.example.com \
-  --client-id=havn --client-secret-file=/etc/oauth2-proxy/client-secret \
+  --client-id=lanting --client-secret-file=/etc/oauth2-proxy/client-secret \
   --cookie-secret-file=/etc/oauth2-proxy/cookie-secret \
   --email-domain=example.com \
   --pass-user-headers=true
@@ -119,7 +119,7 @@ header = "X-Forwarded-Email"
 ```
 
 ```sh
-havn user add --external-id alice@example.com --display-name "Alice"
+lanting user add --external-id alice@example.com --display-name "Alice"
 ```
 
 `X-Forwarded-User` carries the OIDC `sub` claim. Many providers (Keycloak, Authentik) use a UUID there, which cannot be an external id, so key users on the email. When oauth2-proxy runs as an nginx `auth_request` endpoint instead of in front of the dashboard, start it with `--set-xauthrequest` and copy its `X-Auth-Request-Email` response header into the forwarded request as in the next recipe.
@@ -165,7 +165,7 @@ header = "Remote-User"
 ```
 
 ```sh
-havn user add --external-id alice --display-name "Alice"   # the Authelia username
+lanting user add --external-id alice --display-name "Alice"   # the Authelia username
 ```
 
-The same pattern works for any other proxy that replaces a header with the authenticated user's name. With Cloudflare Access, use `header = "Cf-Access-Authenticated-User-Email"` and set `allowed_proxies` to the address `cloudflared` connects from. havn does not check the `Cf-Access-Jwt-Assertion` token, so the origin must be reachable only through `cloudflared`, and an Access bypass policy forwards requests nobody has authenticated.
+The same pattern works for any other proxy that replaces a header with the authenticated user's name. With Cloudflare Access, use `header = "Cf-Access-Authenticated-User-Email"` and set `allowed_proxies` to the address `cloudflared` connects from. Lanting does not check the `Cf-Access-Jwt-Assertion` token, so the origin must be reachable only through `cloudflared`, and an Access bypass policy forwards requests nobody has authenticated.

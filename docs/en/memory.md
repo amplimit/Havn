@@ -70,6 +70,6 @@ A dreaming pass reads what the agent knows about its owner against the owner's o
 - **Hooks.** An approved edit is written by the runtime, not by a tool call, so the agent's [hooks](policy.md#tool-hooks) do not apply to it.
 
 **Reports**
-- Each pass writes a report to `.havn/dreaming/` in the workspace. The newest 30 are kept.
+- Each pass writes a report to `.lanting/dreaming/` in the workspace. The newest 30 are kept.
 - The report lists each change with the entries it replaced, which `POST /agents/{id}/memory/{key}/undo` takes. The agent's settings page lists the last pass's changes, each with an undo button (`GET /agents/{id}/dreaming` gives them as `last_changes`); undo a key's newer change first. An entry brought back that way counts as the owner's and is left alone afterwards. A fact marked as only inferred is told again by saving it on the memory page. `GET` also gives the proposals waiting, as `proposals`.
 - A pass's page edits are in the report and in `last_page_changes`. To undo one, open the page on the memory page, use **edit from this version** on its earlier version, and save. The page then counts as the owner's, and passes leave it alone until the agent writes it again.

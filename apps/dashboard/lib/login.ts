@@ -8,7 +8,7 @@ export function isOutside(pathname: string | null): boolean {
 /** Whether `res` is the gateway's word that nobody is signed in here (any
  *  more), and not that of a proxy in front: the browser then goes to sign in. */
 export function signedOut(res: Response): boolean {
-  const out = res.status === 401 && res.headers.has("x-havn-login");
+  const out = res.status === 401 && res.headers.has("x-lanting-login");
   if (out) toLogin();
   return out;
 }

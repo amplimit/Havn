@@ -15,7 +15,7 @@ export function LoginCard({ title, children }: { title: string; children: React.
       <section className="card w-full max-w-sm px-6 py-8" aria-labelledby="login-title">
         {/* eslint-disable-next-line no-restricted-syntax -- the product's name */}
         <p className="mb-6" style={{ color: "var(--color-deep-navy)", fontWeight: 600, fontSize: 22 }}>
-          havn
+          lanting
         </p>
         <h1 id="login-title" className="display-h3 mb-4">
           {title}

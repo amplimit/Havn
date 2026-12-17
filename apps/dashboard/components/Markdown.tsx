@@ -31,7 +31,7 @@ import "katex/dist/katex.min.css";
 
 /** Where a `[[slug]]` of a topic page links (issue #337). */
 const PAGE_LINK = "#page=";
-/** `[[slug]]`, by the store's slug rule (`check_slug` in havn-db). */
+/** `[[slug]]`, by the store's slug rule (`check_slug` in lanting-db). */
 const SLUG_LINK = /\[\[([a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?)\]\]/g;
 
 type MdNode = { type: string; value?: string; url?: string; children?: MdNode[] };

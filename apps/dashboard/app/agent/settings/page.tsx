@@ -1636,7 +1636,7 @@ function BotAccess({ agentId }: { agentId: string }) {
 }
 
 /**
- * Connect the caller's chat-app accounts (Telegram, ...) to their Havn
+ * Connect the caller's chat-app accounts (Telegram, ...) to their Lanting
  * account through this agent's bots, and see or remove those links.
  */
 function ChannelPairing({ agentId }: { agentId: string }) {
@@ -3899,7 +3899,7 @@ function McpEditor({ agentId }: { agentId: string }) {
                     label={t("mcp.binaryLabel")}
                     hint={
                       view.available_binaries.length === 0
-                        ? t("mcp.binaryNone", { path: "/usr/share/havn/mcp-servers/<name>" })
+                        ? t("mcp.binaryNone", { path: "/usr/share/lanting/mcp-servers/<name>" })
                         : t("mcp.binaryHint")
                     }
                   >
