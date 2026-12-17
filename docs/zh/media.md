@@ -16,7 +16,7 @@
 kind        = "endpoint"                   # 兼容 OpenAI 的 /audio/transcriptions 接口
 base_url    = "https://api.openai.com/v1"  # 默认值；也可以是 Groq、本地 whisper.cpp 服务器等
 model       = "gpt-4o-mini-transcribe"     # 默认值
-api_key_env = "OPENAI_API_KEY"             # 默认值：存放密钥的环境变量，位于网关的环境中（/etc/havn/havn.env）
+api_key_env = "OPENAI_API_KEY"             # 默认值：存放密钥的环境变量，位于网关的环境中（/etc/lanting/lanting.env）
 
 # 或者：使用 [[llm.models]] 中一个接受音频的模型来转写，使用 Agent
 # 所有者的凭据，并受 Agent 的策略和预算约束
@@ -53,4 +53,4 @@ per_day = 20                                        # 默认值：一个 Agent �
 
 提供方可以是 `openrouter`、`openai` 或 `gemini`，使用 Agent 所有者的凭据；也可以是 `api = "openai"` 且提供 `/images/generations` 的 `[llm.endpoints]` 服务器，例如 LocalAI、SGLang 或 vLLM-Omni；要修改图片，它还须支持以 `image[]` 携带图片的 `/images/edits`，并非所有服务器都支持。该模型不回复聊天，因此不必列在 `[[llm.models]]` 中；策略的 `allowed_models` 若列出了模型，则也须列出它。图片按张计价，token 预算难以反映，因此一个 Agent 每天最多生成 `per_day` 张，同一用户的各 Agent 一次只生成一张，用量页面也会单独计数。提供方报告的一张图片所用的 token 计入 Agent 的每日 token 预算和凭据的上限。提供方因内容、请求或凭据而拒绝的，不计为一张图片；因其他原因没有得到的（超过 280 秒、代理放弃等待、应答中没有图片）则计入，因为可能已经产生费用。每张图片都以 `image.generated` 记入审计日志，附带其路径，但不包括描述。策略权限 `can_generate_images`（Agent 设置页面上的 "make pictures"）可移除该工具，在多用户模式下角色也可以禁止它；未设置它的策略沿用 `can_transcribe` 的值，若后者也未设置，则沿用 `can_fetch_web` 的值。针对 `file_read` 的规则适用于它所修改的图片；在他人的对话中，它在运行前等待所有者。图片凭该工具自己的许可发送到对话中，即使那里禁用了 `send_file`；停止回复不会停止正在生成的图片。此配置节无需重启即可生效；在添加它之前启动的 Agent，会在下次启动时获得该工具。
 
-Dashboard 的**媒体**页面显示 `[images]`、`[transcription]` 和 `[video]`，把它们写入 config.toml（文件的其余部分保持不变），可以移除其中一个，也可以用你的凭据各试一次（转写服务则使用网关的密钥）：一张小图片、一秒钟的提示音、两秒钟的红色视频。它不会写入以 `HAVN_` 开头的 `api_key_env`，那些变量属于网关自己。启用 `trust_header` 时它只显示这些配置，且不显示转写服务的地址和变量名，因为它们属于运维者。其背后的接口是 `GET /settings/media`、`PUT /settings/media/{images|transcription|video}` 加上 `{"version": ..., "set": {...} | null}`（审计为 `settings.media.changed`），以及 `POST /settings/media/{...}/check` 加上 `{"version": ...}`。
+Dashboard 的**媒体**页面显示 `[images]`、`[transcription]` 和 `[video]`，把它们写入 config.toml（文件的其余部分保持不变），可以移除其中一个，也可以用你的凭据各试一次（转写服务则使用网关的密钥）：一张小图片、一秒钟的提示音、两秒钟的红色视频。它不会写入以 `LANTING_` 开头的 `api_key_env`，那些变量属于网关自己。启用 `trust_header` 时它只显示这些配置，且不显示转写服务的地址和变量名，因为它们属于运维者。其背后的接口是 `GET /settings/media`、`PUT /settings/media/{images|transcription|video}` 加上 `{"version": ..., "set": {...} | null}`（审计为 `settings.media.changed`），以及 `POST /settings/media/{...}/check` 加上 `{"version": ...}`。

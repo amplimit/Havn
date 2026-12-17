@@ -6,8 +6,8 @@ const credentials = {
   yours:
     "Keys here are yours: only your agents use them. To share a key, a team admin adds it on the team's credentials page under <link>teams</link>; then every member's personal agents, and the team's agents, can use it.",
   encryptedTitle:
-    "Stored as age-encrypted ciphertext. The gateway needs HAVN_AGE_KEY in its environment to decrypt at use time; a stolen DB file alone is useless without the key.",
-  encrypted: "keys are encrypted at rest with age (HAVN_AGE_KEY)",
+    "Stored as age-encrypted ciphertext. The gateway needs LANTING_AGE_KEY in its environment to decrypt at use time; a stolen DB file alone is useless without the key.",
+  encrypted: "keys are encrypted at rest with age (LANTING_AGE_KEY)",
   add: {
     title: "add a key",
     provider: "provider",

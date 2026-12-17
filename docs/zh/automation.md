@@ -25,8 +25,8 @@
 
 Webhook 是一个地址，供其他系统（告警、CI 构建、表单、GitHub）调用，让 Agent 根据其发送的内容采取行动。Agent 所有者在其设置页（**webhooks**；`POST /agents/{id}/webhooks`，携带 `name`、`instructions` 和 `deliver`）创建 Webhook，每个 Agent 最多 20 个：每个 Webhook 有一个 id 和一个密钥，密钥只显示一次。调用地址为网关 `listen` 地址上的 `POST /hooks/<id>`，因此若调用方在主机之外，请将该路径置于反向代理之后；与 API 不同，它不限于主机自身的名称。调用须以下列方式之一携带密钥，按以下顺序检查（以最先出现的一种为准），否则返回 401；Webhook 不存在时同样返回 401：
 
-- `Authorization: Bearer <secret>`（若代理设置了自己的 `Authorization`，其余方式将不可见），或 `X-Havn-Token: <secret>`；
-- `X-Hub-Signature-256: sha256=<hex>`（即 GitHub 的发送方式，在 GitHub 中将该密钥设为 Webhook 的 secret），或 `X-Havn-Signature-256`：以密钥对请求体计算的 HMAC-SHA256。
+- `Authorization: Bearer <secret>`（若代理设置了自己的 `Authorization`，其余方式将不可见），或 `X-Lanting-Token: <secret>`；
+- `X-Hub-Signature-256: sha256=<hex>`（即 GitHub 的发送方式，在 GitHub 中将该密钥设为 Webhook 的 secret），或 `X-Lanting-Signature-256`：以密钥对请求体计算的 HMAC-SHA256。
 
 请求体为文本（UTF-8，最大 256 KB，超出返回 413；Agent 获得前 32,000 个字符），类型不限：JSON、表单、一行纯文本均可。每个 Webhook 每分钟接受 30 次调用；超出返回 429。网关重启期间，调用返回 503。调用通过校验后返回 202 及其 `run_id`；随后 Agent（未运行时会被启动）在全新的上下文中处理它，使用子 Agent 的工具回合上限和 `cron` 上下文的工具，但没有 `schedule`、`set_timezone`、子 Agent 或向其他 Agent 提问的能力（来自外部的内容不应在调用结束后继续存留，也不应在之后以所有者身份运行）；Agent 会被告知所有者要求它如何处理调用（`instructions`），并以标记为外部来源的 JSON 字符串形式获得调用携带的内容。调用携带的内容被视为来自所有者以外的人（参见[他人对话中的工具](chats.md#tools-in-other-peoples-conversations)）：读取类工具返回的内容（包括 `memory_search`）以及执行操作的调用需等待所有者批准——所有者会在其与该 Agent 每个机器人的聊天中以及 Web 聊天中被询问，并被告知在那里选择"始终"将对该 Webhook 之后的所有调用生效；所有者保存的事实不会提供给它，也不会有任何内容存入记忆。同一个 Webhook 的调用逐个处理，最多 5 个排队等待（超出的会被丢弃，其聊天中会说明），一个 Agent 最多同时处理 4 个 Webhook 调用，其余的等待。等待所有者批准的调用在此期间保留其排队位置（审批最多等待 10 分钟）。
 
@@ -44,4 +44,4 @@ Webhook 是一个地址，供其他系统（告警、CI 构建、表单、GitHub
 
 Cron 任务（`POST /agents/{id}/cron`）也可以按某个时区的日历时间运行，使用五段式 cron 表达式或文字描述：`{"cron": "0 8 * * 1-5"}`，或 `{"every": "daily 08:00"}`（还有 `weekdays`、`weekends`、`weekly mon 10:00`、`monthly 1 09:00`、`hourly :15`）。时区为给定的 `timezone`，否则为任务创建时所有者的时区；任务会一直保留该时区。夏令时切换前后时间保持为本地时间：被切换跳过的时间会在切换后立即运行，被重复的时间只运行一次。网关停机期间到期的任务会在恢复后运行一次；此前错过的其他运行会被跳过。Agent 的 `set_timezone` 调用会记入审计日志 `user.timezone.updated`，每个用户每分钟最多 3 次；子 Agent 和跨 Agent 查询不提供该工具。
 
-Cron 任务可以带有 `wake_check` 脚本。它以专用的 `havn-wakecheck` 用户（由 `install.sh` 创建；网关须以 root 运行才能切换到该用户）在主机上运行，环境变量精简到最少。没有该用户时会跳过脚本，任务总是被唤醒。由于它在主机上运行，需要权限 `can_run_wake_checks`：对[运维者](accounts.md#accounts)自己的 Agent（单用户网关上就是你的）默认开启，除非该 Agent 的策略将其关闭；对其他人默认关闭，直到运维者在某个角色中开启它（`havn role set-policy`）。只应为可以把主机托付给他们的人开启，其中也包括该团队的管理员，因为由他们决定谁拥有这个角色。创建任务时以及每次运行脚本前都会检查该权限；没有权限时，任务按没有脚本的方式运行。
+Cron 任务可以带有 `wake_check` 脚本。它以专用的 `lanting-wakecheck` 用户（由 `install.sh` 创建；网关须以 root 运行才能切换到该用户）在主机上运行，环境变量精简到最少。没有该用户时会跳过脚本，任务总是被唤醒。由于它在主机上运行，需要权限 `can_run_wake_checks`：对[运维者](accounts.md#accounts)自己的 Agent（单用户网关上就是你的）默认开启，除非该 Agent 的策略将其关闭；对其他人默认关闭，直到运维者在某个角色中开启它（`lanting role set-policy`）。只应为可以把主机托付给他们的人开启，其中也包括该团队的管理员，因为由他们决定谁拥有这个角色。创建任务时以及每次运行脚本前都会检查该权限；没有权限时，任务按没有脚本的方式运行。

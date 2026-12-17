@@ -4,7 +4,7 @@
  * The language the dashboard is in (issue #423): each user's own, kept on
  * the gateway (`/me`, `PUT /me/language`) so it follows them, and in this
  * browser so a reload shows it at once. Until they choose, the browser's.
- * Apart from an agent's `config.language`, which sets what Havn writes for
+ * Apart from an agent's `config.language`, which sets what Lanting writes for
  * the agent.
  */
 

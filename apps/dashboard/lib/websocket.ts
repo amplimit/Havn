@@ -6,7 +6,7 @@
  * it), so the same code works through an SSH tunnel or behind a reverse
  * proxy.
  *
- * `NEXT_PUBLIC_HAVN_GATEWAY_WS` overrides for the rare case where you
+ * `NEXT_PUBLIC_LANTING_GATEWAY_WS` overrides for the rare case where you
  * want the browser to bypass the dashboard and hit the gateway
  * directly (e.g. a separate reverse proxy already exposes the
  * gateway under its own DNS name).
@@ -35,7 +35,7 @@ export type ChatHandle = {
 };
 
 function resolveGatewayUrl(): string {
-  const override = process.env.NEXT_PUBLIC_HAVN_GATEWAY_WS;
+  const override = process.env.NEXT_PUBLIC_LANTING_GATEWAY_WS;
   if (override) return override;
   if (typeof window !== "undefined" && window.location.host) {
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";

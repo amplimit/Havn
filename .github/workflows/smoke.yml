@@ -27,7 +27,7 @@ jobs:
       - uses: actions/checkout@v4
 
       # rust-toolchain.toml is the single toolchain source; install.sh skips its
-      # own rustup step when HAVN_SKIP_RUSTUP=1.
+      # own rustup step when LANTING_SKIP_RUSTUP=1.
       - run: rustup toolchain install
 
       # Cache the cargo registry + git index + target/ so re-runs measure the
@@ -45,24 +45,24 @@ jobs:
           # Use a debug build for CI — install.sh defaults to release, which
           # in cold-cache CI has historically pushed against the SLO ceiling.
           # Production keeps release.
-          HAVN_PROFILE: debug
-          HAVN_SKIP_RUSTUP: '1'
+          LANTING_PROFILE: debug
+          LANTING_SKIP_RUSTUP: '1'
           # CI runners aren't root; skip the system-user creation.
-          HAVN_SKIP_USER: '1'
+          LANTING_SKIP_USER: '1'
           # GitHub-hosted runners disable unprivileged user namespaces, which
           # would otherwise make NamespaceSpawner fail at spawn time. Force
           # the subprocess fallback so the smoke validates the install path
           # rather than the kernel-isolation primitives (those are covered
           # by spawner unit tests and a separate `cargo test` job).
-          HAVN_SPAWNER: subprocess
-          HAVN_SMOKE_EXPECT_SPAWNER: subprocess
+          LANTING_SPAWNER: subprocess
+          LANTING_SMOKE_EXPECT_SPAWNER: subprocess
 
       - name: upload gateway log on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: gateway-log
-          path: ${{ runner.temp }}/havn-gateway.log
+          path: ${{ runner.temp }}/lanting-gateway.log
           if-no-files-found: ignore
 
   namespace-isolation:
@@ -85,21 +85,21 @@ jobs:
       # (as install.sh arranges), not under the 0750 runner home.
       - name: install binaries
         run: |
-          sudo install -m 0755 target/debug/havn target/debug/havn-gateway \
-            target/debug/havn-runtime target/debug/havn-init /usr/local/bin/
+          sudo install -m 0755 target/debug/lanting target/debug/lanting-gateway \
+            target/debug/lanting-runtime target/debug/lanting-init /usr/local/bin/
       # The real NamespaceSpawner needs cgroup v2 write access, which on a
       # systemd host means running the gateway as root.
       - name: run smoke test as root with NamespaceSpawner
         run: |
           sudo env RUNNER_TEMP="$RUNNER_TEMP" \
-            HAVN_SKIP_INSTALL=1 \
-            HAVN_SMOKE_EXPECT_SPAWNER=namespace \
+            LANTING_SKIP_INSTALL=1 \
+            LANTING_SMOKE_EXPECT_SPAWNER=namespace \
             ./scripts/smoke.sh
       # The misbehaving-agent tests run unprivileged in ci.yml; the one that
       # needs the agent's cgroup to identify it runs here, as root.
       - name: misbehaving agent under NamespaceSpawner
         run: |
-          exe="$(cargo test -p havn-gateway --test misbehaving_agent --no-run --message-format=json \
+          exe="$(cargo test -p lanting-gateway --test misbehaving_agent --no-run --message-format=json \
             | jq -r 'select(.reason == "compiler-artifact" and .profile.test and .target.name == "misbehaving_agent") | .executable')"
           [ -x "$exe" ] || { echo "::error::misbehaving_agent test binary not found"; exit 1; }
           sudo "$exe" --ignored --test-threads=1 --nocapture
@@ -108,7 +108,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: gateway-log-namespace
-          path: ${{ runner.temp }}/havn-gateway.log
+          path: ${{ runner.temp }}/lanting-gateway.log
           if-no-files-found: ignore
 
   namespace-isolation-musl:
@@ -137,24 +137,24 @@ jobs:
       - name: install binaries
         run: |
           d=target/x86_64-unknown-linux-musl/debug
-          sudo install -m 0755 "$d/havn" "$d/havn-gateway" "$d/havn-runtime" "$d/havn-init" \
+          sudo install -m 0755 "$d/lanting" "$d/lanting-gateway" "$d/lanting-runtime" "$d/lanting-init" \
             /usr/local/bin/
       - name: run smoke test as root with NamespaceSpawner
         run: |
           sudo env RUNNER_TEMP="$RUNNER_TEMP" \
-            HAVN_SKIP_INSTALL=1 \
-            HAVN_SMOKE_EXPECT_SPAWNER=namespace \
+            LANTING_SKIP_INSTALL=1 \
+            LANTING_SMOKE_EXPECT_SPAWNER=namespace \
             ./scripts/smoke.sh
       - name: upload gateway log on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: gateway-log-namespace-musl
-          path: ${{ runner.temp }}/havn-gateway.log
+          path: ${{ runner.temp }}/lanting-gateway.log
           if-no-files-found: ignore
 
   readme-deploy:
-    # Install, set up and start havn and the dashboard with the commands in
+    # Install, set up and start lanting and the dashboard with the commands in
     # README.md (building this checkout instead of downloading a release),
     # then chat with an agent through the dashboard in a headless browser.
     # A mock provider stands in for the LLM API: CI has no key.
@@ -190,8 +190,8 @@ jobs:
         env:
           # Debug build for CI time, as in the smoke job; the README's
           # commands are otherwise followed as written.
-          HAVN_PROFILE: debug
-          HAVN_SKIP_RUSTUP: '1'
+          LANTING_PROFILE: debug
+          LANTING_SKIP_RUSTUP: '1'
           PLAYWRIGHT_DIR: ${{ runner.temp }}/playwright
       - name: upload dashboard screenshots
         if: always()

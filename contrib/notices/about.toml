@@ -1,4 +1,4 @@
-# cargo-about: the licences of the crates Havn's release binaries are built
+# cargo-about: the licences of the crates Lanting's release binaries are built
 # from, for THIRD-PARTY-NOTICES.txt in each release tarball. `accepted` is
 # deny.toml's [licenses] allow list: notices.mjs fails the release build
 # when they differ. A crate under any other licence fails it too.
@@ -63,28 +63,28 @@ path = "assets/LICENSE.txt"
 license = "BSD-3-Clause"
 checksum = "742665db9c8e1bc72603c6d319ca3e90b83bd6d95202f0cd4ef11068a07a9c29"
 
-# Havn's own crates, AGPL-3.0-only (issue #369): accepted for them by
+# Lanting's own crates, AGPL-3.0-only (issue #369): accepted for them by
 # name, as deny.toml's exceptions, not in `accepted`.
-[havn-cli]
+[lanting-cli]
 accepted = ["AGPL-3.0-only"]
 
-[havn-core]
+[lanting-core]
 accepted = ["AGPL-3.0-only"]
 
-[havn-db]
+[lanting-db]
 accepted = ["AGPL-3.0-only"]
 
-[havn-gateway]
+[lanting-gateway]
 accepted = ["AGPL-3.0-only"]
 
-[havn-init]
+[lanting-init]
 accepted = ["AGPL-3.0-only"]
 
-[havn-proto]
+[lanting-proto]
 accepted = ["AGPL-3.0-only"]
 
-[havn-runtime]
+[lanting-runtime]
 accepted = ["AGPL-3.0-only"]
 
-[havn-spawner]
+[lanting-spawner]
 accepted = ["AGPL-3.0-only"]

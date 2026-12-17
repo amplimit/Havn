@@ -2,7 +2,7 @@
  * Development server (`npm run dev`). A release has no Node process: the
  * gateway serves the exported dashboard itself, with `/api` and `/ws`.
  * This runs `next dev` and proxies `/api/*` (HTTP) and `/ws/*`
- * (WebSocket) to the gateway at `HAVN_GATEWAY_URL`, filtering identity
+ * (WebSocket) to the gateway at `LANTING_GATEWAY_URL`, filtering identity
  * headers as below.
  *
  * It reaches the gateway's `listen`, which asks for no login, the dashboard's
@@ -10,11 +10,11 @@
  * authenticating proxy in front of it
  * sets the identity header. Its name comes from the gateway
  * (`GET /auth/info`, the gateway's `trust_header.header`), so the two can
- * never disagree; HAVN_DASHBOARD_IDENTITY_HEADER, when set, must match it.
+ * never disagree; LANTING_DASHBOARD_IDENTITY_HEADER, when set, must match it.
  * That header is forwarded only from the peers listed in
- * HAVN_DASHBOARD_TRUSTED_PROXIES; other common identity headers are
+ * LANTING_DASHBOARD_TRUSTED_PROXIES; other common identity headers are
  * dropped from every peer, as is every name the gateway reported before.
- * Each forwarded request carries `x-havn-identity-header` naming the
+ * Each forwarded request carries `x-lanting-identity-header` naming the
  * header it was filtered for; the gateway refuses it when that is not
  * its own (after a rename, until the next refresh). Until the gateway has
  * reported the name, /api and /ws requests are refused.
@@ -33,26 +33,26 @@ import next from "next";
 const PORT = Number(process.env.PORT ?? 3000);
 // Not HOSTNAME: shells and containers often export it as the machine
 // name, which would bind the dashboard to a network interface.
-// `||`, not `??`: an empty value (e.g. `Environment=HAVN_DASHBOARD_HOST=`)
+// `||`, not `??`: an empty value (e.g. `Environment=LANTING_DASHBOARD_HOST=`)
 // would otherwise make Node listen on every interface.
-const HOST = process.env.HAVN_DASHBOARD_HOST || "127.0.0.1";
-const TRUSTED_PROXIES = (process.env.HAVN_DASHBOARD_TRUSTED_PROXIES ?? "")
+const HOST = process.env.LANTING_DASHBOARD_HOST || "127.0.0.1";
+const TRUSTED_PROXIES = (process.env.LANTING_DASHBOARD_TRUSTED_PROXIES ?? "")
   .split(",")
   .map((entry) => entry.trim())
   .filter(Boolean);
 const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9a-z-]+$/;
 const EXPECTED_IDENTITY_HEADER =
-  process.env.HAVN_DASHBOARD_IDENTITY_HEADER?.trim().toLowerCase() || null;
+  process.env.LANTING_DASHBOARD_IDENTITY_HEADER?.trim().toLowerCase() || null;
 if (EXPECTED_IDENTITY_HEADER !== null && !HEADER_NAME.test(EXPECTED_IDENTITY_HEADER)) {
   console.error(
-    `HAVN_DASHBOARD_IDENTITY_HEADER is not a valid header name (got ${EXPECTED_IDENTITY_HEADER})`,
+    `LANTING_DASHBOARD_IDENTITY_HEADER is not a valid header name (got ${EXPECTED_IDENTITY_HEADER})`,
   );
   process.exit(1);
 }
 const IDENTITY_REFRESH_MS = 10_000;
-const FILTERED_FOR_HEADER = "x-havn-identity-header";
+const FILTERED_FOR_HEADER = "x-lanting-identity-header";
 const MAX_UPGRADE_RESPONSE_HEAD = 16 * 1024;
-const GATEWAY = process.env.HAVN_GATEWAY_URL ?? "http://127.0.0.1:8080";
+const GATEWAY = process.env.LANTING_GATEWAY_URL ?? "http://127.0.0.1:8080";
 const WS_PREFIX = "/ws/";
 const API_PREFIX = "/api/";
 const HOP_BY_HOP = new Set([
@@ -83,7 +83,7 @@ function parseGatewayUrl(raw) {
     !url.username &&
     !url.password;
   if (!plain) {
-    console.error(`HAVN_GATEWAY_URL must be http://host:port with nothing else (got ${raw})`);
+    console.error(`LANTING_GATEWAY_URL must be http://host:port with nothing else (got ${raw})`);
     process.exit(1);
   }
   return url;
@@ -102,7 +102,7 @@ function peerAddress(req) {
   return addr.startsWith("::ffff:") ? addr.slice("::ffff:".length) : addr;
 }
 
-// Only an authenticating proxy listed in HAVN_DASHBOARD_TRUSTED_PROXIES
+// Only an authenticating proxy listed in LANTING_DASHBOARD_TRUSTED_PROXIES
 // may tell the gateway who the user is.
 function mayAssertIdentity(req) {
   return TRUSTED_PROXIES.includes(peerAddress(req));
@@ -154,8 +154,8 @@ function learnIdentityHeader() {
     .then((name) => {
       if (EXPECTED_IDENTITY_HEADER !== null && name !== EXPECTED_IDENTITY_HEADER) {
         console.error(
-          `HAVN_DASHBOARD_IDENTITY_HEADER is ${EXPECTED_IDENTITY_HEADER} but the gateway reads ` +
-            `${name} (trust_header.header); make them equal or unset HAVN_DASHBOARD_IDENTITY_HEADER`,
+          `LANTING_DASHBOARD_IDENTITY_HEADER is ${EXPECTED_IDENTITY_HEADER} but the gateway reads ` +
+            `${name} (trust_header.header); make them equal or unset LANTING_DASHBOARD_IDENTITY_HEADER`,
         );
         process.exit(1);
       }
@@ -377,7 +377,7 @@ await learnIdentityHeader();
 setInterval(learnIdentityHeader, IDENTITY_REFRESH_MS).unref();
 
 server.listen(PORT, HOST, () => {
-  console.log(`havn dashboard listening on http://${HOST}:${PORT}`);
+  console.log(`lanting dashboard listening on http://${HOST}:${PORT}`);
   console.log(
     `  identity header accepted from: ${TRUSTED_PROXIES.length ? TRUSTED_PROXIES.join(", ") : "nobody"}`,
   );

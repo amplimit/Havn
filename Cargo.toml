@@ -1,14 +1,14 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/havn-core",
-    "crates/havn-proto",
-    "crates/havn-spawner",
-    "crates/havn-db",
-    "crates/havn-gateway",
-    "crates/havn-runtime",
-    "crates/havn-cli",
-    "crates/havn-init",
+    "crates/lanting-core",
+    "crates/lanting-proto",
+    "crates/lanting-spawner",
+    "crates/lanting-db",
+    "crates/lanting-gateway",
+    "crates/lanting-runtime",
+    "crates/lanting-cli",
+    "crates/lanting-init",
 ]
 
 [workspace.package]
@@ -16,15 +16,15 @@ version = "0.3.8"
 edition = "2024"
 rust-version = "1.100"
 license = "AGPL-3.0-only"
-repository = "https://github.com/amplimit/havn"
+repository = "https://github.com/amplimit/lanting"
 authors = ["Amplimit <oss@amplimit.com>"]
 
 [workspace.dependencies]
 # Internal crates — path locally, version when published.
-havn-core = { path = "crates/havn-core", version = "0.3.8" }
-havn-proto = { path = "crates/havn-proto", version = "0.3.8" }
-havn-spawner = { path = "crates/havn-spawner", version = "0.3.8" }
-havn-db = { path = "crates/havn-db", version = "0.3.8" }
+lanting-core = { path = "crates/lanting-core", version = "0.3.8" }
+lanting-proto = { path = "crates/lanting-proto", version = "0.3.8" }
+lanting-spawner = { path = "crates/lanting-spawner", version = "0.3.8" }
+lanting-db = { path = "crates/lanting-db", version = "0.3.8" }
 
 # Async runtime
 tokio = { version = "1.52", features = ["macros", "rt-multi-thread", "net", "io-util", "signal", "sync", "time", "fs", "process"] }
@@ -65,7 +65,7 @@ jiff = { version = "1.0.3", default-features = false, features = ["std", "tzdb-b
 # CLI
 clap = { version = "4", features = ["derive", "env"] }
 
-# Database (SQLite only — see project_havn_scope memory).
+# Database (SQLite only — see project_lanting_scope memory).
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros", "chrono", "uuid", "json"] }
 # Not used directly: a floor under the SQLite that sqlx bundles, which is
 # RUSTSEC-2026-0459 below 0.39 and which sqlx 0.9 alone would allow.
@@ -100,7 +100,7 @@ pdf-extract = "0.12"
 calamine = { version = "0.39", default-features = false, features = ["dates"] }
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 quick-xml = "0.42"
-# `havn backup` archives (issue #163).
+# `lanting backup` archives (issue #163).
 tar = { version = "0.4", default-features = false }
 flate2 = "1"
 encoding_rs = "0.8"
@@ -126,12 +126,12 @@ arc-swap = "1"
 serde_norway = "0.9"
 
 # PreToolUse hook patterns — regex denies from the policy (`hooks`) and
-# workspace/.havn/hooks.yaml; havn-core validates them, the runtime
+# workspace/.lanting/hooks.yaml; lanting-core validates them, the runtime
 # checks them before tool dispatch.
 regex = "1"
 
 # Credential encryption-at-rest. Symmetric passphrase
-# mode (scrypt-based); operator owns the lifecycle of HAVN_AGE_KEY env.
+# mode (scrypt-based); operator owns the lifecycle of LANTING_AGE_KEY env.
 # rust-age library, NOT the rage CLI.
 age = "0.13"
 secrecy = "0.10"
@@ -140,7 +140,7 @@ secrecy = "0.10"
 # spawns operator-installed MCP server binaries as child processes, and
 # connects to remote servers over Streamable HTTP through the agent's
 # egress (issue #234); the gateway runs their OAuth (`auth`, in its own
-# Cargo.toml). Server variants stay off: havn agents only consume MCP.
+# Cargo.toml). Server variants stay off: lanting agents only consume MCP.
 rmcp = { version = "3.11", default-features = false, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest", "macros"] }
 # Server-sent events of the older HTTP+SSE MCP transport, which rmcp no
 # longer has a client for (the parser rmcp uses itself).

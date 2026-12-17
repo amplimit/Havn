@@ -8,7 +8,7 @@
 import { LANGUAGES, type Language } from "@/messages";
 
 /** Where this browser keeps the language last chosen. */
-const LANGUAGE_KEY = "havn.language";
+const LANGUAGE_KEY = "lanting.language";
 // Without storage, the choice lasts while the page is open.
 let chosenHere: Language | null = null;
 const listeners = new Set<() => void>();
@@ -27,7 +27,7 @@ export function chosen(): Language | null {
 }
 
 /** Where this browser notes a choice the gateway has not taken yet. */
-const UNSAVED_KEY = "havn.language.unsaved";
+const UNSAVED_KEY = "lanting.language.unsaved";
 let unsavedHere = false;
 
 /** Whether the choice here is one the gateway has not taken yet. */

@@ -4,7 +4,7 @@
 
 import re
 
-REPO = "https://github.com/amplimit/Havn/blob/main/"
+REPO = "https://github.com/amplimit/lanting/blob/main/"
 LINE = re.compile(r"^(?:\*\*English\*\* \| \[简体中文\]\([^)]*\)|\[English\]\([^)]*\) \| \*\*简体中文\*\*)\n\n?", re.M)
 OUT = re.compile(r"\]\((?:\.\./){2,}([^)\s]+)\)")
 

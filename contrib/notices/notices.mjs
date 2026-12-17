@@ -151,6 +151,6 @@ if (wrong.length > 0) {
 }
 process.stdout.write(
   section("Linked into the binaries from outside the crates above", linked) +
-    section("npm packages of the dashboard havn-gateway embeds", npm) +
+    section("npm packages of the dashboard lanting-gateway embeds", npm) +
     section("Packages Next.js vendors into itself", vendored),
 );

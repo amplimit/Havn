@@ -14,7 +14,7 @@ export const EMPTY_DRAFT: Draft = { text: "", files: [] };
 /** The chat of a draft not sent to any yet. */
 export const NEW_CHAT = "new";
 
-const PREFIX = "havn.draft.";
+const PREFIX = "lanting.draft.";
 /** Drafts not touched for this long are forgotten. */
 const KEPT_MS = 30 * 24 * 60 * 60 * 1000;
 /** Drafts storage did not take (full, or not there), read before it. */

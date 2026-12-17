@@ -105,7 +105,7 @@ const agentSettings = {
     namePlaceholder: "例如：开发助手",
     languageLabel: "语言",
     languageHint:
-      "Havn 为这个 Agent 所写内容的语言：它添加到提示词中的部分，以及它自己的消息，例如对 /model 或 /new 的回复和审批通知。无论如何，Agent 都会用对方的语言回答；工具描述保持英文。",
+      "兰亭为这个 Agent 所写内容的语言：它添加到提示词中的部分，以及它自己的消息，例如对 /model 或 /new 的回复和审批通知。无论如何，Agent 都会用对方的语言回答；工具描述保持英文。",
   },
   model: {
     label: "模型",
@@ -195,7 +195,7 @@ const agentSettings = {
     senderPlaceholder: "发送者 id，例如 tg:123",
     noOneYet: "还没有人。",
     allowedBy:
-      "{who, select, yours {你（已连接）；} connected {已连接到 Havn 账号，} other {}}{how, select, code {凭邀请码} other {由你放行}}，自 {since} 起",
+      "{who, select, yours {你（已连接）；} connected {已连接到兰亭账号，} other {}}{how, select, code {凭邀请码} other {由你放行}}，自 {since} 起",
     inviteCodes: "邀请码",
     inviteStatus: "{status, select, active {有效} used {已使用} expired {已过期} revoked {已撤销} other {{status}}}",
     inviteInfo:
@@ -204,7 +204,7 @@ const agentSettings = {
   pairing: {
     title: "聊天应用",
     about:
-      "把你的 Telegram 账号连接到你的 Havn 账号：之后这个 Agent 的机器人（以及你其他 Agent 的机器人）无需服务器发放的配对码就会回复你，你也能在那里使用管理命令，例如 /model 和 /approve。",
+      "把你的 Telegram 账号连接到你的兰亭账号：之后这个 Agent 的机器人（以及你其他 Agent 的机器人）无需服务器发放的配对码就会回复你，你也能在那里使用管理命令，例如 /model 和 /approve。",
     makeNewCodes: "生成新的配对码",
     codes: "配对码",
     code: "配对码",
@@ -212,7 +212,7 @@ const agentSettings = {
     sendStart: "向机器人发送 <code>/start</code> 和这个配对码：",
     worksUntil: "只能使用一次，有效期至 {time}。",
     expired: "已过期：请生成新的配对码。",
-    connectedTo: "已连接到你的 Havn 账号（适用于你所有的 Agent）：",
+    connectedTo: "已连接到你的兰亭账号（适用于你所有的 Agent）：",
     connectedAccounts: "已连接的账号",
   },
   workspace: {
@@ -326,7 +326,7 @@ const agentSettings = {
     deliverChannel: "同时在 {channel} 上发给你",
     title: "Webhook",
     about:
-      "一个供其他系统（告警、CI 构建、表单）调用的地址，让 Agent 对它们发来的内容采取行动。调用带来的内容被视为来自你以外的人：读取类工具和运行操作的调用要等你批准，不会向你的记忆保存任何内容，也不能创建任务或询问其他 Agent。每个 Webhook 在 Web 聊天中都有自己的聊天。它在网关的 <code>listen</code> 地址下提供（如需外部调用，请把它放在你的反向代理之后）；调用方以 <code>Authorization: Bearer</code> 或 <code>X-Havn-Token</code> 发送密钥，或用它对请求体签名（<code>X-Hub-Signature-256</code>，与 GitHub 相同）。",
+      "一个供其他系统（告警、CI 构建、表单）调用的地址，让 Agent 对它们发来的内容采取行动。调用带来的内容被视为来自你以外的人：读取类工具和运行操作的调用要等你批准，不会向你的记忆保存任何内容，也不能创建任务或询问其他 Agent。每个 Webhook 在 Web 聊天中都有自己的聊天。它在网关的 <code>listen</code> 地址下提供（如需外部调用，请把它放在你的反向代理之后）；调用方以 <code>Authorization: Bearer</code> 或 <code>X-Lanting-Token</code> 发送密钥，或用它对请求体签名（<code>X-Hub-Signature-256</code>，与 GitHub 相同）。",
     made: "Webhook <code>{name}</code>：调用 <call>POST {path}</call>",
     secret: "密钥，仅显示一次：<code>{secret}</code>",
     example: "例如：",
@@ -388,7 +388,7 @@ const agentSettings = {
     connectFailed: "连接“{server}”失败：{error}",
     nameRequired: "必须填写服务器名称",
     nameExists: "服务器名称“{name}”已存在",
-    pickBinary: "请选择一个二进制文件（运维者须先把它安装到 /usr/share/havn/mcp-servers/ 下）",
+    pickBinary: "请选择一个二进制文件（运维者须先把它安装到 /usr/share/lanting/mcp-servers/ 下）",
     badUrl: "URL 必须以 http:// 或 https:// 开头并带有主机",
     bearerRequired: "必须提供 bearer 令牌，最好写成 {ref}",
     oauthHttps: "OAuth 需要 https URL",
@@ -400,9 +400,9 @@ const agentSettings = {
     literalClientSecret: "客户端密钥",
     title: "MCP 服务器",
     about:
-      "Agent 可以以 <code>{pattern}</code> 形式调用的 Model Context Protocol 服务器：运维者安装在 <code>/usr/share/havn/mcp-servers/</code> 下的 stdio 二进制文件，以及位于某个 URL 的远程服务器，Agent 像访问其他主机一样通过其网络访问连接它们。修改从 Agent 下次启动时生效。",
+      "Agent 可以以 <code>{pattern}</code> 形式调用的 Model Context Protocol 服务器：运维者安装在 <code>/usr/share/lanting/mcp-servers/</code> 下的 stdio 二进制文件，以及位于某个 URL 的远程服务器，Agent 像访问其他主机一样通过其网络访问连接它们。修改从 Agent 下次启动时生效。",
     gate: "<b>can_use_mcp</b>——总开关。关闭时，运行时会忽略下方所有服务器（纵深防御：即使配置了服务器，策略开关也让工具注册表不知道 MCP 的存在）。",
-    noServers: "尚未配置服务器。在 /usr/share/havn/mcp-servers/ 下未检测到二进制文件。",
+    noServers: "尚未配置服务器。在 /usr/share/lanting/mcp-servers/ 下未检测到二进制文件。",
     noServersBinaries: "尚未配置服务器。主机上检测到 {count, number} 个二进制文件。",
     editing: "编辑 {name}",
     add: "添加服务器",
@@ -416,7 +416,7 @@ const agentSettings = {
     kindRemoteRefused: "远程 URL（运维者不允许）",
     binaryLabel: "二进制文件",
     binaryNone: "未检测到二进制文件。配置前请先在主机上把它安装到 {path}。",
-    binaryHint: "/usr/share/havn/mcp-servers/ 下的文件名，而不是路径。",
+    binaryHint: "/usr/share/lanting/mcp-servers/ 下的文件名，而不是路径。",
     argsHint: "以空格分隔。留空表示无参数。不支持引号和 shell 展开——参数直接传给 execve。",
     rwHint: "每行一个服务器可读写的主机路径。会并入 Agent 的 Landlock 允许列表。常见：/workspace/data。",
     roHint: "每行一个服务器可读但不可写的主机路径。",
@@ -482,7 +482,7 @@ const agentSettings = {
     value: "值",
     title: "工具密钥",
     about:
-      "Agent 的工具使用的令牌和密钥。shell 命令以你在下方给定的变量获得密钥；MCP 服务器通过其 env 中的 <code>{ref}</code> 获得，从 Agent 下次启动时生效。值用网关的加密密钥（HAVN_AGE_KEY）加密，此后无论在这里还是在聊天中都不会再显示：在工具打印的内容中，Agent 的模型看到的是 <code>{shown}</code> 而不是值（短于 {min, number} 个字符的值不会被替换；值两端的空格会被去掉）。",
+      "Agent 的工具使用的令牌和密钥。shell 命令以你在下方给定的变量获得密钥；MCP 服务器通过其 env 中的 <code>{ref}</code> 获得，从 Agent 下次启动时生效。值用网关的加密密钥（LANTING_AGE_KEY）加密，此后无论在这里还是在聊天中都不会再显示：在工具打印的内容中，Agent 的模型看到的是 <code>{shown}</code> 而不是值（短于 {min, number} 个字符的值不会被替换；值两端的空格会被去掉）。",
     protectedAbout:
       "受保护时，Agent 对每个密钥只持有一个占位符，从不持有值：出站代理只在发往你为该密钥绑定的主机（须写全名）的 HTTPS 请求中填入值，并且只填在凭据所在的位置：Authorization 请求头、携带密钥的请求头（例如 X-Api-Key），或 api_key 之类的查询参数，且须是其完整的值；或者只填在你在其主机旁指定的位置：authorization（在其认证方案之后）、header {name}、query {name} 或 path {pattern}（从路径开头算起，{braces} 处填入值，如 {example}），以逗号分隔。占位符出现在其他任何位置的请求都会被拒绝，请求体永远不会被改动。",
     unprotectedAbout: "Agent 仍可使用它得到的值，并把值发送到它能访问的地方：只把密钥交给你信任的 Agent，或者保护它们。",
@@ -493,7 +493,7 @@ const agentSettings = {
       "出站代理未在此网关上运行，或没有 CA：受保护时，任何密钥、包括远程 MCP 服务器的 OAuth 令牌，都无法到达任何主机。",
     protectedNetwork:
       "受保护时，Agent 的网络经由出站代理，代理会就每个新域名询问你。自行校验令牌而不发送它的工具无法使用占位符。",
-    noKey: "无法设置密钥：网关没有加密密钥（HAVN_AGE_KEY）。",
+    noKey: "无法设置密钥：网关没有加密密钥（LANTING_AGE_KEY）。",
     refusedMcp:
       "未启动：<code>{servers}</code>。它们的 env 引用了密钥，而它们运行的是你的角色提供的设置（由团队管理员编写），不是这个 Agent 自己的，因此不会获得你的密钥。在这个 Agent 的 MCP 设置中定义该服务器，即可给它密钥。",
     askedHeading: "Agent 请求的密钥",

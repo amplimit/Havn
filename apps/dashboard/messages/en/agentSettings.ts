@@ -106,7 +106,7 @@ const agentSettings = {
     namePlaceholder: "e.g. dev assistant",
     languageLabel: "Language",
     languageHint:
-      "What Havn writes for this agent: the parts of the prompt it adds, and its own messages, such as replies to /model or /new and approval notices. The agent answers people in their own language either way; tool descriptions stay English.",
+      "What Lanting writes for this agent: the parts of the prompt it adds, and its own messages, such as replies to /model or /new and approval notices. The agent answers people in their own language either way; tool descriptions stay English.",
   },
   model: {
     label: "Model",
@@ -197,7 +197,7 @@ const agentSettings = {
     senderPlaceholder: "sender id, such as tg:123",
     noOneYet: "No one yet.",
     allowedBy:
-      "{who, select, yours {you, connected; } connected {connected to a Havn account, } other {}}{how, select, code {by a code} other {by you}} since {since}",
+      "{who, select, yours {you, connected; } connected {connected to a Lanting account, } other {}}{how, select, code {by a code} other {by you}} since {since}",
     inviteCodes: "invite codes",
     inviteStatus: "{status, select, active {active} used {used} expired {expired} revoked {revoked} other {{status}}}",
     inviteInfo:
@@ -206,7 +206,7 @@ const agentSettings = {
   pairing: {
     title: "chat apps",
     about:
-      "Connect your Telegram account to your Havn account: then this agent's bot (and your other agents' bots) answers you without a code from the server, and you can use the admin commands there, such as /model and /approve.",
+      "Connect your Telegram account to your Lanting account: then this agent's bot (and your other agents' bots) answers you without a code from the server, and you can use the admin commands there, such as /model and /approve.",
     makeNewCodes: "make new codes",
     codes: "pairing codes",
     code: "pairing code",
@@ -214,7 +214,7 @@ const agentSettings = {
     sendStart: "Send the bot <code>/start</code> and this code:",
     worksUntil: "Works once, until {time}.",
     expired: "Expired: make new codes.",
-    connectedTo: "Connected to your Havn account (for all your agents):",
+    connectedTo: "Connected to your Lanting account (for all your agents):",
     connectedAccounts: "connected accounts",
   },
   workspace: {
@@ -332,7 +332,7 @@ const agentSettings = {
     deliverChannel: "also to you on {channel}",
     title: "webhooks",
     about:
-      "An address that other systems (an alert, a CI build, a form) call to have the agent act on what they send. What a call brings is treated as from someone other than you: reading tools and calls that run things wait for your approval, nothing is saved to your memory, and it cannot make tasks or ask other agents. Each webhook has its own chat in the web chat. It is served under the gateway's <code>listen</code> address (put it behind your proxy for outside callers); a caller sends the secret as <code>Authorization: Bearer</code> or <code>X-Havn-Token</code>, or signs the body with it (<code>X-Hub-Signature-256</code>, as GitHub does).",
+      "An address that other systems (an alert, a CI build, a form) call to have the agent act on what they send. What a call brings is treated as from someone other than you: reading tools and calls that run things wait for your approval, nothing is saved to your memory, and it cannot make tasks or ask other agents. Each webhook has its own chat in the web chat. It is served under the gateway's <code>listen</code> address (put it behind your proxy for outside callers); a caller sends the secret as <code>Authorization: Bearer</code> or <code>X-Lanting-Token</code>, or signs the body with it (<code>X-Hub-Signature-256</code>, as GitHub does).",
     made: "Webhook <code>{name}</code>: call <call>POST {path}</call>",
     secret: "Secret, shown once: <code>{secret}</code>",
     example: "For example:",
@@ -396,7 +396,7 @@ const agentSettings = {
     connectFailed: "Connecting \"{server}\" failed: {error}",
     nameRequired: "server name is required",
     nameExists: "server name \"{name}\" already exists",
-    pickBinary: "pick a binary (operator must install it under /usr/share/havn/mcp-servers/ first)",
+    pickBinary: "pick a binary (operator must install it under /usr/share/lanting/mcp-servers/ first)",
     badUrl: "the URL must be http:// or https:// with a host",
     bearerRequired: "a bearer token is required, best as {ref}",
     oauthHttps: "OAuth needs an https URL",
@@ -409,10 +409,10 @@ const agentSettings = {
     literalClientSecret: "the client secret",
     title: "MCP servers",
     about:
-      "Model Context Protocol servers the agent can invoke as <code>{pattern}</code>: stdio binaries the operator installed under <code>/usr/share/havn/mcp-servers/</code>, and remote servers at a URL, which the agent reaches through its network access like any other host. Changes apply on the agent's next start.",
+      "Model Context Protocol servers the agent can invoke as <code>{pattern}</code>: stdio binaries the operator installed under <code>/usr/share/lanting/mcp-servers/</code>, and remote servers at a URL, which the agent reaches through its network access like any other host. Changes apply on the agent's next start.",
     gate:
       "<b>can_use_mcp</b> — master gate. When off, the runtime ignores every server below (defence-in-depth: the policy gate makes the tool registry unaware of MCP, even if servers are configured).",
-    noServers: "No servers configured yet. No binaries detected at /usr/share/havn/mcp-servers/.",
+    noServers: "No servers configured yet. No binaries detected at /usr/share/lanting/mcp-servers/.",
     noServersBinaries: "No servers configured yet. {count, number} binary/-ies detected on host.",
     editing: "edit {name}",
     add: "add a server",
@@ -426,7 +426,7 @@ const agentSettings = {
     kindRemoteRefused: "remote URL (not allowed by the operator)",
     binaryLabel: "binary",
     binaryNone: "No binaries detected. Install one at {path} on the host before configuring.",
-    binaryHint: "File name under /usr/share/havn/mcp-servers/ — never a path.",
+    binaryHint: "File name under /usr/share/lanting/mcp-servers/ — never a path.",
     argsHint:
       "Space-separated. Leave empty for none. Quoting / shell expansion is NOT supported — args go straight to execve.",
     rwHint:
@@ -510,7 +510,7 @@ const agentSettings = {
       "The egress proxy does not run on this gateway, or has no CA: protected, no secret, nor a remote MCP server's OAuth token, reaches any host.",
     protectedNetwork:
       "Protected, the agent's network goes through the egress proxy, which asks you about each new domain. A tool that checks a token itself, without sending it, cannot use a placeholder.",
-    noKey: "Secrets cannot be set: the gateway has no HAVN_AGE_KEY.",
+    noKey: "Secrets cannot be set: the gateway has no LANTING_AGE_KEY.",
     refusedMcp:
       "Not started: <code>{servers}</code>. Their env refers to secrets, and they run with settings your role supplies (which a team admin writes), not this agent's own, so they do not get your secrets. Define the server in this agent's MCP settings to give it one.",
     askedHeading: "asked for by the agent",

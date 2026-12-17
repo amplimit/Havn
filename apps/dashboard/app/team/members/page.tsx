@@ -7,7 +7,7 @@
  * to populate the role dropdown so admins always see the actual set
  * of roles available in this team. There is no invite link or email
  * flow — that's the upstream auth proxy's job; the
- * admin types a known X-User-ID (CLI: `havn user list`).
+ * admin types a known X-User-ID (CLI: `lanting user list`).
  */
 
 import { useEffect, useState } from "react";
@@ -134,8 +134,8 @@ function Members({ id }: { id: string }) {
         <h2 className="display-h3 mb-3">{t("addTitle")}</h2>
         <p className="mb-3 text-sm" style={{ color: "var(--color-body)" }}>
           {t.rich("addBody", {
-            command: "havn user invite <name>",
-            sso: "havn user add",
+            command: "lanting user invite <name>",
+            sso: "lanting user add",
             code: (chunks) => <code className="font-mono">{chunks}</code>,
           })}
         </p>

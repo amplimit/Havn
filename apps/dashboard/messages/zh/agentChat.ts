@@ -54,7 +54,7 @@ const agentChat = {
     someAgent: "你的另一个 Agent",
     networkHosts: "它想访问 {hosts}{source, select, none {} other {（{source}）}}，不在它允许的域名里。",
     networkRunning: "它报告的最近一步{place}是 {tool}，可能是这一步要联网。",
-    networkIdle: "Havn 最近 10 分钟没看到它启动工具。",
+    networkIdle: "兰亭最近 10 分钟没看到它启动工具。",
     inWebChat: "（在网页聊天里）",
     inChatApp: "（在聊天软件里）",
     inCron: "（在定时任务里）",

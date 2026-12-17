@@ -12,7 +12,7 @@
 // desktop and a phone width to $RUNNER_TEMP/dashboard-screens, for review.
 //
 // Env: PLAYWRIGHT_DIR (a directory with node_modules/playwright),
-// HAVN_DASHBOARD_URL, HAVN_MOCK_LLM_PORT, HAVN_MOCK_LLM_KEY.
+// LANTING_DASHBOARD_URL, LANTING_MOCK_LLM_PORT, LANTING_MOCK_LLM_KEY.
 
 import { mkdirSync } from "node:fs";
 import { createServer } from "node:http";
@@ -20,9 +20,9 @@ import { createRequire } from "node:module";
 
 const { chromium } = createRequire(`${process.env.PLAYWRIGHT_DIR}/`)("playwright");
 
-const DASHBOARD = process.env.HAVN_DASHBOARD_URL ?? "http://127.0.0.1:3000";
-const MOCK_PORT = Number(process.env.HAVN_MOCK_LLM_PORT ?? 18090);
-const MOCK_KEY = process.env.HAVN_MOCK_LLM_KEY ?? "";
+const DASHBOARD = process.env.LANTING_DASHBOARD_URL ?? "http://127.0.0.1:3000";
+const MOCK_PORT = Number(process.env.LANTING_MOCK_LLM_PORT ?? 18090);
+const MOCK_KEY = process.env.LANTING_MOCK_LLM_KEY ?? "";
 const REPLY = "Hello from the mock provider.";
 const TIMEOUT_MS = 120_000;
 

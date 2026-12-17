@@ -79,7 +79,7 @@ export type LoginSettings = {
   on: boolean;
   /** The caller may turn it on and off. */
   editable: boolean;
-  /** A proxy signs people in, so Havn does not. */
+  /** A proxy signs people in, so Lanting does not. */
   trust_header: boolean;
   /** What the caller signs in with, when they have a name. */
   name: string | null;
@@ -711,7 +711,7 @@ export type MemberView = {
   joined_at: string;
 };
 
-/** Mirror of `havn_core::Policy`. JSON shape only — the dashboard
+/** Mirror of `lanting_core::Policy`. JSON shape only — the dashboard
  * passes blobs through to the API; rendering details live in the
  * role-editor page. */
 export type PolicyView = Record<string, unknown>;
@@ -917,7 +917,7 @@ export type McpView = {
   /** Whitelisted servers, keyed by operator-chosen name (used as
    * the prefix in `mcp__<name>__<tool>` registrations). */
   servers: Record<string, McpServerConfig>;
-  /** Binaries currently installed at /usr/share/havn/mcp-servers/.
+  /** Binaries currently installed at /usr/share/lanting/mcp-servers/.
    * Empty when the dir is missing. */
   available_binaries: string[];
   /** What the gateway's operator allows of remote servers (`[mcp]`). */
@@ -987,7 +987,7 @@ export type SecretsView = {
   secrets: SecretView[];
   /** Variable name to text, or `secret:<name>`. */
   shell_env: Record<string, string>;
-  /** Secrets can be set: the gateway has HAVN_AGE_KEY. */
+  /** Secrets can be set: the gateway has LANTING_AGE_KEY. */
   encrypts: boolean;
   /** Values shorter than this are not redacted from tool output. */
   min_redacted_chars: number;
@@ -1219,7 +1219,7 @@ export type AccountAccess = {
   dm_policy: "allowlist" | "open";
   /** Listed in config.toml, removed only there. */
   allow_from: string[];
-  /** `yours`: connected to the owner's Havn account, which removing does not shut out. */
+  /** `yours`: connected to the owner's Lanting account, which removing does not shut out. */
   allowed: { sender_id: string; since: string; by_code: boolean; connected: boolean; yours: boolean }[];
   invites: { id: string; status: "active" | "used" | "expired" | "revoked"; created_at: string; expires_at: string; used_by?: string }[];
   /** `group`: a group turned away (issue #263), with what it is called and the server it is part of (issue #287). */
@@ -1783,7 +1783,7 @@ export const api = {
 
   mcp: {
     /** Read the agent's MCP whitelist + `can_use_mcp` flag + the list
-     * of binaries currently installed at /usr/share/havn/mcp-servers/. */
+     * of binaries currently installed at /usr/share/lanting/mcp-servers/. */
     get: (agentId: string) => request<McpView>(`/agents/${agentId}/mcp`),
     /** Patch the MCP config. `servers` is a full replacement when
      * present (omit to leave it untouched). Effects land on the
@@ -1830,7 +1830,7 @@ export const api = {
           body: file,
           // A page on another site cannot set this header, so it cannot
           // post files in the owner's name.
-          headers: { "Content-Type": file.type || "application/octet-stream", "X-Havn-Upload": "1" },
+          headers: { "Content-Type": file.type || "application/octet-stream", "X-Lanting-Upload": "1" },
           cache: "no-store",
         },
       );
@@ -1935,7 +1935,7 @@ export const api = {
         {
           method: "POST",
           body: file,
-          headers: { "Content-Type": "application/octet-stream", "X-Havn-Upload": "1" },
+          headers: { "Content-Type": "application/octet-stream", "X-Lanting-Upload": "1" },
           cache: "no-store",
         },
       );

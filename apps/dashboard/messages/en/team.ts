@@ -69,8 +69,8 @@ const team = {
     deleteBody: "Members lose this fallback at once.",
     delete: "delete",
     encryptedTitle:
-      "Stored as age-encrypted ciphertext. The gateway needs HAVN_AGE_KEY in its environment to decrypt at use time.",
-    encrypted: "keys are encrypted at rest with age (HAVN_AGE_KEY)",
+      "Stored as age-encrypted ciphertext. The gateway needs LANTING_AGE_KEY in its environment to decrypt at use time.",
+    encrypted: "keys are encrypted at rest with age (LANTING_AGE_KEY)",
     addTitle: "add team credential",
     addBody:
       "Members' personal agents and this team's agents use these after their owner's own keys. Per-user caps keep one user from using up the team's daily quota. The provider is an LLM provider (anthropic, openai, openrouter, gemini) or a web search backend (search:brave, search:tavily, search:exa).",
@@ -105,7 +105,7 @@ const team = {
     none: "(none yet)",
   },
   roles: {
-    hint: "Edit the JSON below. Required top-level keys (see havn-core::Policy):\n  max_agents, allowed_models, resource_limits, budget, permissions,\n  network_policy, context_toolsets, admin_visibility.\nOptional: mcp_servers, hooks ({example}).\nSave validates by deserialising — broken JSON yields a 400 with the parse error.",
+    hint: "Edit the JSON below. Required top-level keys (see lanting-core::Policy):\n  max_agents, allowed_models, resource_limits, budget, permissions,\n  network_policy, context_toolsets, admin_visibility.\nOptional: mcp_servers, hooks ({example}).\nSave validates by deserialising — broken JSON yields a 400 with the parse error.",
     invalidJson: "policy is not valid JSON: {error}",
     seeded: "the seeded {name} role can be edited but not deleted",
     deleteTitle: "Delete the role {name}?",

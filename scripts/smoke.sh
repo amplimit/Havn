@@ -10,14 +10,14 @@
 #
 # Usage:
 #   ./scripts/smoke.sh                      # full path: install + run
-#   HAVN_SKIP_INSTALL=1 ./scripts/smoke.sh  # skip install (binaries on PATH)
+#   LANTING_SKIP_INSTALL=1 ./scripts/smoke.sh  # skip install (binaries on PATH)
 #
 # Exit codes: 0 ok; 1 SLO breach; 2 step failure.
 
 set -euo pipefail
 
-readonly SLO_SECONDS="${HAVN_SMOKE_SLO:-600}"
-readonly GATEWAY_URL="${HAVN_GATEWAY:-http://127.0.0.1:8080}"
+readonly SLO_SECONDS="${LANTING_SMOKE_SLO:-600}"
+readonly GATEWAY_URL="${LANTING_GATEWAY:-http://127.0.0.1:8080}"
 
 log() { printf '\033[1;36m▶\033[0m %s\n' "$*" >&2; }
 ok()  { printf '\033[1;32m✓\033[0m %s\n' "$*" >&2; }
@@ -30,20 +30,20 @@ START=$(date +%s)
 
 # 1. install (uses the debug profile for a fast CI build; production runs
 #    with the default release profile for runtime perf).
-if [ "${HAVN_SKIP_INSTALL:-0}" != "1" ]; then
-    log "running install.sh (HAVN_PROFILE=${HAVN_PROFILE:-debug})"
-    HAVN_PROFILE="${HAVN_PROFILE:-debug}" \
-    HAVN_SKIP_RUSTUP="${HAVN_SKIP_RUSTUP:-1}" \
+if [ "${LANTING_SKIP_INSTALL:-0}" != "1" ]; then
+    log "running install.sh (LANTING_PROFILE=${LANTING_PROFILE:-debug})"
+    LANTING_PROFILE="${LANTING_PROFILE:-debug}" \
+    LANTING_SKIP_RUSTUP="${LANTING_SKIP_RUSTUP:-1}" \
         bash ./install.sh
 else
-    havn setup --non-interactive >/dev/null
+    lanting setup --non-interactive >/dev/null
 fi
 
 # 2. background-start the gateway.
 log "starting gateway"
 LOG_DIR="${RUNNER_TEMP:-/tmp}"
-GATEWAY_LOG="$LOG_DIR/havn-gateway.log"
-HAVN_AGE_KEY="${HAVN_AGE_KEY:-havn-smoke-canary}" nohup havn start >"$GATEWAY_LOG" 2>&1 &
+GATEWAY_LOG="$LOG_DIR/lanting-gateway.log"
+LANTING_AGE_KEY="${LANTING_AGE_KEY:-lanting-smoke-canary}" nohup lanting start >"$GATEWAY_LOG" 2>&1 &
 GW_PID=$!
 cleanup() {
     if [ -n "${AGENT_ID:-}" ]; then
@@ -98,13 +98,13 @@ done
     || { tail -100 "$GATEWAY_LOG" >&2; die "agent never connected to socket"; }
 ok "agent connected (WebChat endpoint will now accept WS upgrades)"
 
-case "${HAVN_SMOKE_EXPECT_SPAWNER:-}" in
+case "${LANTING_SMOKE_EXPECT_SPAWNER:-}" in
     namespace)
         grep -q "agent spawner: NamespaceSpawner" "$GATEWAY_LOG" \
             || { tail -50 "$GATEWAY_LOG" >&2; die "gateway did not select NamespaceSpawner"; }
-        CGROUP="/sys/fs/cgroup/havn/agent-$AGENT_ID"
-        [ ! -e "/sys/fs/cgroup/havn.slice/agent-$AGENT_ID" ] \
-            || die "agent cgroup also exists under the old /havn.slice parent"
+        CGROUP="/sys/fs/cgroup/lanting/agent-$AGENT_ID"
+        [ ! -e "/sys/fs/cgroup/lanting.slice/agent-$AGENT_ID" ] \
+            || die "agent cgroup also exists under the old /lanting.slice parent"
         for f in memory.max cpu.max pids.max cgroup.procs; do
             log "$f: $(paste -sd' ' "$CGROUP/$f" 2>&1)"
         done
@@ -114,15 +114,15 @@ case "${HAVN_SMOKE_EXPECT_SPAWNER:-}" in
             [ "$value" != "max" ] || die "agent cgroup $limit is unlimited ($CGROUP)"
         done
         [ -n "$(cat "$CGROUP/cgroup.procs")" ] || die "agent cgroup has no member processes ($CGROUP)"
-        RUNTIME_PIDS=$(for pid in $(pgrep -x havn-runtime); do
+        RUNTIME_PIDS=$(for pid in $(pgrep -x lanting-runtime); do
             if tr '\0' ' ' < "/proc/$pid/cmdline" | grep -q -- "--agent-id $AGENT_ID "; then
                 echo "$pid"
             fi
         done)
-        [ -n "$RUNTIME_PIDS" ] || die "no havn-runtime process for agent $AGENT_ID"
+        [ -n "$RUNTIME_PIDS" ] || die "no lanting-runtime process for agent $AGENT_ID"
         for pid in $RUNTIME_PIDS; do
-            [ "$(cat "/proc/$pid/cgroup")" = "0::/havn/agent-$AGENT_ID" ] \
-                || die "havn-runtime (pid $pid) is outside the agent cgroup: $(cat "/proc/$pid/cgroup")"
+            [ "$(cat "/proc/$pid/cgroup")" = "0::/lanting/agent-$AGENT_ID" ] \
+                || die "lanting-runtime (pid $pid) is outside the agent cgroup: $(cat "/proc/$pid/cgroup")"
         done
         for pid in $RUNTIME_PIDS; do
             for task in /proc/"$pid"/task/*; do
@@ -131,8 +131,8 @@ case "${HAVN_SMOKE_EXPECT_SPAWNER:-}" in
                 grep -q '^NoNewPrivs:[[:space:]]*1$' "$task/status" \
                     || die "runtime thread $task lacks no_new_privs"
             done
-            if tr '\0' '\n' < "/proc/$pid/environ" | grep -q '^HAVN_LANDLOCK_R[WO]='; then
-                die "havn-runtime (pid $pid) still carries the Landlock rule lists"
+            if tr '\0' '\n' < "/proc/$pid/environ" | grep -q '^LANTING_LANDLOCK_R[WO]='; then
+                die "lanting-runtime (pid $pid) still carries the Landlock rule lists"
             fi
             # The agent runs as host ids of its own, with no supplementary
             # group, and owns its workspace, which no other host user can
@@ -140,9 +140,9 @@ case "${HAVN_SMOKE_EXPECT_SPAWNER:-}" in
             uid=$(awk '/^Uid:/ {print $2}' "/proc/$pid/status")
             gid=$(awk '/^Gid:/ {print $2}' "/proc/$pid/status")
             [ "$uid" -ge $((0x71000000)) ] && [ "$gid" = "$uid" ] \
-                || die "havn-runtime (pid $pid) runs as host uid $uid and gid $gid, not ids of its own"
+                || die "lanting-runtime (pid $pid) runs as host uid $uid and gid $gid, not ids of its own"
             [ -z "$(awk '/^Groups:/ {$1 = ""; print}' "/proc/$pid/status" | tr -d ' ')" ] \
-                || die "havn-runtime (pid $pid) keeps supplementary groups: $(grep '^Groups:' "/proc/$pid/status")"
+                || die "lanting-runtime (pid $pid) keeps supplementary groups: $(grep '^Groups:' "/proc/$pid/status")"
             workspace=$(tr '\0' '\n' < "/proc/$pid/cmdline" | sed -n '/^--workspace$/{n;p;}')
             [ "$(stat -c %u:%g "$workspace")" = "$uid:$gid" ] \
                 || die "the agent does not own its workspace $workspace: $(stat -c %u:%g "$workspace")"
@@ -153,7 +153,7 @@ case "${HAVN_SMOKE_EXPECT_SPAWNER:-}" in
             # It must hold no capabilities.
             for set in CapInh CapPrm CapEff CapBnd CapAmb; do
                 grep -q "^$set:[[:space:]]*0000000000000000$" "/proc/$pid/status" \
-                    || die "havn-runtime (pid $pid) has capabilities: $(grep "^$set:" "/proc/$pid/status")"
+                    || die "lanting-runtime (pid $pid) has capabilities: $(grep "^$set:" "/proc/$pid/status")"
             done
             # A tool runs as the same uid without capabilities: it must not
             # read the runtime's memory or environment. The privileged read
@@ -172,8 +172,8 @@ case "${HAVN_SMOKE_EXPECT_SPAWNER:-}" in
                 || die "the agent sees more of /etc/ssl than certs: $(ls -A "/proc/$pid/root/etc/ssl" | paste -sd' ')"
             # Tools get a home of the agent's own in its workspace; the
             # runtime, whose environment MCP servers inherit, does not.
-            [ "$(stat -c %u "$workspace/.havn/home")" = "$uid" ] \
-                || die "the agent has no home directory of its own at $workspace/.havn/home"
+            [ "$(stat -c %u "$workspace/.lanting/home")" = "$uid" ] \
+                || die "the agent has no home directory of its own at $workspace/.lanting/home"
             if tr '\0' '\n' < "/proc/$pid/environ" | grep -q "^HOME=$workspace"; then
                 die "the runtime's HOME is in the workspace, where tools can write"
             fi
@@ -192,7 +192,7 @@ case "${HAVN_SMOKE_EXPECT_SPAWNER:-}" in
                 || die "the agent's network namespace does not allow ping"
             [ "$(nsenter -t "$pid" -n cat /proc/sys/net/ipv4/ip_unprivileged_port_start)" = "0" ] \
                 || die "the agent's network namespace does not allow low ports"
-            # As a tool runs: no capabilities, havn-init's locked
+            # As a tool runs: no capabilities, lanting-init's locked
             # securebits (KEEP_CAPS left settable), under no_new_privs.
             as_tool() {
                 nsenter -t "$pid" -U -m -n -p -- setpriv --no-new-privs \
@@ -262,15 +262,15 @@ case "${HAVN_SMOKE_EXPECT_SPAWNER:-}" in
         ;;
 esac
 
-AGENT_PIDS=$(for pid in $(pgrep -x havn-runtime) $(pgrep -x havn-init); do
+AGENT_PIDS=$(for pid in $(pgrep -x lanting-runtime) $(pgrep -x lanting-init); do
     if tr '\0' ' ' < "/proc/$pid/cmdline" | grep -q -- "--agent-id $AGENT_ID "; then echo "$pid"; fi
 done)
-[ -n "$AGENT_PIDS" ] || die "no havn-runtime process for agent $AGENT_ID"
+[ -n "$AGENT_PIDS" ] || die "no lanting-runtime process for agent $AGENT_ID"
 for pid in $AGENT_PIDS; do
     ENVIRON=$(tr '\0' '\n' < "/proc/$pid/environ") || die "cannot read /proc/$pid/environ"
     printf '%s\n' "$ENVIRON" | grep -q '^PATH=' || die "unexpected environment for pid $pid"
-    if printf '%s\n' "$ENVIRON" | grep -q '^HAVN_AGE_KEY='; then
-        die "agent process $pid ($(cat "/proc/$pid/comm")) inherited HAVN_AGE_KEY from the gateway"
+    if printf '%s\n' "$ENVIRON" | grep -q '^LANTING_AGE_KEY='; then
+        die "agent process $pid ($(cat "/proc/$pid/comm")) inherited LANTING_AGE_KEY from the gateway"
     fi
 done
 ok "agent environment: $(printf '%s\n' "$ENVIRON" | grep -oE '^[A-Za-z_][A-Za-z0-9_]*=' | tr -d = | paste -sd' ')"
@@ -278,7 +278,7 @@ ok "agent environment: $(printf '%s\n' "$ENVIRON" | grep -oE '^[A-Za-z_][A-Za-z0
 # 7. verify the WebSocket upgrade is accepted. Curl will return non-zero on
 #    a non-101 response; we use --max-time to bail out of the long-poll.
 log "verifying WebSocket upgrade"
-WS_KEY="$(printf 'havn-smoke-test-key-1' | base64)"
+WS_KEY="$(printf 'lanting-smoke-test-key-1' | base64)"
 HTTP_CODE=$(curl -s -o /dev/null -w '%{http_code}' \
     --max-time 2 \
     -H 'Connection: Upgrade' \
