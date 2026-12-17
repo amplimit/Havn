@@ -30,7 +30,7 @@ argument, not in the message.
 `npm run build` exports static pages to `out/`. Build it before the
 gateway: `havn-gateway` embeds `out/` and serves it on `dashboard_listen`
 with the API under `/api` and the web chat under `/ws` (see the
-[main README](../../README.md#dashboard)). The release workflow and
+[dashboard docs](../../docs/en/dashboard.md#dashboard)). The release workflow and
 install.sh do both. Pages that show one agent or team take its id from the
 address (`/agent/settings?id=<agent-id>`), since a static page cannot.
 
@@ -82,7 +82,7 @@ they are allowed to send. Keep it on `127.0.0.1`. To try it multi-user:
   names the header it was filtered for in `X-Havn-Identity-Header`; the
   gateway refuses it if that is not its own.
   While the gateway has not reported the name, `/api` and `/ws` get 503.
-  See the [main README](../../README.md#multi-user-mode-behind-an-sso-proxy)
+  See the [accounts docs](../../docs/en/accounts.md#multi-user-mode-behind-an-sso-proxy)
   for proxy recipes.
   Trusting `127.0.0.1` trusts every process on the host, including other
   OS users and agents run with `HAVN_SPAWNER=subprocess`.
