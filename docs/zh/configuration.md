@@ -1,5 +1,5 @@
-<a id="configuration"></a>
 # 配置
+<a id="configuration"></a>
 
 [English](../en/configuration.md) | **简体中文**
 

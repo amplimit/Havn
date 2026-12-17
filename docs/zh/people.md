@@ -1,5 +1,5 @@
-<a id="asking-other-people"></a>
 # 询问其他人
+<a id="asking-other-people"></a>
 
 [English](../en/people.md) | **简体中文**
 
