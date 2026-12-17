@@ -44,9 +44,9 @@ havn model add anthropic:claude-sonnet-4-6      # 第一个添加的模型是默
 havn login on <你的名字>             # 打印一个设置密码的链接
 ```
 
-链接指向 `http://127.0.0.1:3000`，所以要在你自己的电脑上通过隧道打开：先运行 `ssh -L 3000:127.0.0.1:3000 <服务器>`，再在浏览器里打开这个链接。链接 24 小时内有效，只能用一次；`havn login link <你的名字>` 可以重新生成。你就是*运维者*，在 Dashboard 上管理整个网关。第 4 到 6 步都是针对这种方式的。
+链接指向 `http://127.0.0.1:3000`，所以要在你自己的电脑上通过隧道打开：先运行 `ssh -L 3000:127.0.0.1:3000 <服务器>`，再在浏览器里打开这个链接。链接 24 小时内有效，只能用一次；`havn login link <你的名字>` 可以重新生成。你就是*运维者*，在 Dashboard 上管理整个网关。第 4、5 步是针对这种方式的。
 
-**你们的单点登录**（oauth2-proxy、Authelia，或任何能把已登录用户放在请求头里传过来的代理）：离职的人随公司账号一起失去访问权限。完成第 2 步之后，按[在 SSO 代理之后运行多用户模式](accounts.md#multi-user-mode-behind-an-sso-proxy)配置：开启以后，`havn model add` 和 `havn credential add` 都会被拒绝，模型只能在 config.toml 里改。这时站在 Dashboard 前面的是你们的代理，不是 Havn；添加人员用 `havn user add --external-id <登录名> --display-name <名字>`，添加团队用 `havn team add <名字> --admin <用户 id>` 和 `havn team add-member <团队 id> <用户 id> --as-member`，离职的人用 `havn user disable` 停用。每个人在 Dashboard 上自己创建第一个 Agent，团队的 key 由团队管理员在 Dashboard 上添加。
+**你们的单点登录**（oauth2-proxy、Authelia，或任何能把已登录用户放在请求头里传过来的代理）：离职的人随公司账号一起失去访问权限。完成第 2 步之后，按[在 SSO 代理之后运行多用户模式](accounts.md#multi-user-mode-behind-an-sso-proxy)配置：开启以后，`havn model add` 和 `havn credential add` 都会被拒绝，模型只能在 config.toml 里改。这时站在 Dashboard 前面的是你们的代理，不是 Havn；添加人员用 `havn user add --external-id <代理为此人传来的值，比如邮箱> --display-name <名字>`，添加团队用 `havn team add <名字> --admin <用户 id>` 和 `havn team add-member <团队 id> <用户 id> --as-member`，离职的人用 `havn user disable` 停用。每个人在 Dashboard 上自己创建第一个 Agent，团队的 key 由团队管理员在 Dashboard 上添加。
 
 开启登录之前，任何能打开 Dashboard 的人都能做任何事，所以要在下一步对外开放之前开启。
 
@@ -85,7 +85,7 @@ nginx 的示例见[账号与多用户模式](accounts.md#accounts)。
 sudo havn update            # 升到最新版本；--check 只显示有哪些更新
 ```
 
-它会先备份，再替换程序、重启网关并确认网关有响应；没有响应就换回之前的程序，如果数据库已经迁移，就用它刚做的备份执行 `havn restore` 恢复。有新版本发布时 Dashboard 上会显示，每个版本的发布说明会写明升级时要注意什么。
+它会先备份，再替换程序、重启网关并确认网关有响应；没有响应就换回之前的程序，如果数据库已经迁移，就恢复它刚做的备份（root 主目录下的 `havn-backup-before-<版本>-…`）：`systemctl stop havn`、`havn restore --force <归档>`、`systemctl start havn`。有新版本发布时 Dashboard 上会显示，每个版本的发布说明会写明升级时要注意什么。
 
 ## 让大家用之前检查一遍
 

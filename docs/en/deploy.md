@@ -44,9 +44,9 @@ Choose one of the two; a gateway does not start with both.
 havn login on <your-name>           # prints a link to choose your password
 ```
 
-The link points at `http://127.0.0.1:3000`, so open it through a tunnel from your own machine: `ssh -L 3000:127.0.0.1:3000 <server>`, then the link in your browser. It works once, for 24 hours; `havn login link <your-name>` makes another. You are the *operator*, who manages the whole gateway on the dashboard. Steps 4 to 6 are for this way.
+The link points at `http://127.0.0.1:3000`, so open it through a tunnel from your own machine: `ssh -L 3000:127.0.0.1:3000 <server>`, then the link in your browser. It works once, for 24 hours; `havn login link <your-name>` makes another. You are the *operator*, who manages the whole gateway on the dashboard. Steps 4 and 5 are for this way.
 
-**Your single sign-on** (oauth2-proxy, Authelia, or any proxy that passes the signed-in user in a header): whoever leaves the company loses access with their company account. Set it up as [Multi-user mode behind an SSO proxy](accounts.md#multi-user-mode-behind-an-sso-proxy) says, after step 2: once it is on, `havn model add` and `havn credential add` are refused, and models change in config.toml only. There the proxy, not Havn, stands in front of the dashboard; people are added with `havn user add --external-id <their sign-in name> --display-name <name>`, teams with `havn team add <name> --admin <user-id>` and `havn team add-member <team-id> <user-id> --as-member`, and someone who leaves with `havn user disable`. Each person creates their first agent on the dashboard, and a team's admins add its key there.
+**Your single sign-on** (oauth2-proxy, Authelia, or any proxy that passes the signed-in user in a header): whoever leaves the company loses access with their company account. Set it up as [Multi-user mode behind an SSO proxy](accounts.md#multi-user-mode-behind-an-sso-proxy) says, after step 2: once it is on, `havn model add` and `havn credential add` are refused, and models change in config.toml only. There the proxy, not Havn, stands in front of the dashboard; people are added with `havn user add --external-id <what the proxy sends for them, such as their email> --display-name <name>`, teams with `havn team add <name> --admin <user-id>` and `havn team add-member <team-id> <user-id> --as-member`, and someone who leaves with `havn user disable`. Each person creates their first agent on the dashboard, and a team's admins add its key there.
 
 Until sign-in is on, whoever can open the dashboard can do everything, so turn it on before the next step makes it reachable.
 
@@ -85,7 +85,7 @@ People of a team can ask each other through their agents, and hand each other ta
 sudo havn update            # the latest release; --check only tells what is newer
 ```
 
-It backs up first, replaces the binaries, restarts the gateway and checks that it answers; if it does not, the previous binaries come back, and if the databases were migrated already, `havn restore` puts back the backup it made. The dashboard shows when a newer release is out, and a release's notes say what to look out for when you upgrade.
+It backs up first, replaces the binaries, restarts the gateway and checks that it answers; if it does not, the previous binaries come back, and if the databases were migrated already, put back the backup it made (`havn-backup-before-<version>-…` in root's home): `systemctl stop havn`, `havn restore --force <archive>`, `systemctl start havn`. The dashboard shows when a newer release is out, and a release's notes say what to look out for when you upgrade.
 
 ## Before you let people in
 
