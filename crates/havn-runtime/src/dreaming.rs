@@ -2787,6 +2787,7 @@ async fn ask(
         .map(|m| m.as_str().to_string())
         .unwrap_or_default();
     let req = LlmRequest {
+        conversation: None,
         request_id: Uuid::now_v7().to_string(),
         model,
         messages: serde_json::json!([{ "role": "user", "content": prompt }]),

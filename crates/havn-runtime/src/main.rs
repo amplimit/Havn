@@ -2899,6 +2899,7 @@ async fn title_chat(
     let mut text = None;
     for model in models {
         let request = havn_proto::LlmRequest {
+            conversation: None,
             request_id: uuid::Uuid::now_v7().to_string(),
             model: model.as_str().into(),
             messages: serde_json::json!([{ "role": "user", "content": message }]),
@@ -5026,6 +5027,7 @@ async fn summarize(
             }
         }
         let request = havn_proto::LlmRequest {
+            conversation: None,
             request_id: uuid::Uuid::now_v7().to_string(),
             model: ctx.model().as_str().into(),
             messages: serde_json::json!([{ "role": "user", "content": transcript }]),

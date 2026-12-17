@@ -910,6 +910,7 @@ async fn call_llm(
     }
     let mut model = fallback.unwrap_or_else(|| handle.model.as_str().to_string());
     let build = |messages: &[Value], model: &str| LlmRequest {
+        conversation: None,
         request_id: request_id.clone(),
         model: model.into(),
         messages: Value::Array(messages.to_vec()),
@@ -1155,8 +1156,16 @@ impl Sent<'_> {
 async fn send_llm<'a>(
     writer_tx: &mpsc::Sender<AgentToGateway>,
     pending: &'a Pending,
-    req: LlmRequest,
+    mut req: LlmRequest,
 ) -> anyhow::Result<Sent<'a>> {
+    // Preparing another person's answer, its cost is theirs who asked
+    // first (issue #477): the gateway is told which one.
+    if req.conversation.is_none() {
+        req.conversation = crate::tools::gateway::CONVERSATION
+            .try_with(Clone::clone)
+            .ok()
+            .filter(|c| c.starts_with(havn_proto::PERSON_CONVERSATION));
+    }
     let slot = LLM_SLOTS
         .acquire()
         .await
@@ -1404,6 +1413,7 @@ mod tests {
 
     fn request(request_id: &str) -> LlmRequest {
         LlmRequest {
+            conversation: None,
             request_id: request_id.into(),
             model: String::new(),
             messages: serde_json::json!([{ "role": "user", "content": "hi" }]),

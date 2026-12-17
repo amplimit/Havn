@@ -31,6 +31,16 @@ const usage = {
   byAgent: "按 Agent",
   byModel: "按模型",
   byUser: "按用户",
+  paidTitle: "发出的请求在别人那里的花费",
+  paidIntro: "别人的 Agent 为答复这些请求（包括往下转问）花的用量，按请求列出，算在发问的人头上，上面的总数也已包含。",
+  forOthersTitle: "替别人的请求干活（不计入这里）",
+  forOthersIntro: "这些 Agent 为答复别人的请求花的用量，算在最初发问的人头上，不计入这里的用量和额度。",
+  betweenTitle: "人与人之间的请求",
+  betweenIntro: "Agent 为答复别人的请求花的用量，算在最初发问的人头上。",
+  onBehalfBy: "{worker} · {agent}",
+  onBehalfFor: "替 {payer}",
+  aRequest: "一个请求",
+  othersAgents: "（别人的 Agent，为发出的请求）",
 } as const satisfies Dictionary["usage"];
 
 export default usage;

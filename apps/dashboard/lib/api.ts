@@ -802,6 +802,25 @@ export type UsageView = {
   by_agent: UsageBucket[];
   by_model: UsageBucket[];
   by_user: UsageBucket[];
+  /** What agents spent on requests between people, and who pays (issue #477). */
+  on_behalf: OnBehalfView[];
+};
+
+/** What one agent spent on one chain of requests; the one who asked first pays. */
+export type OnBehalfView = {
+  request: string;
+  /** What was asked, to the one who asked it only. */
+  question: string | null;
+  payer: string;
+  payer_name: string;
+  /** Whose agent did it: not told to the one who pays. */
+  worker: string | null;
+  worker_name: string | null;
+  agent: string | null;
+  calls: number;
+  tokens: number;
+  cost: number;
+  unpriced: boolean;
 };
 
 /** What a model check found. */

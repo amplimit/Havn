@@ -239,6 +239,7 @@ pub(crate) fn model_call<'a>(
             agent_id: Some(agent.id),
             agent_team: agent.team_id,
             budget: policy.budget.clone(),
+            paid_by: None,
         },
         allowed: &policy.allowed_models,
     }
@@ -575,6 +576,7 @@ async fn endpoint(
     let day_start = crate::credential_resolver::today_start_utc_rfc3339();
     let minute_start = crate::credential_resolver::minute_ago_utc_rfc3339();
     let reservation = Reservation {
+        paid_by: call.billing.paid_by.as_ref(),
         // The operator's key, from the gateway's environment.
         credential_id: None,
         user_id: call.billing.user_id,

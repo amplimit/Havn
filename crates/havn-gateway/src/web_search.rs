@@ -477,6 +477,7 @@ impl WebSearch {
             let day_start = today_start_utc_rfc3339();
             let minute_start = minute_ago_utc_rfc3339();
             let reservation = Reservation {
+                paid_by: billing.paid_by.as_ref(),
                 credential_id: Some(credential.id),
                 user_id: billing.user_id,
                 agent_id: billing.agent_id,
@@ -1152,6 +1153,7 @@ mod tests {
                 max_tokens_per_day: 1_000_000,
                 ..havn_core::BudgetPolicy::default()
             },
+            paid_by: None,
         };
         let http = reqwest::Client::new();
         s.run(

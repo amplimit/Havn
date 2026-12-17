@@ -3076,6 +3076,7 @@ async fn run_web_fetch(
         agent_id: Some(agent_id),
         agent_team: agent.team_id,
         budget: policy.budget.clone(),
+        paid_by: None,
     };
     // No request leaves the host unless an answer is possible.
     let ready = ctx
@@ -3163,6 +3164,7 @@ async fn run_web_search(
         agent_id: Some(agent_id),
         agent_team: agent.team_id,
         budget: policy.budget.clone(),
+        paid_by: None,
     };
     let result = ctx
         .search
@@ -3403,12 +3405,20 @@ async fn handle_llm_request(
                     .await;
                 return;
             };
-            let billing = llm_proxy::Billing {
+            let mut billing = llm_proxy::Billing {
                 user_id: owner_id,
                 agent_id: Some(agent_id),
                 agent_team: agent.team_id,
                 budget: policy.budget.clone(),
+                paid_by: None,
             };
+            // Preparing someone else's answer, the one who asked first pays
+            // (issue #477).
+            let paid_for = crate::people::payer(&ctx, agent_id, req.conversation.as_deref()).await;
+            if let Some((payer, budget)) = &paid_for {
+                billing.budget = budget.clone();
+                billing.paid_by = Some(payer.clone());
+            }
             if let Some(listed) = &listed {
                 reply = ReplyText::open(&ctx, agent_id, &req, listed).await;
             }
@@ -3610,6 +3620,17 @@ async fn handle_llm_request(
                         .flatten();
                     if let Some(next) = &fallback {
                         warn!(%agent_id, model = %entry.id, fallback = %next, error = %e, "model unavailable; its fallback goes on");
+                    }
+                    // The budget of the agent who asked first, not a key's
+                    // caps: those are no one's to be told of.
+                    if matches!(&e, llm_proxy::ProxyError::BudgetExhausted(why) if why.starts_with(llm_proxy::AGENT_BUDGET))
+                        && paid_for.is_some()
+                        && let Some(working) = req
+                            .conversation
+                            .as_deref()
+                            .and_then(|c| c.strip_prefix(havn_proto::PERSON_CONVERSATION))
+                    {
+                        ctx.people.ran_out(working);
                     }
                     LlmResponse {
                         request_id,
@@ -7037,6 +7058,7 @@ mod tests {
 
     fn llm_request(request_id: &str) -> LlmRequest {
         LlmRequest {
+            conversation: None,
             request_id: request_id.into(),
             model: "claude-test".into(),
             messages: serde_json::json!([{ "role": "user", "content": "hi" }]),
@@ -7050,6 +7072,7 @@ mod tests {
         let ctx = ctx_with(false, false).await;
         let agent = AgentId::new();
         let of_a_turn = |request_id: &str| LlmRequest {
+            conversation: None,
             reply: Some(havn_proto::ReplyStream {
                 channel_id: "session".into(),
                 conversation: None,
@@ -7142,6 +7165,7 @@ mod tests {
         let _tab = ctx.webchat_router.register(session, agent, tab_tx).await;
 
         let req = LlmRequest {
+            conversation: None,
             model: "lan:m".into(),
             reply: Some(havn_proto::ReplyStream {
                 channel_id: session.to_string(),
@@ -7233,6 +7257,7 @@ mod tests {
         let chart = b"\x89PNG\r\n\x1a\nchart".to_vec();
         std::fs::write(workspace.join("chart.png"), &chart).expect("chart");
         let req = || LlmRequest {
+            conversation: None,
             model: "lan:m".into(),
             messages: serde_json::json!([
                 {"role": "user", "content": "look"},
@@ -7306,6 +7331,7 @@ mod tests {
         let (agent, mut rx) = connected_agent(&ctx, owner, "a", serde_json::json!({})).await;
         // A chat app's conversation: its reply is not shown as it is written.
         let req = LlmRequest {
+            conversation: None,
             model: "lan:m".into(),
             reply: Some(havn_proto::ReplyStream {
                 channel_id: "telegram:123".into(),
@@ -7440,6 +7466,7 @@ mod tests {
         let mut adapter = telegram_adapter(&mut ctx, agent, true).await;
         let channel_id = crate::channel_id_codec::encode("telegram", "bot", "tg:1");
         let req = LlmRequest {
+            conversation: None,
             model: "lan:m".into(),
             reply: Some(havn_proto::ReplyStream {
                 channel_id: channel_id.clone(),

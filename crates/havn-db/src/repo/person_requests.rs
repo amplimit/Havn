@@ -269,6 +269,27 @@ pub async fn remove_line(pool: &SqlitePool, id: &str) -> Result<Option<Line>> {
     Ok(line)
 }
 
+/// Who pays for what agent `agent` spends preparing request `id` (issue
+/// #477): the one who asked first in its chain, and the agent they asked
+/// with, while `agent` is the one asked and prepares it (working, sent on by
+/// its owner); with the first request's id. `None` otherwise: it is the
+/// agent's own.
+pub async fn payer(
+    pool: &SqlitePool,
+    id: &str,
+    agent: havn_core::AgentId,
+) -> Result<Option<(String, String, Option<String>)>> {
+    Ok(sqlx::query_as(
+        "SELECT f.id, f.from_user_id, f.from_agent_id FROM person_requests r \
+         JOIN person_requests f ON f.id = COALESCE(r.root_id, r.id) \
+         WHERE r.id = ?1 AND r.to_agent_id = ?2 AND r.state = 'working' AND r.held = 0",
+    )
+    .bind(id)
+    .bind(agent.to_string())
+    .fetch_optional(pool)
+    .await?)
+}
+
 /// Keep line `id`, up for review, as it is: whether it was up for review,
 /// or none if there is no such line.
 pub async fn keep_line(pool: &SqlitePool, id: &str) -> Result<Option<bool>> {
@@ -604,14 +625,12 @@ pub struct Chain<'a> {
     pub parent: &'a str,
     pub root: &'a str,
     pub depth: i64,
-    /// Requests the chain may hold, at most.
-    pub most: i64,
 }
 
 /// Keep a request, unless `most` of theirs to that person are open already.
 /// One asked on in a chain is held for its owner to send, and is kept only
-/// if that person is not in the chain yet, nor asked it first, and the
-/// chain holds fewer than its most.
+/// if that person is not in the chain yet, nor asked it first (issue #477:
+/// what a chain costs is the budget of who asked first, not a number).
 pub async fn open(pool: &SqlitePool, new: NewRequest<'_>, most: u32) -> Result<Option<String>> {
     let id = Uuid::now_v7().to_string();
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
@@ -626,9 +645,7 @@ pub async fn open(pool: &SqlitePool, new: NewRequest<'_>, most: u32) -> Result<O
          AND (?10 IS NULL OR ( \
               NOT EXISTS (SELECT 1 FROM person_requests c \
                           WHERE (c.id = ?11 OR c.root_id = ?11) AND c.to_user_id = ?6) \
-              AND (SELECT from_user_id FROM person_requests WHERE id = ?11) <> ?6 \
-              AND (SELECT COUNT(*) FROM person_requests c \
-                   WHERE c.id = ?11 OR c.root_id = ?11) < ?13))",
+              AND (SELECT from_user_id FROM person_requests WHERE id = ?11) <> ?6))",
     )
     .bind(&id)
     .bind(new.from_user.to_string())
@@ -642,7 +659,6 @@ pub async fn open(pool: &SqlitePool, new: NewRequest<'_>, most: u32) -> Result<O
     .bind(new.chain.map(|c| c.parent))
     .bind(new.chain.map(|c| c.root))
     .bind(new.chain.map_or(0, |c| c.depth))
-    .bind(new.chain.map_or(0, |c| c.most))
     .execute(&mut *tx)
     .await?;
     if kept.rows_affected() == 0 {
@@ -1623,7 +1639,6 @@ mod tests {
                 parent: &first,
                 root: &first,
                 depth: 1,
-                most: 10,
             }),
         )
         .await;
@@ -1636,7 +1651,6 @@ mod tests {
                 parent: &on,
                 root: &first,
                 depth: 2,
-                most: 10,
             }),
         )
         .await;
@@ -1645,6 +1659,11 @@ mod tests {
         let below = find(&pool, &further).await.unwrap().unwrap();
         assert_eq!((below.depth, below.for_name.as_deref()), (2, Some("ada")));
         assert!(below.held, "held for its owner to send");
+        assert_eq!(
+            payer(&pool, &further, d).await.unwrap(),
+            None,
+            "nobody pays for what is not sent yet"
+        );
         let sees = async |user: UserId| {
             of_user(&pool, user)
                 .await
@@ -1662,6 +1681,23 @@ mod tests {
         assert!(release(&pool, &further, cyd, Some("better")).await.unwrap());
         assert!(!find(&pool, &further).await.unwrap().unwrap().held);
         assert!(sees(dan).await, "sent, his");
+        // Who asked first pays for the chain, while it is open.
+        let payer_of = async |id: &str, agent: AgentId| payer(&pool, id, agent).await.unwrap();
+        assert_eq!(
+            payer_of(&further, d).await,
+            Some((first.clone(), ada.to_string(), Some(a.to_string())))
+        );
+        assert_eq!(
+            payer_of(&first, b).await,
+            Some((first.clone(), ada.to_string(), Some(a.to_string())))
+        );
+        assert_eq!(payer_of(&further, c).await, None, "not the agent asked");
+        assert!(set_waiting(&pool, &further, "here").await.unwrap());
+        assert_eq!(
+            payer_of(&further, d).await,
+            None,
+            "prepared, it waits for its owner: nothing more is spent on it"
+        );
         // Not who asked first, nor anyone twice.
         let again = |to: UserId, at: AgentId| {
             open(
@@ -1678,7 +1714,6 @@ mod tests {
                         parent: &on,
                         root: &first,
                         depth: 2,
-                        most: 10,
                     }),
                 },
                 5,
@@ -1689,11 +1724,12 @@ mod tests {
         assert!(hand(&pool, &further).await.unwrap());
         assert!(!hand(&pool, &further).await.unwrap(), "once");
         assert!(close(&pool, &first, End::Withdrawn, None).await.unwrap());
+        assert_eq!(payer_of(&further, d).await, None, "ended");
         for id in [&on, &further] {
             assert_eq!(find(&pool, id).await.unwrap().unwrap().state, "withdrawn");
         }
 
-        // A chain asks so many at most; a restart ends it all the way down.
+        // A chain asks as many as are sent; a restart ends it all the way down.
         let next = ask(ada, a, bob, b, None).await;
         let most = |parent: &str, depth: i64| {
             let (parent, root, pool) = (parent.to_string(), next.clone(), &pool);
@@ -1715,7 +1751,6 @@ mod tests {
                                     parent: &parent,
                                     root: &root,
                                     depth,
-                                    most: 2,
                                 }),
                             },
                             5,
@@ -1728,10 +1763,7 @@ mod tests {
             }
         };
         let opened = most(&next, 1).await;
-        assert!(
-            opened[0].is_some() && opened[1].is_none(),
-            "two in the chain at most"
-        );
+        assert!(opened.iter().all(Option::is_some), "no number caps a chain");
         let below = opened[0].clone().unwrap();
         assert!(release(&pool, &below, bob, None).await.unwrap());
         set_waiting(&pool, &below, "here").await.unwrap();

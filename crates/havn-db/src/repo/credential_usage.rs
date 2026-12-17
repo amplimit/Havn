@@ -31,6 +31,18 @@ pub struct Caps {
     pub agent_tokens: i64,
 }
 
+/// Who pays for a call made preparing an answer for someone else (issue
+/// #477): the one who asked first in the chain and the agent they asked
+/// with, and the first request. The call is counted on them, not on the
+/// agent that made it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Payer {
+    pub user: UserId,
+    /// `None` once the agent they asked with is gone.
+    pub agent: Option<AgentId>,
+    pub request: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct Reservation<'a> {
     /// `None` for a call made without a credential (issue #232).
@@ -46,6 +58,9 @@ pub struct Reservation<'a> {
     pub max_tokens_out: i64,
     pub min_tokens_out: i64,
     pub caps: Caps,
+    /// Who pays, when not `user_id` and `agent_id`: the per-user and agent
+    /// caps are theirs then.
+    pub paid_by: Option<&'a Payer>,
     /// RFC 3339 starts of the daily and per-minute windows, in the
     /// `created_at` format so they compare lexicographically.
     pub day_start: &'a str,
@@ -70,17 +85,33 @@ pub struct Reserved {
 /// are serialized and cannot overspend a cap together.
 pub async fn reserve(pool: &SqlitePool, r: Reservation<'_>) -> Result<Option<Reserved>> {
     let id = Uuid::now_v7().to_string();
+    // A call is counted on whoever pays for it: on its user and agent, but
+    // for one someone else pays for (issue #477).
+    let (payer_user, payer_agent) = match r.paid_by {
+        Some(payer) => (payer.user, payer.agent),
+        None => (r.user_id, r.agent_id),
+    };
     let tokens_out: Option<i64> = sqlx::query_scalar(
         "WITH used AS ( \
            SELECT \
              (SELECT COALESCE(SUM(tokens_in + tokens_out), 0) FROM credential_usages \
                WHERE credential_id = ?2 AND created_at >= ?10) AS credential_tokens, \
              (SELECT COALESCE(SUM(tokens_in + tokens_out), 0) FROM credential_usages \
-               WHERE credential_id = ?2 AND user_id = ?3 AND created_at >= ?10) AS user_tokens, \
+               WHERE credential_id = ?2 AND user_id = ?16 AND paid_by_user_id IS NULL \
+               AND created_at >= ?10) \
+             + (SELECT COALESCE(SUM(tokens_in + tokens_out), 0) FROM credential_usages \
+               WHERE paid_by_user_id = ?16 AND credential_id = ?2 AND created_at >= ?10) \
+               AS user_tokens, \
              (SELECT COUNT(*) FROM credential_usages \
-               WHERE credential_id = ?2 AND user_id = ?3 AND created_at >= ?11) AS user_requests, \
+               WHERE credential_id = ?2 AND user_id = ?16 AND paid_by_user_id IS NULL \
+               AND created_at >= ?11) \
+             + (SELECT COUNT(*) FROM credential_usages \
+               WHERE paid_by_user_id = ?16 AND credential_id = ?2 AND created_at >= ?11) \
+               AS user_requests, \
              (SELECT COALESCE(SUM(tokens_in + tokens_out), 0) FROM credential_usages \
-               WHERE agent_id = ?4 AND created_at >= ?10) AS agent_tokens \
+               WHERE agent_id = ?17 AND paid_by_user_id IS NULL AND created_at >= ?10) \
+             + (SELECT COALESCE(SUM(tokens_in + tokens_out), 0) FROM credential_usages \
+               WHERE paid_by_agent_id = ?17 AND created_at >= ?10) AS agent_tokens \
          ), allowance AS ( \
            SELECT MIN(?8, \
                       CASE WHEN ?12 > 0 THEN ?12 - credential_tokens - ?7 ELSE ?8 END, \
@@ -91,8 +122,8 @@ pub async fn reserve(pool: &SqlitePool, r: Reservation<'_>) -> Result<Option<Res
          ) \
          INSERT INTO credential_usages \
            (id, credential_id, user_id, agent_id, provider, model, asked_model, tokens_in, \
-            tokens_out, settled) \
-         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, tokens_out, 0 FROM allowance \
+            tokens_out, settled, paid_by_user_id, paid_by_agent_id, for_request) \
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, tokens_out, 0, ?18, ?19, ?20 FROM allowance \
          WHERE tokens_out >= ?9 AND (?14 <= 0 OR user_requests < ?14) \
          RETURNING tokens_out",
     )
@@ -111,6 +142,11 @@ pub async fn reserve(pool: &SqlitePool, r: Reservation<'_>) -> Result<Option<Res
     .bind(r.caps.user_tokens)
     .bind(r.caps.user_requests_per_minute)
     .bind(r.caps.agent_tokens)
+    .bind(payer_user.to_string())
+    .bind(payer_agent.map(|a| a.to_string()))
+    .bind(r.paid_by.map(|p| p.user.to_string()))
+    .bind(r.paid_by.and_then(|p| p.agent).map(|a| a.to_string()))
+    .bind(r.paid_by.map(|p| p.request.as_str()))
     .fetch_optional(pool)
     .await?;
     Ok(tokens_out.map(|tokens_out| Reserved { id, tokens_out }))
@@ -176,10 +212,16 @@ pub async fn settle_as(
 pub struct DayUsage {
     /// `YYYY-MM-DD`, UTC.
     pub day: String,
+    /// Who pays: the agent's owner, or for what it did for someone else's
+    /// request, the one who asked first (issue #477).
     pub user_id: String,
     pub display_name: String,
     pub agent_id: Option<String>,
     pub agent_name: Option<String>,
+    /// The agent's owner.
+    pub owner_name: String,
+    /// Done for someone else's request, who pays for it.
+    pub for_others: bool,
     pub provider: String,
     /// As `[[llm.models]]` names it after the provider: the model asked
     /// for, or for calls from before that was kept, the one that answered.
@@ -195,22 +237,26 @@ pub struct DayUsage {
 
 /// Model calls since `since_rfc3339` by day, user, agent and model, the
 /// latest day first: of user `user`, or of everyone when `None`
-/// (issue #235).
+/// (issue #235). Each is counted on whoever pays for it (issue #477).
 pub async fn usage_by_day(
     pool: &SqlitePool,
     user: Option<UserId>,
     since_rfc3339: &str,
 ) -> Result<Vec<DayUsage>> {
-    // Two statements, so each uses its index: (user_id, created_at) for one
-    // user, created_at for everyone.
+    // Two statements: for one user, (user_id, created_at) and the partial
+    // (paid_by_user_id, created_at) serve it; for everyone, created_at.
     let filter = if user.is_some() {
-        "cu.user_id = ?2 AND cu.created_at >= ?1"
+        "((cu.user_id = ?2 AND cu.paid_by_user_id IS NULL) OR cu.paid_by_user_id = ?2) \
+         AND cu.created_at >= ?1"
     } else {
         "cu.created_at >= ?1"
     };
     let sql = format!(
-        "SELECT substr(cu.created_at, 1, 10) AS day, cu.user_id, u.display_name, \
-                cu.agent_id, a.name AS agent_name, cu.provider, \
+        "SELECT substr(cu.created_at, 1, 10) AS day, \
+                COALESCE(cu.paid_by_user_id, cu.user_id) AS user_id, \
+                COALESCE(u.display_name, '?') AS display_name, \
+                cu.agent_id, a.name AS agent_name, o.display_name AS owner_name, \
+                cu.paid_by_user_id IS NOT NULL AS for_others, cu.provider, \
                 CASE WHEN cu.asked_model != '' THEN cu.asked_model ELSE cu.model END AS model, \
                 COUNT(*) AS calls, \
                 COALESCE(SUM(cu.tokens_in), 0) AS tokens_in, \
@@ -219,14 +265,79 @@ pub async fn usage_by_day(
                 COALESCE(SUM(cu.tokens_out), 0) AS tokens_out, \
                 COALESCE(SUM(CASE WHEN cu.settled = 0 THEN 1 ELSE 0 END), 0) AS unsettled \
          FROM credential_usages cu \
-         JOIN users u ON u.id = cu.user_id \
+         JOIN users o ON o.id = cu.user_id \
+         LEFT JOIN users u ON u.id = COALESCE(cu.paid_by_user_id, cu.user_id) \
          LEFT JOIN agents a ON a.id = cu.agent_id \
          WHERE {filter} \
-         GROUP BY day, cu.user_id, cu.agent_id, cu.provider, \
+         GROUP BY day, COALESCE(cu.paid_by_user_id, cu.user_id), cu.agent_id, \
+                  cu.paid_by_user_id IS NOT NULL, cu.provider, \
                   CASE WHEN cu.asked_model != '' THEN cu.asked_model ELSE cu.model END \
          ORDER BY day DESC, SUM(cu.tokens_in + cu.tokens_out) DESC"
     );
     let mut query = sqlx::query_as::<_, DayUsage>(sqlx::AssertSqlSafe(sql)).bind(since_rfc3339);
+    if let Some(user) = user {
+        query = query.bind(user.to_string());
+    }
+    Ok(query.fetch_all(pool).await?)
+}
+
+/// What an agent did for someone else's request, and who pays for it
+/// (issue #477): see [`chain_usage`].
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct ChainUsage {
+    /// The first request of the chain.
+    pub request: String,
+    /// Its question, while it is kept.
+    pub question: Option<String>,
+    pub payer_id: String,
+    pub payer_name: Option<String>,
+    /// Whose agent did it.
+    pub worker_id: String,
+    pub worker_name: String,
+    pub agent_name: Option<String>,
+    pub provider: String,
+    pub model: String,
+    pub calls: i64,
+    pub tokens_in: i64,
+    pub cache_read: i64,
+    pub cache_write: i64,
+    pub tokens_out: i64,
+}
+
+/// Calls since `since_rfc3339` made for someone else's request, by first
+/// request, who pays, whose agent and model, the latest first: those `user`
+/// pays for or did, or everyone's when `None`.
+pub async fn chain_usage(
+    pool: &SqlitePool,
+    user: Option<UserId>,
+    since_rfc3339: &str,
+) -> Result<Vec<ChainUsage>> {
+    let filter = if user.is_some() {
+        "(cu.paid_by_user_id = ?2 OR (cu.user_id = ?2 AND cu.paid_by_user_id IS NOT NULL))"
+    } else {
+        "cu.paid_by_user_id IS NOT NULL"
+    };
+    let sql = format!(
+        "SELECT cu.for_request AS request, r.question, cu.paid_by_user_id AS payer_id, \
+                p.display_name AS payer_name, cu.user_id AS worker_id, \
+                w.display_name AS worker_name, a.name AS agent_name, cu.provider, \
+                CASE WHEN cu.asked_model != '' THEN cu.asked_model ELSE cu.model END AS model, \
+                COUNT(*) AS calls, \
+                COALESCE(SUM(cu.tokens_in), 0) AS tokens_in, \
+                COALESCE(SUM(cu.cache_read_tokens), 0) AS cache_read, \
+                COALESCE(SUM(cu.cache_write_tokens), 0) AS cache_write, \
+                COALESCE(SUM(cu.tokens_out), 0) AS tokens_out \
+         FROM credential_usages cu \
+         JOIN users w ON w.id = cu.user_id \
+         LEFT JOIN users p ON p.id = cu.paid_by_user_id \
+         LEFT JOIN agents a ON a.id = cu.agent_id \
+         LEFT JOIN person_requests r ON r.id = cu.for_request \
+         WHERE {filter} AND cu.created_at >= ?1 \
+         GROUP BY cu.for_request, cu.paid_by_user_id, cu.user_id, cu.agent_id, cu.provider, \
+                  CASE WHEN cu.asked_model != '' THEN cu.asked_model ELSE cu.model END \
+         ORDER BY MAX(cu.created_at) DESC"
+    );
+    let mut query = sqlx::query_as::<_, ChainUsage>(sqlx::AssertSqlSafe(sql)).bind(since_rfc3339);
     if let Some(user) = user {
         query = query.bind(user.to_string());
     }
@@ -271,6 +382,8 @@ pub struct Totals {
     pub agent_tokens: i64,
 }
 
+/// `user_id` and `agent_id` are who pays: calls they pay for that others
+/// made count, those others pay for that they made do not (issue #477).
 pub async fn totals(
     pool: &SqlitePool,
     credential_id: Option<CredentialId>,
@@ -285,11 +398,19 @@ pub async fn totals(
                (SELECT COALESCE(SUM(tokens_in + tokens_out), 0) FROM credential_usages \
                  WHERE credential_id = ?1 AND created_at >= ?4), \
                (SELECT COALESCE(SUM(tokens_in + tokens_out), 0) FROM credential_usages \
-                 WHERE credential_id = ?1 AND user_id = ?2 AND created_at >= ?4), \
+                 WHERE credential_id = ?1 AND user_id = ?2 AND paid_by_user_id IS NULL \
+                 AND created_at >= ?4) \
+               + (SELECT COALESCE(SUM(tokens_in + tokens_out), 0) FROM credential_usages \
+                 WHERE paid_by_user_id = ?2 AND credential_id = ?1 AND created_at >= ?4), \
                (SELECT COUNT(*) FROM credential_usages \
-                 WHERE credential_id = ?1 AND user_id = ?2 AND created_at >= ?5), \
+                 WHERE credential_id = ?1 AND user_id = ?2 AND paid_by_user_id IS NULL \
+                 AND created_at >= ?5) \
+               + (SELECT COUNT(*) FROM credential_usages \
+                 WHERE paid_by_user_id = ?2 AND credential_id = ?1 AND created_at >= ?5), \
                (SELECT COALESCE(SUM(tokens_in + tokens_out), 0) FROM credential_usages \
-                 WHERE agent_id = ?3 AND created_at >= ?4)",
+                 WHERE agent_id = ?3 AND paid_by_user_id IS NULL AND created_at >= ?4) \
+               + (SELECT COALESCE(SUM(tokens_in + tokens_out), 0) FROM credential_usages \
+                 WHERE paid_by_agent_id = ?3 AND created_at >= ?4)",
         )
         .bind(credential_id.map(|c| c.to_string()))
         .bind(user_id.to_string())
@@ -337,7 +458,8 @@ pub async fn list_team_usage(
 ) -> Result<Vec<TeamUserUsage>> {
     let rows: Vec<UsageRow> = sqlx::query_as::<_, UsageRow>(
         "WITH scoped AS ( \
-             SELECT cu.user_id, cu.tokens_in, cu.tokens_out \
+             SELECT COALESCE(cu.paid_by_user_id, cu.user_id) AS user_id, \
+                    cu.tokens_in, cu.tokens_out \
              FROM credential_usages cu \
              WHERE cu.created_at >= ?2 \
                AND (cu.agent_id IN (SELECT id FROM agents WHERE team_id = ?1) \
@@ -399,7 +521,7 @@ pub struct ModelUsage {
 }
 
 /// What agent `agent_id`'s model calls since `since_rfc3339` used, per
-/// model, the most used first.
+/// model, the most used first: its own, not those someone else pays for.
 pub async fn agent_usage(
     pool: &SqlitePool,
     agent_id: AgentId,
@@ -409,7 +531,8 @@ pub async fn agent_usage(
         "SELECT model, COUNT(*) AS calls, \
                 COALESCE(SUM(tokens_in), 0) AS tokens_in, \
                 COALESCE(SUM(tokens_out), 0) AS tokens_out \
-         FROM credential_usages WHERE agent_id = ?1 AND created_at >= ?2 \
+         FROM credential_usages \
+         WHERE agent_id = ?1 AND paid_by_user_id IS NULL AND created_at >= ?2 \
          GROUP BY model ORDER BY SUM(tokens_in + tokens_out) DESC, model",
     )
     .bind(agent_id.to_string())
@@ -474,6 +597,7 @@ mod tests {
 
     fn reservation(f: &Fixture, tokens_in: i64, max_out: i64, caps: Caps) -> Reservation<'static> {
         Reservation {
+            paid_by: None,
             credential_id: Some(f.credential_id),
             user_id: f.user_id,
             agent_id: Some(f.agent_id),
@@ -555,6 +679,7 @@ mod tests {
             ..Caps::default()
         };
         let keyless = Reservation {
+            paid_by: None,
             credential_id: None,
             ..reservation(&f, 10, 100, caps)
         };
@@ -619,27 +744,28 @@ mod tests {
             .await
             .expect("migrate up to 0024");
         let f = fixture(&pool).await;
-        let settled = reserve(&pool, reservation(&f, 10, 100, Caps::default()))
+        // As the calls of that release wrote them: a settled one, and one
+        // reserved.
+        for (id, tokens, settled) in [("a", (40, 60, 30, 5), 1), ("b", (1, 2, 0, 0), 0)] {
+            sqlx::query(
+                "INSERT INTO credential_usages (id, credential_id, user_id, agent_id, provider, \
+                 model, asked_model, tokens_in, tokens_out, cache_read_tokens, \
+                 cache_write_tokens, settled) VALUES (?1, ?2, ?3, ?4, 'anthropic', 'm', 'm', \
+                 ?5, ?6, ?7, ?8, ?9)",
+            )
+            .bind(id)
+            .bind(f.credential_id.to_string())
+            .bind(f.user_id.to_string())
+            .bind(f.agent_id.to_string())
+            .bind(tokens.0)
+            .bind(tokens.1)
+            .bind(tokens.2)
+            .bind(tokens.3)
+            .bind(settled)
+            .execute(&pool)
             .await
-            .expect("reserve")
-            .expect("granted");
-        settle(
-            &pool,
-            &settled.id,
-            "m",
-            Used {
-                tokens_in: 40,
-                tokens_out: 60,
-                cache_read: 30,
-                cache_write: 5,
-            },
-        )
-        .await
-        .expect("settle");
-        reserve(&pool, reservation(&f, 1, 2, Caps::default()))
-            .await
-            .expect("reserve")
-            .expect("granted");
+            .expect("row");
+        }
         let rows = all(&pool).await;
         assert_eq!(rows.len(), 2);
 
@@ -657,6 +783,8 @@ mod tests {
             [
                 "idx_credusage_agent_time",
                 "idx_credusage_credential_time",
+                "idx_credusage_paid_agent",
+                "idx_credusage_paid_user",
                 "idx_credusage_time",
                 "idx_credusage_user_time",
             ]
@@ -665,6 +793,7 @@ mod tests {
         reserve(
             &pool,
             Reservation {
+                paid_by: None,
                 credential_id: None,
                 ..reservation(&f, 1, 2, Caps::default())
             },
@@ -859,5 +988,124 @@ mod tests {
         assert_eq!(granted, vec![50, 100, 100, 100, 100, 100, 100]);
         assert_eq!(total(&pool, &f).await.credential_tokens, 1_000);
         pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn who_asked_first_pays_for_a_chain_and_it_is_counted_apart() {
+        let pool = connect_in_memory().await.expect("pool");
+        let f = fixture(&pool).await;
+        let ada = crate::repo::users::create(
+            &pool,
+            crate::repo::users::NewUser {
+                display_name: "ada",
+            },
+        )
+        .await
+        .expect("ada")
+        .id;
+        let hers = create_agent(
+            &pool,
+            NewAgent {
+                owner_id: ada,
+                team_id: None,
+                name: "main",
+                config: serde_json::json!({}),
+            },
+        )
+        .await
+        .expect("agent")
+        .id;
+        let payer = Payer {
+            user: ada,
+            agent: Some(hers),
+            request: "first".into(),
+        };
+        let caps = Caps {
+            agent_tokens: 1_000,
+            user_tokens: 1_000,
+            ..Caps::default()
+        };
+        // Bob's agent prepares Ada's answer: 600 on her.
+        let mut r = reservation(&f, 100, 500, caps);
+        r.paid_by = Some(&payer);
+        let done = reserve(&pool, r).await.expect("reserve").expect("room");
+        settle(
+            &pool,
+            &done.id,
+            "m",
+            Used {
+                tokens_in: 100,
+                tokens_out: 500,
+                ..Used::default()
+            },
+        )
+        .await
+        .expect("settle");
+        let theirs = totals(
+            &pool,
+            Some(f.credential_id),
+            f.user_id,
+            Some(f.agent_id),
+            DAY,
+            MINUTE,
+        )
+        .await
+        .expect("totals");
+        assert_eq!(
+            (theirs.agent_tokens, theirs.user_tokens),
+            (0, 0),
+            "not Bob's"
+        );
+        let hers_now = totals(&pool, Some(f.credential_id), ada, Some(hers), DAY, MINUTE)
+            .await
+            .expect("totals");
+        assert_eq!((hers_now.agent_tokens, hers_now.user_tokens), (600, 600));
+        // Bob's own work fits his budget whole; more for Ada does not fit hers.
+        let own = reserve(&pool, reservation(&f, 100, 800, caps))
+            .await
+            .expect("reserve");
+        assert_eq!(own.map(|o| o.tokens_out), Some(800));
+        let mut more = reservation(&f, 300, 500, caps);
+        more.paid_by = Some(&payer);
+        more.min_tokens_out = 200;
+        assert!(
+            reserve(&pool, more).await.expect("reserve").is_none(),
+            "her budget is spent"
+        );
+        // Counted on Ada, by day; listed apart, for both.
+        let of_bob = usage_by_day(&pool, Some(f.user_id), DAY)
+            .await
+            .expect("usage");
+        assert!(of_bob.iter().all(|d| !d.for_others), "{of_bob:?}");
+        let of_ada = usage_by_day(&pool, Some(ada), DAY).await.expect("usage");
+        assert_eq!(of_ada.len(), 1);
+        assert!(of_ada[0].for_others && of_ada[0].user_id == ada.to_string());
+        assert_eq!(of_ada[0].tokens_in + of_ada[0].tokens_out, 600);
+        for who in [ada, f.user_id] {
+            let apart = chain_usage(&pool, Some(who), DAY).await.expect("chain");
+            assert_eq!(apart.len(), 1);
+            assert_eq!(
+                (
+                    apart[0].request.as_str(),
+                    apart[0].payer_id.as_str(),
+                    apart[0].worker_id.as_str()
+                ),
+                (
+                    "first",
+                    ada.to_string().as_str(),
+                    f.user_id.to_string().as_str()
+                )
+            );
+        }
+        assert_eq!(chain_usage(&pool, None, DAY).await.expect("chain").len(), 1);
+        // The agent's own use leaves out what it did for others.
+        let own_use = agent_usage(&pool, f.agent_id, DAY).await.expect("own");
+        assert_eq!(
+            own_use
+                .iter()
+                .map(|m| m.tokens_in + m.tokens_out)
+                .sum::<i64>(),
+            900
+        );
     }
 }

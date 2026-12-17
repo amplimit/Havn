@@ -8,7 +8,7 @@
 
 import { useEffect, useState } from "react";
 import { useFormatter, useTranslations } from "use-intl";
-import { api, type UsageBucket, type UsageView } from "@/lib/api";
+import { api, type OnBehalfView, type UsageBucket, type UsageView } from "@/lib/api";
 
 const WINDOWS = [
   { days: 7, label: "week" },
@@ -59,7 +59,9 @@ function Table({ title, buckets }: { title: string; buckets: UsageBucket[] }) {
         <tbody>
           {buckets.map((b) => (
             <tr key={b.key}>
-              <td className="py-1 pr-3 font-mono wrap-anywhere">{b.label}</td>
+              <td className="py-1 pr-3 font-mono wrap-anywhere">
+                {b.key === "for:others" ? t("othersAgents") : b.label}
+              </td>
               <td className="py-1 pr-3 text-right" style={muted}>
                 {t("callCount", { count: b.calls })}
               </td>
@@ -67,6 +69,54 @@ function Table({ title, buckets }: { title: string; buckets: UsageBucket[] }) {
               <td className="py-1 text-right">
                 {dollars(b.cost)}
                 {b.unpriced && (
+                  <span style={muted} title={t("unpricedMark")}>
+                    {" "}
+                    +
+                  </span>
+                )}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </section>
+  );
+}
+
+/** What agents spent on requests between people (issue #477). */
+function OnBehalf({ title, intro, rows, payer }: { title: string; intro: string; rows: OnBehalfView[]; payer: boolean }) {
+  const t = useTranslations("usage");
+  const { tokens, dollars } = useAmounts();
+  if (rows.length === 0) return null;
+  return (
+    <section className="card px-4 py-3">
+      <h2 className="mb-1 text-xs uppercase tracking-wider" style={muted}>
+        {title}
+      </h2>
+      <p className="mb-2 text-xs" style={muted}>
+        {intro}
+      </p>
+      <table className="w-full text-sm tabular">
+        <tbody>
+          {rows.map((r) => (
+            <tr key={`${r.request}|${r.payer}|${r.worker}|${r.agent ?? ""}`}>
+              <td className="py-1 pr-3 wrap-anywhere">
+                {payer ? (
+                  <div>{r.question ?? <span style={muted}>{t("aRequest")}</span>}</div>
+                ) : (
+                  <div className="text-xs" style={muted}>
+                    {t("onBehalfBy", { worker: r.worker_name ?? "-", agent: r.agent ?? "-" })}
+                    {` · ${t("onBehalfFor", { payer: r.payer_name })}`}
+                  </div>
+                )}
+              </td>
+              <td className="py-1 pr-3 text-right" style={muted}>
+                {t("callCount", { count: r.calls })}
+              </td>
+              <td className="py-1 pr-3 text-right">{tokens(r.tokens)}</td>
+              <td className="py-1 text-right">
+                {dollars(r.cost)}
+                {r.unpriced && (
                   <span style={muted} title={t("unpricedMark")}>
                     {" "}
                     +
@@ -211,6 +261,24 @@ export default function UsagePage() {
               <Table title={t("byAgent")} buckets={view.by_agent} />
               <Table title={t("byModel")} buckets={view.by_model} />
               <Table title={t("byUser")} buckets={view.by_user} />
+            </>
+          )}
+          {view.user === "all" ? (
+            <OnBehalf title={t("betweenTitle")} intro={t("betweenIntro")} rows={view.on_behalf} payer={false} />
+          ) : (
+            <>
+              <OnBehalf
+                title={t("paidTitle")}
+                intro={t("paidIntro")}
+                rows={view.on_behalf.filter((r) => r.payer === view.user)}
+                payer
+              />
+              <OnBehalf
+                title={t("forOthersTitle")}
+                intro={t("forOthersIntro")}
+                rows={view.on_behalf.filter((r) => r.payer !== view.user)}
+                payer={false}
+              />
             </>
           )}
         </>
