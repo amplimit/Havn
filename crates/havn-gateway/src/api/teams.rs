@@ -779,6 +779,7 @@ mod tests {
             let reserved = reserve(
                 db,
                 Reservation {
+                    paid_by: None,
                     credential_id: Some(credential),
                     user_id: user,
                     agent_id,

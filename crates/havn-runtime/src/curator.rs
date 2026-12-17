@@ -204,6 +204,7 @@ async fn run_consolidation(
 ) -> anyhow::Result<(Vec<Consolidation>, Vec<Pruning>)> {
     let prompt = build_consolidation_prompt(skills);
     let llm_req = LlmRequest {
+        conversation: None,
         request_id: Uuid::now_v7().to_string(),
         model: bridge.model.clone(),
         messages: serde_json::json!([

@@ -530,6 +530,7 @@ async fn make(
         let reserved = credential_usage::reserve(
             call.db,
             Reservation {
+                paid_by: call.billing.paid_by.as_ref(),
                 credential_id: credential.as_ref().map(|c| c.id),
                 user_id: call.billing.user_id,
                 agent_id: call.billing.agent_id,

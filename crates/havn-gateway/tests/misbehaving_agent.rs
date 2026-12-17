@@ -514,6 +514,7 @@ impl Agent {
 
 fn llm_request(request_id: &str) -> AgentToGateway {
     AgentToGateway::LlmRequest(LlmRequest {
+        conversation: None,
         request_id: request_id.into(),
         model: "claude-sonnet-4-6".into(),
         messages: json!([{ "role": "user", "content": "hi" }]),
@@ -828,6 +829,7 @@ async fn oversized_frames_close_the_connection() {
     let large_id = gw.create_agent("large", json!({})).await;
     let mut large = gw.connect(large_id).await;
     let mut frame = serde_json::to_vec(&AgentToGateway::LlmRequest(LlmRequest {
+        conversation: None,
         request_id: "big".into(),
         model: "claude-sonnet-4-6".into(),
         messages: json!([{ "role": "user", "content": "x".repeat(too_large) }]),

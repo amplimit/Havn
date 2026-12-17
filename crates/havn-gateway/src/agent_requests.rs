@@ -306,7 +306,11 @@ impl Requests {
 
     /// The agents the request `agent` answers in `conversation` went
     /// through, and when its answer is due: of several, the first made.
-    fn answered_in(&self, agent: AgentId, conversation: &str) -> Option<(Vec<AgentId>, Instant)> {
+    pub(crate) fn answered_in(
+        &self,
+        agent: AgentId,
+        conversation: &str,
+    ) -> Option<(Vec<AgentId>, Instant)> {
         self.lock()
             .values()
             .filter(|open| open.through.last() == Some(&agent) && open.conversation == conversation)

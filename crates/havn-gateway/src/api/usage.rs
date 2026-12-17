@@ -1,6 +1,8 @@
 //! `GET /usage` (issue #235): what a user's model calls used, by day, agent,
 //! model and user, in tokens, and in US dollars for the models whose price
-//! `[[llm.models]]` gives. The gateway's owner sees everyone's.
+//! `[[llm.models]]` gives. The gateway's owner sees everyone's. What agents
+//! spend preparing answers for someone else is counted on the one who asked
+//! first, and listed apart (issue #477).
 
 use std::collections::BTreeMap;
 use std::str::FromStr as _;
@@ -73,6 +75,30 @@ pub struct UsageView {
     pub by_model: Vec<Bucket>,
     /// When everyone's is shown.
     pub by_user: Vec<Bucket>,
+    /// What agents spent on requests between people: those this user asked
+    /// first and pays for, and those their agents prepared for others,
+    /// which are not theirs to pay (issue #477).
+    pub on_behalf: Vec<OnBehalf>,
+}
+
+/// What one agent spent on one chain of requests, and who pays for it.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct OnBehalf {
+    /// The first request of the chain.
+    pub request: String,
+    /// What was asked, to the one who asked it only, while it is kept.
+    pub question: Option<String>,
+    pub payer: String,
+    pub payer_name: String,
+    /// Whose agent did the work: not shown to the one who pays, who need
+    /// not learn whom a request went on to.
+    pub worker: Option<String>,
+    pub worker_name: Option<String>,
+    pub agent: Option<String>,
+    pub calls: i64,
+    pub tokens: i64,
+    pub cost: f64,
+    pub unpriced: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -184,14 +210,22 @@ pub async fn usage(
             None => unpriced_tokens += row_tokens,
         }
         by_day.add(&d.day, &d.day, d.calls, row_tokens, row_cost);
-        let (agent_key, mut agent_label) = match (&d.agent_id, &d.agent_name) {
+        let (mut agent_key, mut agent_label) = match (&d.agent_id, &d.agent_name) {
             (Some(id), Some(name)) => (id.clone(), name.clone()),
             (Some(id), None) => (id.clone(), "(a deleted agent)".to_string()),
             // Per user: everyone's calls with no agent are not one line.
             (None, _) => (format!("none:{}", d.user_id), "(no agent)".to_string()),
         };
-        if whose.is_none() {
-            agent_label = format!("{agent_label} ({})", d.display_name);
+        if d.for_others && whose.is_some() {
+            // Whom a request went on to is not for the one who asked to
+            // learn here: others' agents are one line (issue #477).
+            agent_key = "for:others".into();
+            agent_label = "(others' agents, for requests asked)".into();
+        } else if d.for_others {
+            agent_key = format!("for:{}:{agent_key}", d.user_id);
+            agent_label = format!("{agent_label} ({}, for {})", d.owner_name, d.display_name);
+        } else if whose.is_none() {
+            agent_label = format!("{agent_label} ({})", d.owner_name);
         }
         by_agent.add(&agent_key, &agent_label, d.calls, row_tokens, row_cost);
         by_model.add(&model, &model, d.calls, row_tokens, row_cost);
@@ -199,6 +233,12 @@ pub async fn usage(
             by_user.add(&d.user_id, &d.display_name, d.calls, row_tokens, row_cost);
         }
     }
+    let on_behalf = on_behalf(
+        havn_db::repo::credential_usage::chain_usage(&state.db, whose, &since_rfc).await?,
+        &catalog,
+        user.id,
+        whose,
+    );
     let users = if owner {
         havn_db::repo::users::list(&state.db)
             .await?
@@ -229,7 +269,81 @@ pub async fn usage(
         by_agent: by_agent.by_cost(),
         by_model: by_model.by_cost(),
         by_user: by_user.by_cost(),
+        on_behalf,
     }))
+}
+
+/// The rows of `found` summed by chain, agent and who pays, the latest
+/// first; the question shown to `viewer` only when they asked it. Of the
+/// chains `whose` pays for, by chain only.
+fn on_behalf(
+    found: Vec<havn_db::repo::credential_usage::ChainUsage>,
+    catalog: &crate::model_catalog::ModelCatalog,
+    viewer: UserId,
+    whose: Option<UserId>,
+) -> Vec<OnBehalf> {
+    let viewer = viewer.to_string();
+    let whose = whose.map(|w| w.to_string());
+    let mut out: Vec<OnBehalf> = Vec::new();
+    for c in found {
+        if c.provider.starts_with("search:") || c.provider.starts_with(crate::images::USAGE_PREFIX)
+        {
+            continue;
+        }
+        let model = format!("{}:{}", c.provider, c.model);
+        let cost = catalog
+            .models
+            .iter()
+            .find(|m| m.id == model)
+            .and_then(|m| m.price)
+            .map(|p| p.cost(c.tokens_in, c.cache_read, c.cache_write, c.tokens_out));
+        let tokens = c.tokens_in + c.tokens_out;
+        let (worker, worker_name, agent) = if whose.as_deref() == Some(c.payer_id.as_str()) {
+            (None, None, None)
+        } else {
+            (
+                Some(c.worker_id.clone()),
+                Some(c.worker_name.clone()),
+                c.agent_name.clone(),
+            )
+        };
+        let at = out.iter().position(|o| {
+            o.request == c.request
+                && o.payer == c.payer_id
+                && o.worker == worker
+                && o.agent == agent
+        });
+        let row = match at {
+            Some(at) => &mut out[at],
+            None => {
+                let question = (c.payer_id == viewer)
+                    .then(|| c.question.as_deref().map(|q| q.chars().take(200).collect()))
+                    .flatten();
+                out.push(OnBehalf {
+                    request: c.request.clone(),
+                    question,
+                    payer: c.payer_id.clone(),
+                    payer_name: c.payer_name.clone().unwrap_or_else(|| "?".into()),
+                    worker,
+                    worker_name,
+                    agent,
+                    calls: 0,
+                    tokens: 0,
+                    cost: 0.0,
+                    unpriced: false,
+                });
+                let last = out.len() - 1;
+                &mut out[last]
+            }
+        };
+        row.calls += c.calls;
+        row.tokens += tokens;
+        match cost {
+            Some(cost) => row.cost += cost,
+            None => row.unpriced = true,
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -266,6 +380,7 @@ mod tests {
         let reserved = reserve(
             &state.db,
             Reservation {
+                paid_by: None,
                 credential_id: Some(cred.id),
                 user_id: user,
                 agent_id: None,

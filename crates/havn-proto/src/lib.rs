@@ -1028,6 +1028,11 @@ pub struct LlmRequest {
     /// it (issue #162): set for a turn answering someone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply: Option<ReplyStream>,
+    /// The conversation of a turn preparing an answer for another person
+    /// (issue #477): what the call spends is counted on the one who asked
+    /// first, once the gateway has checked that the agent prepares it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<String>,
 }
 
 /// See [`LlmRequest::reply`].

@@ -112,6 +112,9 @@ fn video_tokens(seconds: Option<f64>, base64: u64) -> u64 {
 /// refused outright.
 const URL_DOCUMENT_TOKENS: u64 = 100_000;
 
+/// How a refusal for the agent's daily budget begins.
+pub const AGENT_BUDGET: &str = "agent daily token budget";
+
 /// Who an LLM call is billed to and the agent budget it must fit in.
 #[derive(Debug, Clone)]
 pub struct Billing {
@@ -121,8 +124,12 @@ pub struct Billing {
     /// The calling agent's team; limits the team credentials tried (see
     /// [`resolve_for_user`]). `None` for personal agents and direct calls.
     pub agent_team: Option<TeamId>,
-    /// The agent's policy budget; ignored without `agent_id`.
+    /// The agent's policy budget; ignored without `agent_id`. For a call
+    /// someone else pays for, the budget of the agent they asked with.
     pub budget: BudgetPolicy,
+    /// Who pays, when the agent works on someone else's request (issue
+    /// #477): the one who asked first, whose caps it is counted against.
+    pub paid_by: Option<credential_usage::Payer>,
 }
 
 impl Billing {
@@ -133,6 +140,20 @@ impl Billing {
             agent_id: None,
             agent_team: None,
             budget: BudgetPolicy::default(),
+            paid_by: None,
+        }
+    }
+
+    /// The user whose caps the call counts against.
+    pub(crate) fn payer_user(&self) -> UserId {
+        self.paid_by.as_ref().map_or(self.user_id, |p| p.user)
+    }
+
+    /// The agent whose budget the call counts against.
+    pub(crate) fn payer_agent(&self) -> Option<AgentId> {
+        match &self.paid_by {
+            Some(payer) => payer.agent,
+            None => self.agent_id,
         }
     }
 
@@ -140,7 +161,7 @@ impl Billing {
     /// without an agent, for an unlimited budget, or for
     /// `on_exhaust = warn_only`.
     pub(crate) fn enforced_agent_tokens(&self) -> i64 {
-        if self.agent_id.is_none() || self.budget.on_exhaust == BudgetExhaustAction::WarnOnly {
+        if self.payer_agent().is_none() || self.budget.on_exhaust == BudgetExhaustAction::WarnOnly {
             return 0;
         }
         i64::try_from(self.budget.max_tokens_per_day).unwrap_or(i64::MAX)
@@ -693,6 +714,7 @@ async fn complete_through(
         let day_start = today_start_utc_rfc3339();
         let minute_start = minute_ago_utc_rfc3339();
         let reservation = Reservation {
+            paid_by: billing.paid_by.as_ref(),
             credential_id: cred_id,
             user_id: billing.user_id,
             agent_id: billing.agent_id,
@@ -1083,8 +1105,8 @@ async fn refusal(
     let totals = credential_usage::totals(
         db,
         cred_id,
-        billing.user_id,
-        billing.agent_id,
+        billing.payer_user(),
+        billing.payer_agent(),
         day_start,
         minute_start,
     )
@@ -1094,7 +1116,7 @@ async fn refusal(
     let (reason, agent) = if refuses(caps.agent_tokens, totals.agent_tokens) {
         (
             format!(
-                "agent daily token budget of {} has {} used today",
+                "{AGENT_BUDGET} of {} has {} used today",
                 caps.agent_tokens, totals.agent_tokens
             ),
             true,
@@ -1138,7 +1160,7 @@ async fn warn_over_agent_budget(
     (day_start, minute_start): (&str, &str),
 ) {
     let cap = billing.budget.max_tokens_per_day;
-    if billing.agent_id.is_none()
+    if billing.payer_agent().is_none()
         || cap == 0
         || billing.budget.on_exhaust != BudgetExhaustAction::WarnOnly
     {
@@ -1147,8 +1169,8 @@ async fn warn_over_agent_budget(
     if let Ok(totals) = credential_usage::totals(
         db,
         cred_id,
-        billing.user_id,
-        billing.agent_id,
+        billing.payer_user(),
+        billing.payer_agent(),
         day_start,
         minute_start,
     )
@@ -1156,7 +1178,7 @@ async fn warn_over_agent_budget(
         && u64::try_from(totals.agent_tokens).is_ok_and(|used| used > cap)
     {
         warn!(
-            agent_id = ?billing.agent_id,
+            agent_id = ?billing.payer_agent(),
             used = totals.agent_tokens,
             cap,
             "agent is over its daily token budget (on_exhaust = warn_only)"
@@ -5381,6 +5403,7 @@ mod tests {
                     agent_id: Some(agent_id),
                     agent_team: None,
                     budget: BudgetPolicy::default(),
+                    paid_by: None,
                 },
             }
         }

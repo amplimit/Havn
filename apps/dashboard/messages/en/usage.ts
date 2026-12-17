@@ -32,6 +32,16 @@ const usage = {
   byAgent: "by agent",
   byModel: "by model",
   byUser: "by user",
+  paidTitle: "requests asked, in others' agents",
+  paidIntro: "What others' agents spent answering these requests, asked on further too, by request: it is counted on the one who asked, in the totals above too.",
+  forOthersTitle: "for others' requests, not counted here",
+  forOthersIntro: "What these agents spent answering others: it is counted on the one who asked first, not in this use or budget.",
+  betweenTitle: "between people",
+  betweenIntro: "What agents spent answering others' requests, counted on the one who asked first.",
+  onBehalfBy: "{worker} · {agent}",
+  onBehalfFor: "for {payer}",
+  aRequest: "a request",
+  othersAgents: "(others' agents, for requests asked)",
 } as const;
 
 export default usage;
