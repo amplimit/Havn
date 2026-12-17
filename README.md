@@ -71,6 +71,7 @@ For a dev box without isolation, `HAVN_SPAWNER=subprocess havn start` runs agent
 - [Models](docs/en/models.md): The models agents may use, prices, thinking, endpoints, local models, Claude Code.
 - [Accounts and multi-user mode](docs/en/accounts.md): Signing in with accounts, teams and roles, or behind a single sign-on proxy.
 - [Security model](docs/en/security.md): How agents are isolated, and what leaves the host.
+- [Security whitepaper](docs/en/whitepaper.md): For whoever decides whether Havn may hold company data: what it protects, who sees what, and where it stops.
 - [Policy and tool hooks](docs/en/policy.md): What an agent may do, set per role and per agent, and hooks on tool calls.
 - [Secrets for tools](docs/en/secrets.md): Keys an agent's tools use without seeing them.
 - [MCP servers](docs/en/mcp.md): Local and remote MCP servers, and their settings page.

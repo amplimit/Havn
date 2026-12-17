@@ -76,6 +76,7 @@ havn model add anthropic:claude-sonnet-4-6
 - [模型](zh/models.md)：Agent 可用的模型、价格、思考、端点、本地模型、Claude Code。
 - [账号与多用户模式](zh/accounts.md)：账号登录、团队与角色，或放在单点登录代理后面。
 - [安全模型](zh/security.md)：Agent 如何隔离，哪些内容会离开主机。
+- [安全白皮书](zh/whitepaper.md)：写给决定 Havn 能否存放公司数据的人：它保护什么、谁能看到什么、管不到哪里。
 - [策略与工具钩子](zh/policy.md)：Agent 能做什么，按角色和按 Agent 设置，以及工具调用钩子。
 - [工具密钥](zh/secrets.md)：Agent 的工具使用但看不到的密钥。
 - [MCP 服务器](zh/mcp.md)：本地与远程 MCP 服务器及其设置页。
