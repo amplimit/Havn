@@ -96,7 +96,7 @@ server {
 }
 ```
 
-`allowed_origins` 里写源，不带路径：`"https://app.lanting.dev"`。webhook 的调用地址则是 `https://app.lanting.dev/schen/hooks/<id>`。代理会把浏览器发来的请求头原样转发，除非自己设置了同名的头，所以把兰亭放在主机根路径下的代理最好清掉这个头（nginx 里写 `proxy_set_header X-Forwarded-Prefix "";`）。
+`allowed_origins` 里写源，不带路径：`"https://app.lanting.dev"`。webhook 的调用地址则是 `https://app.lanting.dev/schen/hooks/<id>`。代理会把浏览器发来的请求头原样转发，除非自己设置了同名的头，所以把兰亭放在主机根路径下的代理最好清掉这个头（nginx 里写 `proxy_set_header X-Forwarded-Prefix "";`）。被这个头改变过的回答带 `Cache-Control: private`，回给可信代理的每个回答都带 `Vary: X-Forwarded-Prefix`，所以代理前面的 CDN（例如 Cloudflare）不会把带路径的页面或脚本存下来给别人用；路径下的实例也因此用不上 CDN 缓存。CDN 上如果设了不管源站缓存头、一律缓存的规则（Cloudflare 的“Ignore cache-control header”），这层保护就失效了。
 
 在路径下，登录用的 cookie 是 `__Secure-lanting_session` 和 `__Secure-lanting_browser`，带 `Path=/schen`（仍然是 `HttpOnly`、`SameSite=Lax`、`Secure`），浏览器只把各个兰亭自己的 cookie 发给它自己；在根路径下仍是整个主机的 `__Host-` cookie，和以前一样。Dashboard 存在浏览器里的东西（主题、语言、草稿）也按路径分开。对浏览器来说，同一个主机名下的几个兰亭仍是同一个源：路径隔开的是登录，不是页面。
 

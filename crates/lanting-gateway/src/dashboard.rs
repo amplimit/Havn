@@ -19,7 +19,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::{LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use axum::Router;
 use axum::body::{Body, Bytes};
@@ -43,15 +43,10 @@ const MARK: &[u8] = b"/__lanting_base_path__";
 
 const MAX_PREFIX: usize = 128;
 
-/// Prefixes whose files are kept with the mark replaced; others are
-/// replaced on each request.
-const KEPT_PREFIXES: usize = 4;
-
-/// By prefix and file name, the file with the mark replaced; `None` for
-/// one without it.
-type Replaced = HashMap<String, HashMap<String, Option<Bytes>>>;
-
-static REPLACED: LazyLock<Mutex<Replaced>> = LazyLock::new(Mutex::default);
+/// By the hash of a file's content, where in it the mark stands: the same
+/// for every prefix, so a caller naming prefixes of its own gains nothing
+/// kept.
+static MARKS: LazyLock<Mutex<HashMap<[u8; 32], Arc<[usize]>>>> = LazyLock::new(Mutex::default);
 
 #[derive(Embed)]
 #[folder = "../../apps/dashboard/out/"]
@@ -160,24 +155,17 @@ pub async fn forwarded_prefix(
     }
     let mut values = headers.get_all(&PREFIX).iter();
     let prefix = match (values.next(), values.next()) {
-        (None, _) => return next.run(request).await,
-        (Some(value), None) => value.to_str().ok().map(str::to_string),
-        (Some(_), Some(_)) => None,
+        (None, _) => None,
+        (Some(value), None) => match value.to_str() {
+            Ok("") => None,
+            Ok(prefix) if valid_prefix(prefix) => Some(prefix.to_string()),
+            _ => return by_prefix(bad_prefix(), true),
+        },
+        (Some(_), Some(_)) => return by_prefix(bad_prefix(), true),
     };
-    let prefix = match prefix {
-        Some(prefix) if prefix.is_empty() => {
-            headers.remove(&PREFIX);
-            return next.run(request).await;
-        }
-        Some(prefix) if valid_prefix(&prefix) => prefix,
-        _ => {
-            return (
-                StatusCode::BAD_REQUEST,
-                "X-Forwarded-Prefix is one path such as /lanting: segments of letters, digits \
-                 and . _ ~ -, without a trailing /",
-            )
-                .into_response();
-        }
+    let Some(prefix) = prefix else {
+        headers.remove(&PREFIX);
+        return by_prefix(next.run(request).await, false);
     };
     let mut response = next.run(request).await;
     let location = response.headers().get(header::LOCATION);
@@ -188,7 +176,58 @@ pub async fn forwarded_prefix(
     {
         response.headers_mut().insert(header::LOCATION, to);
     }
+    by_prefix(response, true)
+}
+
+fn bad_prefix() -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        "X-Forwarded-Prefix is one path such as /lanting: segments of letters, digits \
+         and . _ ~ -, without a trailing /",
+    )
+        .into_response()
+}
+
+/// `response` to a trusted peer, which `X-Forwarded-Prefix` could have
+/// changed: caches are told so with `Vary`. One a prefix did change is for
+/// this browser alone, as a shared cache in front of the proxy may keep it
+/// by its address only (Cloudflare ignores `Vary`), and would then give a
+/// prefix one caller chose to everyone.
+fn by_prefix(mut response: Response, prefixed: bool) -> Response {
+    let headers = response.headers_mut();
+    headers.append(header::VARY, HeaderValue::from_static("x-forwarded-prefix"));
+    if prefixed {
+        let cache = headers
+            .get(header::CACHE_CONTROL)
+            .map_or(HeaderValue::from_static("private"), private);
+        headers.insert(header::CACHE_CONTROL, cache);
+    }
     response
+}
+
+/// `Cache-Control` as `value` has it, for this browser alone: `public`
+/// becomes `private`, and `no-store` stays as it is.
+fn private(value: &HeaderValue) -> HeaderValue {
+    let Ok(text) = value.to_str() else {
+        return HeaderValue::from_static("no-store");
+    };
+    let directives = text.split(',').map(str::trim).filter(|d| !d.is_empty());
+    let name = |d: &str| {
+        d.split('=')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+    };
+    if directives.clone().any(|d| name(d) == "no-store") {
+        return value.clone();
+    }
+    let kept = directives.filter(|d| !matches!(name(d).as_str(), "public" | "private"));
+    let cache = std::iter::once("private")
+        .chain(kept)
+        .collect::<Vec<_>>()
+        .join(", ");
+    HeaderValue::from_str(&cache).unwrap_or(HeaderValue::from_static("no-store"))
 }
 
 pub async fn named_host(State(state): State<AppState>, request: Request, next: Next) -> Response {
@@ -289,46 +328,46 @@ async fn serve(method: Method, uri: Uri, headers: HeaderMap) -> Response {
     }
 }
 
-/// `data` with each [`MARK`] replaced by `prefix`, when it has one.
-fn replaced(data: &[u8], prefix: &str) -> Option<Vec<u8>> {
-    let mut found = data
-        .windows(MARK.len())
-        .enumerate()
-        .filter(|(_, window)| *window == MARK)
-        .map(|(at, _)| at)
-        .peekable();
-    found.peek()?;
-    let mut out = Vec::with_capacity(data.len());
+/// Where [`MARK`] stands in `data`, each after the one before.
+fn marks(data: &[u8]) -> Vec<usize> {
+    let mut found = Vec::new();
     let mut from = 0;
-    for at in found {
-        if at < from {
-            continue;
-        }
+    while let Some(at) = data
+        .get(from..)
+        .and_then(|rest| rest.windows(MARK.len()).position(|window| window == MARK))
+    {
+        found.push(from + at);
+        from += at + MARK.len();
+    }
+    found
+}
+
+/// `data` with the mark at each of `at` replaced by `prefix`.
+fn replaced(data: &[u8], at: &[usize], prefix: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len() + at.len() * prefix.len());
+    let mut from = 0;
+    for &at in at {
         out.extend_from_slice(&data[from..at]);
         out.extend_from_slice(prefix.as_bytes());
         from = at + MARK.len();
     }
     out.extend_from_slice(&data[from..]);
-    Some(out)
+    out
 }
 
 /// The file as served under `prefix`.
-fn content(name: &str, data: Cow<'static, [u8]>, prefix: &str) -> Bytes {
-    let as_is = |data: Cow<'static, [u8]>| match data {
+fn content(file: rust_embed::EmbeddedFile, prefix: &str) -> Bytes {
+    let at = MARKS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .entry(file.metadata.sha256_hash())
+        .or_insert_with(|| marks(&file.data).into())
+        .clone();
+    match file.data {
+        data if !at.is_empty() => Bytes::from(replaced(&data, &at, prefix)),
         Cow::Borrowed(data) => Bytes::from_static(data),
         Cow::Owned(data) => Bytes::from(data),
-    };
-    let mut kept = REPLACED.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(known) = kept.get(prefix).and_then(|files| files.get(name)) {
-        return known.clone().unwrap_or_else(|| as_is(data));
     }
-    let made = replaced(&data, prefix).map(Bytes::from);
-    if kept.contains_key(prefix) || kept.len() < KEPT_PREFIXES {
-        kept.entry(prefix.to_string())
-            .or_default()
-            .insert(name.to_string(), made.clone());
-    }
-    made.unwrap_or_else(|| as_is(data))
 }
 
 fn file_response(
@@ -344,7 +383,7 @@ fn file_response(
         "no-cache"
     };
     let kind = HeaderValue::from_str(file.metadata.mimetype());
-    let mut response = Response::new(Body::from(content(name, file.data, prefix)));
+    let mut response = Response::new(Body::from(content(file, prefix)));
     *response.status_mut() = status;
     let headers = response.headers_mut();
     if let Ok(kind) = kind {
@@ -435,16 +474,22 @@ mod tests {
     #[test]
     fn the_mark_is_replaced_wherever_it_is() {
         let file = b"<script src=\"/__lanting_base_path__/_next/a.js\"></script>\"/__lanting_base_path__\"";
+        let at = marks(file);
+        assert_eq!(at, [13, 58]);
         assert_eq!(
-            replaced(file, "/schen").as_deref(),
-            Some(&b"<script src=\"/schen/_next/a.js\"></script>\"/schen\""[..])
+            replaced(file, &at, "/schen"),
+            b"<script src=\"/schen/_next/a.js\"></script>\"/schen\""
         );
         assert_eq!(
-            replaced(file, "").as_deref(),
-            Some(&b"<script src=\"/_next/a.js\"></script>\"\""[..])
+            replaced(file, &at, ""),
+            b"<script src=\"/_next/a.js\"></script>\"\""
         );
-        assert_eq!(replaced(b"/_next/a.js", "/schen"), None);
-        assert_eq!(replaced(b"", ""), None);
+        assert_eq!(
+            marks(b"/__lanting_base_path__/__lanting_base_path__").len(),
+            2
+        );
+        assert!(marks(b"/_next/a.js").is_empty());
+        assert!(marks(b"").is_empty());
     }
 
     #[test]
@@ -525,6 +570,105 @@ mod tests {
             "",
             "not a listed proxy"
         );
+    }
+
+    #[test]
+    fn a_private_answer_keeps_what_is_stricter() {
+        for (from, to) in [
+            (
+                "public, max-age=31536000, immutable",
+                "private, max-age=31536000, immutable",
+            ),
+            ("no-cache", "private, no-cache"),
+            ("Public,max-age=60", "private, max-age=60"),
+            ("private=\"set-cookie\", max-age=60", "private, max-age=60"),
+            ("private", "private"),
+            ("no-store", "no-store"),
+            ("private, No-Store", "private, No-Store"),
+        ] {
+            assert_eq!(private(&HeaderValue::from_static(from)), to, "{from}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_prefixed_answer_is_for_one_browser() {
+        use tower::ServiceExt as _;
+
+        let cached = |cache: &'static str| {
+            get(move || async move { ([(header::CACHE_CONTROL, cache)], "x") })
+        };
+        let api = Router::new()
+            .route("/immutable", cached("public, max-age=31536000, immutable"))
+            .route("/no-cache", cached("no-cache"))
+            .route("/no-store", cached("no-store"))
+            .route("/none", get(|| async { "x" }))
+            .route(
+                "/encoded",
+                get(|| async { ([(header::VARY, "accept-encoding")], "x") }),
+            );
+        let (state, _) = crate::auth::tests::state_with(false).await;
+        let app = router(api, state);
+        let call = |path: &'static str, peer: [u8; 4], prefix: Option<&'static str>| {
+            let app = app.clone();
+            async move {
+                let mut request = Request::builder()
+                    .uri(path)
+                    .header(header::HOST, "127.0.0.1:3000");
+                if let Some(prefix) = prefix {
+                    request = request.header(&PREFIX, prefix);
+                }
+                let mut request = request.body(Body::empty()).expect("request");
+                request
+                    .extensions_mut()
+                    .insert(ConnectInfo(SocketAddr::from((peer, 4000))));
+                let response = app.oneshot(request).await.expect("response");
+                let text = |name: header::HeaderName| {
+                    response
+                        .headers()
+                        .get_all(name)
+                        .iter()
+                        .map(|v| v.to_str().expect("text").to_string())
+                        .collect::<Vec<_>>()
+                };
+                (
+                    response.status(),
+                    text(header::CACHE_CONTROL),
+                    text(header::VARY),
+                )
+            }
+        };
+        let (local, other) = ([127, 0, 0, 1], [10, 1, 2, 3]);
+        let vary = vec!["x-forwarded-prefix".to_string()];
+        for (path, prefixed, root) in [
+            (
+                "/api/immutable",
+                "private, max-age=31536000, immutable",
+                Some("public, max-age=31536000, immutable"),
+            ),
+            ("/api/no-cache", "private, no-cache", Some("no-cache")),
+            ("/api/no-store", "no-store", Some("no-store")),
+            ("/api/none", "private", None),
+        ] {
+            let root = root.map(str::to_string).into_iter().collect::<Vec<_>>();
+            let (status, cache, varies) = call(path, local, Some("/schen")).await;
+            assert_eq!(status, StatusCode::OK, "{path}");
+            assert_eq!(cache, [prefixed], "{path}");
+            assert_eq!(varies, vary, "{path}");
+            for prefix in [None, Some("")] {
+                let (_, cache, varies) = call(path, local, prefix).await;
+                assert_eq!(cache, root, "{path} {prefix:?}");
+                assert_eq!(varies, vary, "{path} {prefix:?}");
+            }
+            let (_, cache, varies) = call(path, other, Some("/schen")).await;
+            assert_eq!(cache, root, "{path}: the header is not the peer's to give");
+            assert!(varies.is_empty(), "{path}");
+        }
+        let (_, _, varies) = call("/api/encoded", local, Some("/schen")).await;
+        assert_eq!(varies, ["accept-encoding", "x-forwarded-prefix"]);
+        let (status, cache, varies) = call("/api/none", local, Some("/schen/")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(cache, ["private"]);
+        assert_eq!(varies, vary);
     }
 
     #[tokio::test]

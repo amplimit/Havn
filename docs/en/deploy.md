@@ -96,7 +96,7 @@ server {
 }
 ```
 
-`allowed_origins` takes the origin, without the path: `"https://app.lanting.dev"`. A webhook is then called at `https://app.lanting.dev/schen/hooks/<id>`. A proxy passes on headers the browser sent unless it sets them itself, so one that serves Lanting at the root of its host had better clear this one (`proxy_set_header X-Forwarded-Prefix "";` in nginx).
+`allowed_origins` takes the origin, without the path: `"https://app.lanting.dev"`. A webhook is then called at `https://app.lanting.dev/schen/hooks/<id>`. A proxy passes on headers the browser sent unless it sets them itself, so one that serves Lanting at the root of its host had better clear this one (`proxy_set_header X-Forwarded-Prefix "";` in nginx). An answer the header changed is `Cache-Control: private` and every answer to a trusted peer has `Vary: X-Forwarded-Prefix`, so a CDN in front of the proxy, such as Cloudflare, does not keep pages or scripts under a path for others; it does not keep them for the instances under a path either. A CDN rule that caches whatever the origin says (Cloudflare's "Ignore cache-control header") undoes this.
 
 Under a path the sign-in cookies are `__Secure-lanting_session` and `__Secure-lanting_browser` with `Path=/schen` (still `HttpOnly`, `SameSite=Lax` and `Secure`), so the browser sends each Lanting on the host its own and no other; at the root they are the `__Host-` cookies of the whole host, as before. The dashboard keeps what the browser stores (theme, language, drafts) per path as well. To the browser, the Lantings on one host name are still one origin: paths keep their sign-ins apart, not their pages.
 
