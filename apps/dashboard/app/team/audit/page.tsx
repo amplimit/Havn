@@ -107,8 +107,8 @@ function TeamAudit({ id }: { id: string }) {
         <div
           className="card px-4 py-3 text-sm"
           style={{
-            color: "var(--color-ruby)",
-            borderColor: "rgba(234, 34, 97, 0.3)",
+            color: "var(--color-danger)",
+            borderColor: "var(--color-danger-border)",
           }}
         >
           {error ?? t("notAdmin")}
@@ -191,7 +191,7 @@ function TeamAudit({ id }: { id: string }) {
                   <pre
                     className="mt-1 overflow-x-auto text-xs leading-relaxed"
                     style={{
-                      background: "rgba(100, 116, 141, 0.05)",
+                      background: "var(--color-neutral-wash)",
                       padding: "8px",
                       borderRadius: "4px",
                     }}

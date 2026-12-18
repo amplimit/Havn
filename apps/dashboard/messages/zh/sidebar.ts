@@ -1,6 +1,7 @@
 import type { Dictionary } from "@/messages";
 
 const sidebar = {
+  product: "兰亭",
   navigation: "导航",
   openNavigation: "打开导航",
   closeNavigation: "关闭导航",
@@ -40,6 +41,10 @@ const sidebar = {
   agentTitle: "{name}（{status}）",
   language: "语言",
   languageBrowser: "跟随浏览器（{name}）",
+  theme: "外观",
+  themeSystem: "跟随系统",
+  themeLight: "浅色",
+  themeDark: "深色",
   versionDashboard: "Dashboard {version}",
   versionGateway: "网关 {version}",
   versionNotReported: "未报告版本",

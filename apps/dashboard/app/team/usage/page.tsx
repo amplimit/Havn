@@ -67,8 +67,8 @@ function TeamUsage({ id }: { id: string }) {
         <div
           className="card px-4 py-3 text-sm"
           style={{
-            color: "var(--color-ruby)",
-            borderColor: "rgba(234, 34, 97, 0.3)",
+            color: "var(--color-danger)",
+            borderColor: "var(--color-danger-border)",
           }}
         >
           {error}

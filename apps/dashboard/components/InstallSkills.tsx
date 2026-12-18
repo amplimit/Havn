@@ -69,7 +69,7 @@ export function InstallSkills({ agentId, onInstalled }: { agentId: string | null
         className="rounded px-4 py-5"
         style={{
           border: `1px dashed ${over ? "var(--color-purple)" : "var(--color-border-purple)"}`,
-          background: over ? "rgba(83, 58, 253, 0.06)" : undefined,
+          background: over ? "var(--color-purple-tint)" : undefined,
         }}
         onDragOver={(e) => {
           e.preventDefault();
@@ -132,7 +132,7 @@ export function InstallSkills({ agentId, onInstalled }: { agentId: string | null
         </p>
       </div>
       <div role="status" className="mt-2 text-sm">
-        {error && <p style={{ color: "var(--color-ruby)" }}>{error}</p>}
+        {error && <p style={{ color: "var(--color-danger)" }}>{error}</p>}
         {done.length > 0 && (
           <p style={{ color: "var(--color-success-text)" }}>{t("done", { names: done.join(", ") })}</p>
         )}
@@ -291,7 +291,7 @@ function PackageDialog({
                     </span>
                   </label>
                   {s.unseen > 0 && (
-                    <p className="mt-2 text-xs" style={{ color: "var(--color-ruby)" }}>
+                    <p className="mt-2 text-xs" style={{ color: "var(--color-danger)" }}>
                       {t("unseen", { count: s.unseen })}
                     </p>
                   )}
@@ -328,7 +328,7 @@ function PackageDialog({
                     </p>
                   )}
                   {(s.problem || outcome?.error) && (
-                    <p className="mt-2 text-xs wrap-anywhere" role="status" style={{ color: "var(--color-ruby)" }}>
+                    <p className="mt-2 text-xs wrap-anywhere" role="status" style={{ color: "var(--color-danger)" }}>
                       {s.problem ?? outcome?.error}
                     </p>
                   )}
@@ -344,7 +344,7 @@ function PackageDialog({
                       </summary>
                       <pre
                         className="mt-2 overflow-auto whitespace-pre-wrap text-xs leading-relaxed wrap-anywhere"
-                        style={{ maxHeight: 280, padding: 12, background: "rgba(100, 116, 141, 0.06)" }}
+                        style={{ maxHeight: 280, padding: 12, background: "var(--color-neutral-wash)" }}
                       >
                         {s.text}
                       </pre>
@@ -374,7 +374,7 @@ function PackageDialog({
           </ul>
         </div>
         <div className="sheet-foot">
-          <span className="sheet-foot-note" role="status" style={{ color: "var(--color-ruby)" }}>
+          <span className="sheet-foot-note" role="status" style={{ color: "var(--color-danger)" }}>
             {error}
           </span>
           <button type="button" className="btn-ghost" disabled={busy} onClick={() => onClose(installed)}>

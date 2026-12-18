@@ -151,8 +151,8 @@ function TeamCredentials({ id }: { id: string }) {
         <div
           className="card px-4 py-3 text-sm"
           style={{
-            color: "var(--color-ruby)",
-            borderColor: "rgba(234, 34, 97, 0.3)",
+            color: "var(--color-danger)",
+            borderColor: "var(--color-danger-border)",
           }}
         >
           {error ?? t("notMember")}
@@ -162,9 +162,9 @@ function TeamCredentials({ id }: { id: string }) {
       <div
         className="inline-flex items-center gap-2 self-start rounded px-3 py-1.5 text-sm"
         style={{
-          background: "rgba(83, 58, 253, 0.06)",
-          color: "var(--color-stripe-purple)",
-          border: "1px solid rgba(83, 58, 253, 0.18)",
+          background: "var(--color-purple-tint)",
+          color: "var(--color-purple)",
+          border: "1px solid var(--color-border-soft-purple)",
         }}
         title={t("encryptedTitle")}
       >
@@ -284,7 +284,7 @@ function TeamCredentials({ id }: { id: string }) {
                       <pre
                         className="mt-1 overflow-x-auto text-xs"
                         style={{
-                          background: "rgba(100, 116, 141, 0.05)",
+                          background: "var(--color-neutral-wash)",
                           padding: "8px",
                           borderRadius: "4px",
                         }}
@@ -307,7 +307,7 @@ function TeamCredentials({ id }: { id: string }) {
                         type="button"
                         onClick={() => onDelete(c)}
                         className="underline"
-                        style={{ color: "var(--color-ruby)" }}
+                        style={{ color: "var(--color-danger)" }}
                       >
                         {t("delete")}
                       </button>

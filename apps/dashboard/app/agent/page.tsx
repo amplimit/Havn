@@ -1527,7 +1527,7 @@ function Chat({ id }: { id: string }) {
       <div className="mx-auto max-w-3xl px-4 py-8 sm:px-8 sm:py-12">
         <div
           className="card px-4 py-3 text-sm"
-          style={{ color: "var(--color-ruby)", borderColor: "rgba(234, 34, 97, 0.3)" }}
+          style={{ color: "var(--color-danger)", borderColor: "var(--color-danger-border)" }}
         >
           {error}
         </div>
@@ -1652,9 +1652,9 @@ function Chat({ id }: { id: string }) {
             role="alert"
             className="border-b px-4 py-3 text-sm sm:px-8"
             style={{
-              borderColor: "rgba(234, 34, 97, 0.3)",
-              backgroundColor: "rgba(234, 34, 97, 0.06)",
-              color: "var(--color-ruby)",
+              borderColor: "var(--color-danger-border)",
+              backgroundColor: "var(--color-danger-tint)",
+              color: "var(--color-danger)",
             }}
           >
             <p className="mb-1 font-medium">{t("failure")}</p>
@@ -1903,7 +1903,7 @@ function Chat({ id }: { id: string }) {
                 type="button"
                 className="tool-button enter text-sm"
                 style={{
-                  backgroundColor: "var(--color-surface)",
+                  backgroundColor: "var(--color-surface-raised)",
                   border: "1px solid var(--color-border-default)",
                   boxShadow: "var(--shadow-ambient)",
                   borderRadius: 999,
@@ -2241,7 +2241,7 @@ function Marked({ text, query }: { text: string; query: string }) {
     <>
       {parts.map((part, i) =>
         i % 2 === 1 ? (
-          <mark key={i} style={{ backgroundColor: "var(--color-highlight, #fde68a)", color: "inherit" }}>
+          <mark key={i} style={{ backgroundColor: "var(--color-highlight)", color: "inherit" }}>
             {part}
           </mark>
         ) : (
@@ -2268,7 +2268,7 @@ function SearchResults({
   const muted = { color: "var(--color-body)" };
   if (error) {
     return (
-      <p className="px-4 text-xs" role="alert" style={{ color: "var(--color-ruby)" }}>
+      <p className="px-4 text-xs" role="alert" style={{ color: "var(--color-danger)" }}>
         {error}
       </p>
     );
@@ -2474,7 +2474,7 @@ function Bubble({
       data-turn={bubble.turn}
       style={
         found
-          ? { outline: "2px solid var(--color-stripe-purple)", outlineOffset: 4, borderRadius: 8 }
+          ? { outline: "2px solid var(--color-purple)", outlineOffset: 4, borderRadius: 8 }
           : undefined
       }
     >
@@ -2492,8 +2492,8 @@ function Bubble({
           borderRadius: "var(--radius-large)",
           ...(bubble.role === "you"
             ? {
-                backgroundColor: "rgba(83, 58, 253, 0.08)",
-                color: "var(--color-deep-navy)",
+                backgroundColor: "var(--color-purple-tint)",
+                color: "var(--color-text)",
               }
             : isSystem
               ? {
@@ -2504,7 +2504,7 @@ function Bubble({
                   fontSize: 12,
                 }
               : {
-                  color: "var(--color-deep-navy)",
+                  color: "var(--color-text)",
                 }),
         }}
       >
@@ -2636,7 +2636,7 @@ function AttachmentCard({
         >
           <FileText size={20} className="shrink-0" aria-hidden="true" style={{ color: "var(--color-body)" }} />
           <span className="min-w-0">
-            <span className="block truncate text-sm" style={{ color: "var(--color-deep-navy)" }}>
+            <span className="block truncate text-sm" style={{ color: "var(--color-text)" }}>
               {file.name}
             </span>
             <span className="block text-xs" style={{ color: "var(--color-body)" }}>
@@ -2653,7 +2653,7 @@ function AttachmentCard({
           aria-label={t("attachments.remove", { name: file.name })}
           title={t("attachments.removeTitle")}
           className="absolute -right-1.5 -top-1.5 rounded-full p-0.5"
-          style={{ backgroundColor: "var(--color-deep-navy)", color: "white" }}
+          style={{ backgroundColor: "var(--color-inverse)", color: "var(--color-on-inverse)" }}
         >
           <X size={12} aria-hidden="true" />
         </button>
@@ -2751,7 +2751,7 @@ function MessageInput({
         fontFamily: "inherit",
         padding: bare ? "12px 12px 4px" : "10px 12px",
         lineHeight: 1.45,
-        ...(bare ? { fontSize: 15, color: "var(--color-deep-navy)" } : {}),
+        ...(bare ? { fontSize: 15, color: "var(--color-text)" } : {}),
       }}
     />
   );
@@ -2942,7 +2942,7 @@ function MemoryNote({ agentId, changes }: { agentId: string; changes: MemoryChan
     <div
       className="self-start rounded px-3 py-2 text-xs"
       role="status"
-      style={{ background: "rgba(83, 58, 253, 0.06)", color: "var(--color-body)" }}
+      style={{ background: "var(--color-purple-tint)", color: "var(--color-body)" }}
     >
       {changes.map((c, i) => (
         <MemoryChangeLine key={`${c.key}-${i}`} agentId={agentId} change={c} />
@@ -3072,7 +3072,7 @@ function MemoryChangeLine({ agentId, change }: { agentId: string; change: Memory
         </>
       )}
       {error && (
-        <span role="alert" style={{ color: "var(--color-ruby)" }}>
+        <span role="alert" style={{ color: "var(--color-danger)" }}>
           {error}
         </span>
       )}
@@ -3138,7 +3138,7 @@ function RowButton({
       disabled={disabled}
       title={title}
       aria-label={label}
-      className="inline-flex items-center gap-1 rounded px-2 py-1 transition-colors hover:bg-[rgba(100,116,141,0.08)] disabled:opacity-40"
+      className="inline-flex items-center gap-1 rounded px-2 py-1 transition-colors hover:bg-hover disabled:opacity-40"
       style={{ background: "transparent" }}
     >
       {children}
@@ -3174,7 +3174,7 @@ function ActionRow({
         onClick={(e) => void copy(text, e.currentTarget)}
         title={t("actions.copyTitle")}
         aria-label={copied ? t("actions.copied") : t("actions.copyLabel")}
-        className="rounded px-2 py-1 transition-colors hover:bg-[rgba(100,116,141,0.08)]"
+        className="rounded px-2 py-1 transition-colors hover:bg-hover"
         style={{ background: "transparent", color: copied ? "var(--color-success-text)" : undefined }}
       >
         <span className="inline-flex items-center gap-1">
@@ -3192,7 +3192,7 @@ function ActionRow({
           onClick={onRetry}
           title={t("actions.retryTitle")}
           aria-label={t("actions.retry")}
-          className="rounded px-2 py-1 transition-colors hover:bg-[rgba(100,116,141,0.08)]"
+          className="rounded px-2 py-1 transition-colors hover:bg-hover"
           style={{ background: "transparent" }}
         >
           <span className="inline-flex items-center gap-1">
@@ -3313,7 +3313,7 @@ function LiveThinking({ text, active }: { text: string; active: boolean }) {
       <Fold
         head={
           <>
-            <Brain size={14} className="shrink-0" aria-hidden="true" style={{ color: "var(--color-stripe-purple-mid)" }} />
+            <Brain size={14} className="shrink-0" aria-hidden="true" style={{ color: "var(--color-purple-mid)" }} />
             <span className={`min-w-0 truncate font-medium ${active ? "shimmer" : ""}`}>
               {active || took === null
                 ? t("thinking.active")
@@ -3379,7 +3379,7 @@ function Fold({
           }
           setOpen(!open);
         }}
-        className="flex w-full min-w-0 items-center gap-1.5 rounded py-0.5 text-left transition-colors hover:text-[var(--color-deep-navy)]"
+        className="flex w-full min-w-0 items-center gap-1.5 rounded py-0.5 text-left transition-colors hover:text-[var(--color-text)]"
       >
         <ChevronRight size={14} className="fold-arrow shrink-0" data-open={open} aria-hidden="true" />
         {head}
@@ -3497,7 +3497,7 @@ function TraceList({ items, leftOut }: { items: TraceItem[]; leftOut: number }) 
         <li>
           <button
             type="button"
-            className="py-0.5 underline decoration-dotted underline-offset-2 hover:text-[var(--color-deep-navy)]"
+            className="py-0.5 underline decoration-dotted underline-offset-2 hover:text-[var(--color-text)]"
             onClick={() => setAll(true)}
           >
             {t("trace.showMore", { count: String(items.length - STEPS_SHOWN) })}
@@ -3518,8 +3518,8 @@ function ThinkingStep({ text }: { text: string }) {
     <Fold
       head={
         <>
-          <Brain size={14} className="shrink-0" aria-hidden="true" style={{ color: "var(--color-stripe-purple-mid)" }} />
-          <span className="shrink-0 font-medium" style={{ color: "var(--color-deep-navy)" }}>
+          <Brain size={14} className="shrink-0" aria-hidden="true" style={{ color: "var(--color-purple-mid)" }} />
+          <span className="shrink-0 font-medium" style={{ color: "var(--color-text)" }}>
             {t("thinking.thought")}
           </span>
         </>
@@ -3561,7 +3561,7 @@ function ToolStep({ step }: { step: Extract<TraceItem, { kind: "step" }> }) {
           <ToolIcon tool={step.tool} color={step.error ? "var(--color-warning-text)" : "var(--color-label)"} />
           <span
             className="shrink-0 font-medium"
-            style={{ color: step.error ? "var(--color-warning-text)" : "var(--color-deep-navy)" }}
+            style={{ color: step.error ? "var(--color-warning-text)" : "var(--color-text)" }}
           >
             {did}
           </span>
@@ -3801,7 +3801,7 @@ function LiveBubble({ text }: { text: string }) {
   return (
     <div className="enter flex flex-col items-start">
       <div className="live-grow w-full" style={{ height }}>
-        <div ref={inner} style={{ color: "var(--color-deep-navy)" }} aria-live="polite">
+        <div ref={inner} style={{ color: "var(--color-text)" }} aria-live="polite">
           <Markdown writing>{text}</Markdown>
         </div>
       </div>
@@ -3863,7 +3863,7 @@ function TypingBubble({ step }: { step: Step | null }) {
                 width: 6,
                 height: 6,
                 borderRadius: "50%",
-                background: "var(--color-stripe-purple)",
+                background: "var(--color-purple)",
                 animation: "lanting-breathe 1.6s ease-in-out infinite",
               }}
             />
@@ -3891,8 +3891,8 @@ function Spinner() {
       style={{
         width: 12,
         height: 12,
-        border: "1.5px solid rgba(255,255,255,0.4)",
-        borderTopColor: "white",
+        border: "1.5px solid color-mix(in srgb, currentColor 40%, transparent)",
+        borderTopColor: "currentColor",
         borderRadius: "50%",
         display: "inline-block",
         animation: "lanting-spin 0.7s linear infinite",
@@ -3996,7 +3996,7 @@ function Composer({
             className="card enter mb-2 overflow-y-auto py-1 text-sm"
             role="listbox"
             aria-label={t("composer.commands")}
-            style={{ maxHeight: 240, backgroundColor: "var(--color-surface)", boxShadow: "var(--shadow-ambient)" }}
+            style={{ maxHeight: 240, backgroundColor: "var(--color-surface-raised)", boxShadow: "var(--shadow-ambient)" }}
           >
             {suggested.map((c) => (
               <li key={c.name}>
@@ -4009,7 +4009,7 @@ function Composer({
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => setDraft(`/${c.name}${c.args ? " " : ""}`)}
                 >
-                  <span className="font-mono" style={{ color: "var(--color-deep-navy)" }}>
+                  <span className="font-mono" style={{ color: "var(--color-text)" }}>
                     /{c.name}
                     {c.args && <span style={{ color: "var(--color-body)" }}> {c.args}</span>}
                   </span>
@@ -4059,7 +4059,7 @@ function Composer({
           ) : (
             <div
               className="w-full overflow-y-auto px-3 pb-1 pt-3"
-              style={{ minHeight: 56, maxHeight: 360, color: "var(--color-deep-navy)" }}
+              style={{ minHeight: 56, maxHeight: 360, color: "var(--color-text)" }}
               aria-label={t("composer.previewLabel")}
             >
               <Markdown>{draft}</Markdown>
@@ -4127,7 +4127,7 @@ function Composer({
                       width: 6,
                       height: 6,
                       borderRadius: "50%",
-                      background: "var(--color-stripe-purple)",
+                      background: "var(--color-purple)",
                       animation: "lanting-breathe 1.6s ease-in-out infinite",
                     }}
                   />

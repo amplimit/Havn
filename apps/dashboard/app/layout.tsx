@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Suspense } from "react";
 import "@fontsource-variable/inter";
 import "./globals.css";
@@ -7,10 +7,18 @@ import { ConfirmHost } from "@/components/Confirm";
 import { LanguageProvider } from "@/lib/i18n";
 
 export const metadata: Metadata = {
-  title: "lanting dashboard",
+  title: "Lanting",
   description:
     "Multi-tenant autonomous agent platform — manage agents, credentials, and chat sessions.",
 };
+
+// The canvas takes the system's theme before the stylesheet arrives.
+export const viewport: Viewport = { colorScheme: "light dark" };
+
+// The theme the user chose (lib/theme.ts), set before the first paint, so a
+// page never shows the other one first. Without a choice the CSS follows the
+// system's.
+const THEME_SCRIPT = `(function(){var t=null;try{t=localStorage.getItem("lanting.theme")}catch(e){}if(t==="light"||t==="dark")document.documentElement.dataset.theme=t})()`;
 
 export default function RootLayout({
   children,
@@ -18,7 +26,11 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="en">
+    // The script sets data-theme on <html> before React sees it.
+    <html lang="en" suppressHydrationWarning>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} />
+      </head>
       <body>
         {/* Pages read their agent or team from the address (`?id=`), which
             a static page only knows in the browser; the language too. */}

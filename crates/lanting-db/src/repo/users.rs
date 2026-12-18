@@ -270,6 +270,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_user_s_theme_is_kept_until_cleared() {
+        let pool = connect_in_memory().await.expect("connect");
+        let user = create(
+            &pool,
+            NewUser {
+                display_name: "Ada",
+            },
+        )
+        .await
+        .expect("create");
+        assert_eq!(theme(&pool, user.id).await.expect("read"), None);
+        set_theme(&pool, user.id, Some("dark")).await.expect("set");
+        assert_eq!(
+            theme(&pool, user.id).await.expect("read").as_deref(),
+            Some("dark")
+        );
+        assert!(matches!(
+            set_theme(&pool, user.id, Some("blue")).await,
+            Err(DbError::InvalidValue { .. })
+        ));
+        set_theme(&pool, user.id, None).await.expect("clear");
+        assert_eq!(theme(&pool, user.id).await.expect("read"), None);
+        assert!(matches!(
+            set_theme(&pool, UserId::new(), Some("light")).await,
+            Err(DbError::NotFound)
+        ));
+    }
+
+    #[tokio::test]
     async fn create_and_find_round_trip() {
         let pool = connect_in_memory().await.expect("connect");
         let created = create(
@@ -515,6 +544,41 @@ pub async fn set_language(pool: &SqlitePool, user: UserId, language: Option<&str
     let done = sqlx::query("UPDATE users SET language = ?2 WHERE id = ?1")
         .bind(user.to_string())
         .bind(language)
+        .execute(pool)
+        .await?;
+    if done.rows_affected() == 0 {
+        return Err(DbError::NotFound);
+    }
+    Ok(())
+}
+
+/// The themes the dashboard has.
+pub const THEMES: [&str; 2] = ["light", "dark"];
+
+/// The theme `user` sees the dashboard in, `None` when they have not
+/// chosen one.
+pub async fn theme(pool: &SqlitePool, user: UserId) -> Result<Option<String>> {
+    let theme: Option<Option<String>> = sqlx::query_scalar("SELECT theme FROM users WHERE id = ?1")
+        .bind(user.to_string())
+        .fetch_optional(pool)
+        .await?;
+    Ok(theme.flatten())
+}
+
+/// Set the theme `user` sees the dashboard in, one of [`THEMES`]; `None`
+/// clears it.
+pub async fn set_theme(pool: &SqlitePool, user: UserId, theme: Option<&str>) -> Result<()> {
+    if let Some(theme) = theme
+        && !THEMES.contains(&theme)
+    {
+        return Err(DbError::InvalidValue {
+            column: "users.theme",
+            message: format!("{theme:?} is not one of light, dark"),
+        });
+    }
+    let done = sqlx::query("UPDATE users SET theme = ?2 WHERE id = ?1")
+        .bind(user.to_string())
+        .bind(theme)
         .execute(pool)
         .await?;
     if done.rows_affected() == 0 {

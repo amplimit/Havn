@@ -1,10 +1,11 @@
 "use client";
 
 import { useId } from "react";
+import { Lockup } from "@/components/Sidebar";
 
 /** What someone is, beside their name. */
 export const PILL: React.CSSProperties = {
-  background: "rgba(100, 116, 141, 0.1)",
+  background: "var(--color-neutral-tint)",
   color: "var(--color-body)",
 };
 
@@ -12,10 +13,13 @@ export const PILL: React.CSSProperties = {
 export function LoginCard({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <div className="flex min-h-screen items-center justify-center px-4 py-12">
-      <section className="card w-full max-w-sm px-6 py-8" aria-labelledby="login-title">
-        {/* eslint-disable-next-line no-restricted-syntax -- the product's name */}
-        <p className="mb-6" style={{ color: "var(--color-deep-navy)", fontWeight: 600, fontSize: 22 }}>
-          lanting
+      <section
+        className="card w-full max-w-sm px-6 py-8"
+        style={{ backgroundColor: "var(--color-surface-raised)" }}
+        aria-labelledby="login-title"
+      >
+        <p className="mb-6 flex items-center">
+          <Lockup height={28} />
         </p>
         <h1 id="login-title" className="display-h3 mb-4">
           {title}
@@ -79,7 +83,7 @@ export function LoginField({
 /** What went wrong, read out when it comes. */
 export function LoginError({ children }: { children: React.ReactNode }) {
   return (
-    <p role="alert" className="text-sm wrap-anywhere empty:hidden" style={{ color: "var(--color-ruby)" }}>
+    <p role="alert" className="text-sm wrap-anywhere empty:hidden" style={{ color: "var(--color-danger)" }}>
       {children}
     </p>
   );

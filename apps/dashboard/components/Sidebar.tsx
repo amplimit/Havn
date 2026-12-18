@@ -39,14 +39,15 @@ import { ApiError, api, type AgentView, type MeView, type TeamView } from "@/lib
 import { isOutside } from "@/lib/login";
 import { useLanguage } from "@/lib/i18n";
 import { browserLanguage } from "@/lib/language";
+import { chosen as chosenTheme, choose as chooseTheme, isTheme, onChange as onTheme } from "@/lib/theme";
 import { LANGUAGES, type Language } from "@/messages";
 
 const POLL_MS = 5000;
 const DASHBOARD_VERSION = process.env.NEXT_PUBLIC_DASHBOARD_VERSION ?? "unknown";
 const SOURCE_URL = process.env.NEXT_PUBLIC_SOURCE_URL;
 
-const COUNT_STYLE = { backgroundColor: "var(--color-stripe-purple)", color: "#fff", border: "none" };
-const ACTIVE_BG = "rgba(83, 58, 253, 0.07)";
+const COUNT_STYLE = { backgroundColor: "var(--color-primary)", color: "var(--color-on-primary)", border: "none" };
+const ACTIVE_BG = "var(--color-purple-tint)";
 /** Where the browser keeps whether the sidebar is narrowed to its icons. */
 const NARROW_KEY = "lanting.sidebar.narrow";
 // Without storage, the choice lasts while the page is open.
@@ -226,9 +227,8 @@ function Bar() {
           backgroundColor: "var(--color-surface)",
         }}
       >
-        {/* eslint-disable-next-line no-restricted-syntax -- the product's name */}
-        <Link href="/" style={LOGO_STYLE}>
-          lanting
+        <Link href="/" className="flex items-center gap-2" style={LOGO_STYLE}>
+          <Lockup height={24} />
         </Link>
         <button
           ref={menuButton}
@@ -238,7 +238,7 @@ function Bar() {
           aria-expanded={open}
           aria-controls="sidebar"
           className="-mr-2 flex h-11 w-11 items-center justify-center rounded"
-          style={{ color: "var(--color-deep-navy)" }}
+          style={{ color: "var(--color-text)" }}
         >
           <Menu size={22} aria-hidden="true" />
         </button>
@@ -246,7 +246,7 @@ function Bar() {
       {open && (
         <div
           className="fixed inset-0 z-40 md:hidden"
-          style={{ backgroundColor: "rgba(6, 27, 49, 0.35)" }}
+          style={{ backgroundColor: "var(--color-backdrop)" }}
           onClick={() => setOpen(false)}
           aria-hidden="true"
         />
@@ -273,9 +273,8 @@ function Bar() {
         }}
       >
       <div className={`flex items-center justify-between ${narrow ? "md:justify-center" : ""}`}>
-        {/* eslint-disable-next-line no-restricted-syntax -- the product's name */}
-        <Link href="/" className={`px-5 py-5 ${narrow ? "md:hidden" : ""}`} style={LOGO_STYLE}>
-          lanting
+        <Link href="/" className={`flex items-center gap-2 px-5 py-5 ${narrow ? "md:hidden" : ""}`} style={LOGO_STYLE}>
+          <Lockup height={24} />
         </Link>
         <button
           type="button"
@@ -298,7 +297,7 @@ function Bar() {
           onClick={() => setOpen(false)}
           aria-label={t("closeNavigation")}
           className="mr-2 flex h-11 w-11 items-center justify-center rounded md:hidden"
-          style={{ color: "var(--color-deep-navy)" }}
+          style={{ color: "var(--color-text)" }}
         >
           <X size={20} aria-hidden="true" />
         </button>
@@ -313,7 +312,7 @@ function Bar() {
             </div>
           )}
           {error && (
-            <div role="alert" className="px-2 py-2 text-sm" style={{ color: "var(--color-ruby)" }}>
+            <div role="alert" className="px-2 py-2 text-sm" style={{ color: "var(--color-danger)" }}>
               {error}
             </div>
           )}
@@ -331,10 +330,10 @@ function Bar() {
                 href={href}
                 title={narrow ? t("agentTitle", { name: a.name, status: t(`status.${pill(a.status, a.connected)}`) }) : undefined}
                 aria-current={active && pathname === "/agent" ? "page" : active ? "true" : undefined}
-                className={`flex items-center justify-between gap-2 rounded px-2 py-1.5 text-sm transition-colors hover:bg-[rgba(83,58,253,0.05)] ${centred}`}
+                className={`flex items-center justify-between gap-2 rounded px-2 py-1.5 text-sm transition-colors hover:bg-purple-wash ${centred}`}
                 style={{
                   backgroundColor: active ? ACTIVE_BG : undefined,
-                  color: active ? "var(--color-stripe-purple)" : "var(--color-deep-navy)",
+                  color: active ? "var(--color-purple)" : "var(--color-text)",
                   borderRadius: "var(--radius-tight)",
                 }}
               >
@@ -373,10 +372,10 @@ function Bar() {
                   href={href}
                   title={narrow ? team.name : undefined}
                   aria-current={active && pathname === "/team" ? "page" : active ? "true" : undefined}
-                  className={`flex items-center justify-between gap-2 rounded px-2 py-1.5 text-sm transition-colors hover:bg-[rgba(83,58,253,0.05)] ${centred}`}
+                  className={`flex items-center justify-between gap-2 rounded px-2 py-1.5 text-sm transition-colors hover:bg-purple-wash ${centred}`}
                   style={{
                     backgroundColor: active ? ACTIVE_BG : undefined,
-                    color: active ? "var(--color-stripe-purple)" : "var(--color-deep-navy)",
+                    color: active ? "var(--color-purple)" : "var(--color-text)",
                     borderRadius: "var(--radius-tight)",
                   }}
                 >
@@ -387,7 +386,7 @@ function Bar() {
                       className={`pill ${narrow ? "md:hidden" : ""}`}
                       title={t("teamAdminTitle")}
                       style={{
-                        background: "rgba(83, 58, 253, 0.1)",
+                        background: "var(--color-purple-tint-strong)",
                         color: "var(--color-purple)",
                       }}
                     >
@@ -452,6 +451,7 @@ function Bar() {
         <div className={narrow ? "md:hidden" : ""}>
           {me?.open_to_all && <OpenToAll />}
           <LanguageSelect />
+          <ThemeSelect />
           <VersionLine gateway={gatewayVersion} newer={newerRelease} />
         </div>
       </div>
@@ -474,12 +474,42 @@ export function PageContent({ children }: { children: React.ReactNode }) {
 }
 
 const LOGO_STYLE: React.CSSProperties = {
-  color: "var(--color-deep-navy)",
+  color: "var(--color-text)",
   fontWeight: 600,
   fontSize: 22,
   letterSpacing: "-0.4px",
   lineHeight: 1,
 };
+
+// The wordmarks of lockup-en-color.svg and lockup-zh-color.svg, beside the
+// mark: Lanting in English, 兰亭 in Chinese, in the logo's ink.
+const WORDMARKS = {
+  en: { width: 394.9, at: "114 76.7", d: "M0.03 0V-57.4H11.27V-10.25H36.52V0ZM55.29 0.98Q47.91 0.98 43.85 -2.3Q39.79 -5.58 39.79 -11.56Q39.79 -18.12 44.18 -21.44Q48.57 -24.76 56.52 -24.76H66.2Q65.62 -28.54 63.82 -30.55Q62.02 -32.55 58.65 -32.55Q56.03 -32.55 53.9 -31.41Q51.77 -30.26 50.29 -27.88L40.78 -31.16Q41.93 -33.78 44.14 -36.28Q46.35 -38.79 49.92 -40.39Q53.49 -41.98 58.65 -41.98Q64.89 -41.98 69.03 -39.61Q73.17 -37.23 75.18 -32.92Q77.19 -28.62 77.1 -22.71L76.86 0H66.77L66.61 -4.76Q65.05 -1.97 62.22 -0.49Q59.39 0.98 55.29 0.98ZM57.1 -8.04Q59.72 -8.04 61.85 -9.27Q63.98 -10.5 65.21 -12.46Q66.44 -14.43 66.44 -16.56V-16.73H60.29Q54.96 -16.73 52.91 -15.46Q50.86 -14.19 50.86 -11.89Q50.86 -10.09 52.5 -9.06Q54.14 -8.04 57.1 -8.04ZM85.21 0V-41H95.38L95.87 -35.42Q97.84 -38.62 100.92 -40.3Q103.99 -41.98 107.93 -41.98Q112.77 -41.98 116.21 -40.02Q119.65 -38.05 121.46 -33.91Q123.26 -29.77 123.18 -23.21V0H112.36V-20.99Q112.36 -25.17 111.41 -27.47Q110.47 -29.77 108.75 -30.79Q107.03 -31.82 104.73 -31.82Q100.55 -31.9 98.29 -29.27Q96.04 -26.65 96.04 -21.48V0ZM148.18 0.98Q141.38 0.98 137.89 -2.38Q134.41 -5.74 134.41 -11.97V-31.82H127.76V-41H134.41V-53.79H145.23V-41H155.48V-31.82H145.23V-14.35Q145.23 -11.73 146.38 -10.37Q147.53 -9.02 149.74 -9.02Q150.56 -9.02 151.54 -9.39Q152.53 -9.76 153.59 -10.5L157.37 -2.38Q155.4 -0.9 152.98 0.04Q150.56 0.98 148.18 0.98ZM164.41 0V-41H175.23V0ZM169.82 -47.64Q167.36 -47.64 165.48 -49.49Q163.59 -51.33 163.59 -53.87Q163.59 -56.42 165.48 -58.26Q167.36 -60.11 169.82 -60.11Q172.36 -60.11 174.21 -58.26Q176.05 -56.42 176.05 -53.87Q176.05 -51.33 174.21 -49.49Q172.36 -47.64 169.82 -47.64ZM184.74 0V-41H194.91L195.4 -35.42Q197.37 -38.62 200.44 -40.3Q203.52 -41.98 207.45 -41.98Q212.29 -41.98 215.73 -40.02Q219.18 -38.05 220.98 -33.91Q222.79 -29.77 222.7 -23.21V0H211.88V-20.99Q211.88 -25.17 210.94 -27.47Q209.99 -29.77 208.27 -30.79Q206.55 -31.82 204.25 -31.82Q200.07 -31.9 197.82 -29.27Q195.56 -26.65 195.56 -21.48V0ZM249.26 17.47Q244.59 17.47 240.98 16.81Q237.37 16.15 234.91 15.09Q232.45 14.02 230.9 12.96L235.16 4.26Q236.31 4.92 238.19 5.78Q240.08 6.64 242.7 7.26Q245.33 7.87 248.77 7.87Q252.05 7.87 254.55 6.6Q257.05 5.33 258.49 2.67Q259.92 0 259.92 -4.1V-8.04Q257.87 -4.84 254.59 -2.99Q251.31 -1.15 247.13 -1.15Q241.47 -1.15 237.33 -3.61Q233.19 -6.07 230.9 -10.5Q228.6 -14.92 228.6 -20.99Q228.6 -27.39 230.9 -32.1Q233.19 -36.82 237.33 -39.4Q241.47 -41.98 247.13 -41.98Q251.31 -41.98 254.59 -40.06Q257.87 -38.13 259.92 -34.6V-41H270.75V-4.43Q270.75 2.46 268.12 7.42Q265.5 12.38 260.7 14.92Q255.91 17.47 249.26 17.47ZM250.25 -10.25Q253.04 -10.25 255.13 -11.69Q257.22 -13.12 258.37 -15.62Q259.51 -18.12 259.51 -21.32Q259.51 -24.6 258.32 -27.06Q257.14 -29.52 255.04 -30.91Q252.95 -32.31 250.17 -32.31Q247.3 -32.31 245.08 -30.91Q242.87 -29.52 241.64 -27.06Q240.41 -24.6 240.33 -21.32Q240.41 -18.12 241.64 -15.62Q242.87 -13.12 245.12 -11.69Q247.38 -10.25 250.25 -10.25Z" },
+  zh: { width: 257.7, at: "114 73.5", d: "M10.74 -54.33 17.61 -57.66Q19.04 -55.9 20.54 -53.86Q22.03 -51.82 23.26 -49.78Q24.48 -47.74 25.23 -46.1L17.82 -42.36Q17.27 -44 16.12 -46.07Q14.96 -48.14 13.53 -50.32Q12.1 -52.5 10.74 -54.33ZM43.25 -57.8 51.75 -55.28Q50.32 -52.5 48.65 -49.71Q46.99 -46.92 45.39 -44.4Q43.79 -41.89 42.3 -39.98L35.29 -42.36Q36.72 -44.4 38.22 -47.09Q39.71 -49.78 41.04 -52.6Q42.36 -55.42 43.25 -57.8ZM5.98 -24.28H54.2V-16.25H5.98ZM0 -4.56H61.06V3.47H0ZM1.97 -43.25H59.43V-35.09H1.97ZM73.34 -52.77H134.13V-46.04H73.34ZM83.54 -16.59H123.66V-10H83.54ZM73.41 -25.98H133.79V-12.04H126.24V-19.79H80.62V-12.04H73.41ZM90.61 -38.08V-34.27H116.45V-38.08ZM82.45 -43.38H125.09V-28.9H82.45ZM100.06 -15.3H108.97V-2.11Q108.97 0.95 108.09 2.55Q107.2 4.15 104.76 4.96Q102.31 5.71 99.01 5.85Q95.71 5.98 91.36 5.98Q91.02 4.35 90.24 2.28Q89.46 0.2 88.64 -1.43Q90.48 -1.36 92.52 -1.29Q94.56 -1.22 96.22 -1.22Q97.89 -1.22 98.43 -1.22Q99.38 -1.29 99.72 -1.53Q100.06 -1.77 100.06 -2.45ZM97.41 -56.71 105.44 -58.62Q106.52 -56.92 107.65 -54.77Q108.77 -52.63 109.38 -51.07L100.95 -48.89Q100.47 -50.46 99.42 -52.67Q98.36 -54.88 97.41 -56.71Z" },
+} as const;
+
+/** The logo with the product's name, as the dashboard's language writes it. */
+export function Lockup({ height }: { height: number }) {
+  const { language } = useLanguage();
+  const t = useTranslations("sidebar");
+  const word = WORDMARKS[language === "zh" ? "zh" : "en"];
+  return (
+    <svg
+      height={height}
+      viewBox={`0 0 ${word.width} 96`}
+      role="img"
+      aria-label={t("product")}
+      className="shrink-0"
+    >
+      <path
+        d="M6 6H18V66A12 12.6 0 0 0 42 66V60A24 24 0 0 1 90 60V90H78V60A12 12.6 0 0 0 54 60V66A24 24.7 0 0 1 6 66Z"
+        fill="var(--color-logo-ink)"
+      />
+      <circle cx="66" cy="17.8" r="12" fill="var(--color-logo-dot)" />
+      <path d={word.d} transform={`translate(${word.at})`} fill="var(--color-logo-ink)" />
+    </svg>
+  );
+}
 
 /** An agent or team in the narrowed sidebar: its first letter, with a dot while it runs. */
 function Initial({ name, live }: { name: string; live?: boolean }) {
@@ -512,8 +542,8 @@ function SignOut({ narrow }: { narrow: boolean }) {
       type="button"
       onClick={() => void signOut()}
       title={narrow ? t("signOut") : undefined}
-      className={`flex items-center gap-2 rounded px-2 py-1.5 text-left text-sm transition-colors hover:bg-[rgba(83,58,253,0.05)] ${narrow ? "md:justify-center md:py-2" : ""}`}
-      style={{ color: "var(--color-deep-navy)", borderRadius: "var(--radius-tight)" }}
+      className={`flex items-center gap-2 rounded px-2 py-1.5 text-left text-sm transition-colors hover:bg-purple-wash ${narrow ? "md:justify-center md:py-2" : ""}`}
+      style={{ color: "var(--color-text)", borderRadius: "var(--radius-tight)" }}
     >
       <LogOut size={16} className="shrink-0" aria-hidden="true" />
       <span className={narrow ? "md:sr-only" : ""}>{t("signOut")}</span>
@@ -559,10 +589,10 @@ function SidebarLink({
       title={about ?? (narrow ? label : undefined)}
       aria-label={about && `${label}, ${about}`}
       aria-current={active ? "page" : undefined}
-      className={`flex items-center gap-2 rounded px-2 py-1.5 text-sm transition-colors hover:bg-[rgba(83,58,253,0.05)] ${narrow ? "md:justify-center md:py-2" : ""}`}
+      className={`flex items-center gap-2 rounded px-2 py-1.5 text-sm transition-colors hover:bg-purple-wash ${narrow ? "md:justify-center md:py-2" : ""}`}
       style={{
         backgroundColor: active ? ACTIVE_BG : undefined,
-        color: active ? "var(--color-stripe-purple)" : "var(--color-deep-navy)",
+        color: active ? "var(--color-purple)" : "var(--color-text)",
         borderRadius: "var(--radius-tight)",
       }}
     >
@@ -595,6 +625,26 @@ function LanguageSelect() {
             {LANGUAGE_NAMES[l]}
           </option>
         ))}
+      </select>
+    </label>
+  );
+}
+
+/** The theme the user sees the dashboard in, or their system's. */
+function ThemeSelect() {
+  const t = useTranslations("sidebar");
+  const theme = useSyncExternalStore(onTheme, chosenTheme, () => null);
+  return (
+    <label className="mt-2 flex items-center gap-2 px-2 text-xs" style={{ color: "var(--color-body)" }}>
+      <span className="shrink-0 whitespace-nowrap">{t("theme")}</span>
+      <select
+        className="input min-w-0 py-0.5 text-xs"
+        value={theme ?? ""}
+        onChange={(e) => chooseTheme(isTheme(e.target.value) ? e.target.value : null)}
+      >
+        <option value="">{t("themeSystem")}</option>
+        <option value="light">{t("themeLight")}</option>
+        <option value="dark">{t("themeDark")}</option>
       </select>
     </label>
   );

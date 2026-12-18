@@ -1,4 +1,9 @@
-# 兰亭
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/lockup-zh-on-dark.svg">
+    <img src="assets/lockup-zh-color.svg" alt="兰亭" height="56">
+  </picture>
+</h1>
 
 [![Release](https://img.shields.io/github/v/release/amplimit/lanting?sort=semver)](https://github.com/amplimit/lanting/releases/latest)
 [![License](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](../LICENSE)

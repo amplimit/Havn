@@ -66,6 +66,8 @@ export type MeView = {
   ws_token: string;
   /** The language the user reads the dashboard in; null until they choose. */
   language: "en" | "zh" | null;
+  /** The theme the user sees the dashboard in; null for the system's. Absent before 0.4.0. */
+  theme?: "light" | "dark" | null;
   /** May change what is the whole gateway's. Absent before 0.3.5. */
   operator?: boolean;
   /** Signed in with the dashboard's own login, and can sign out. */
@@ -1619,6 +1621,12 @@ export const api = {
     request<{ language: "en" | "zh" | null }>("/me/language", {
       method: "PUT",
       body: JSON.stringify({ language }),
+    }),
+  /** The theme the caller sees the dashboard in; null for the system's. */
+  setTheme: (theme: "light" | "dark" | null) =>
+    request<{ theme: "light" | "dark" | null }>("/me/theme", {
+      method: "PUT",
+      body: JSON.stringify({ theme }),
     }),
   setTimezone: (timezone: string | null) =>
     request<TimezoneView>("/me/timezone", {

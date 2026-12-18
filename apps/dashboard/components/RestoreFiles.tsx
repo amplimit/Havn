@@ -126,7 +126,7 @@ export function RestoreFilesDialog({
                       </span>
                     )}
                     {onlyCopy(f) && (
-                      <span className="block text-xs" style={{ color: "var(--color-ruby)" }}>
+                      <span className="block text-xs" style={{ color: "var(--color-danger)" }}>
                         {f.holds?.length
                           ? t("onlyCopy", { file: files[f.holds[0]].path })
                           : t("onlyCopyForeign")}
@@ -201,7 +201,7 @@ export function RestoredNote({
     <div
       className="self-start rounded px-3 py-2 text-xs"
       role="status"
-      style={{ background: "rgba(83, 58, 253, 0.06)", color: "var(--color-label)" }}
+      style={{ background: "var(--color-purple-tint)", color: "var(--color-label)" }}
     >
       <p className="wrap-anywhere">
         {state === "undone"
@@ -223,7 +223,7 @@ export function RestoredNote({
       {aside.length > 0 && <p className="wrap-anywhere">{t("leftAside", { files: aside.join(", ") })}</p>}
       {state === "gone" && <p>{t("gone")}</p>}
       {changed.length > 0 && <p className="wrap-anywhere">{t("skipped", { files: changed.join(", ") })}</p>}
-      {error && <p style={{ color: "var(--color-ruby)" }}>{error}</p>}
+      {error && <p style={{ color: "var(--color-danger)" }}>{error}</p>}
     </div>
   );
 }

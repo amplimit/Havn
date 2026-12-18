@@ -53,13 +53,13 @@ export default function MediaPage() {
           {t("intro")}
         </p>
         {view && !view.editable && (
-          <p className="mt-3 text-sm" style={{ color: "var(--color-ruby)" }}>
+          <p className="mt-3 text-sm" style={{ color: "var(--color-danger)" }}>
             {t("readOnly")}
           </p>
         )}
       </header>
       {error && (
-        <p className="card mb-6 px-4 py-3 text-sm" role="alert" style={{ color: "var(--color-ruby)" }}>
+        <p className="card mb-6 px-4 py-3 text-sm" role="alert" style={{ color: "var(--color-danger)" }}>
           {error}
         </p>
       )}
@@ -360,8 +360,8 @@ function Card({
           className="pill"
           style={
             on
-              ? { background: "rgba(21, 190, 83, 0.16)", color: "var(--color-success-text)" }
-              : { background: "rgba(100, 116, 141, 0.1)", color: "var(--color-body)" }
+              ? { background: "var(--color-success-tint)", color: "var(--color-success-text)" }
+              : { background: "var(--color-neutral-tint)", color: "var(--color-body)" }
           }
         >
           {on ? t("on") : t("off")}
@@ -407,7 +407,7 @@ function Card({
         </fieldset>
       </form>
       {view.waiting.includes(what) && (
-        <p className="mt-3 text-sm" style={{ color: "var(--color-ruby)" }}>
+        <p className="mt-3 text-sm" style={{ color: "var(--color-danger)" }}>
           {t("waiting")}
         </p>
       )}
@@ -415,13 +415,13 @@ function Card({
         {note && (
           <p
             className="wrap-anywhere"
-            style={{ color: note.ok ? "var(--color-success-text)" : "var(--color-ruby)" }}
+            style={{ color: note.ok ? "var(--color-success-text)" : "var(--color-danger)" }}
           >
             {note.text}
           </p>
         )}
         {error && (
-          <p className="wrap-anywhere" style={{ color: "var(--color-ruby)" }}>
+          <p className="wrap-anywhere" style={{ color: "var(--color-danger)" }}>
             {error}
           </p>
         )}
@@ -437,7 +437,7 @@ function Card({
               )}
             </>
           ) : (
-            <p className="wrap-anywhere" style={{ color: "var(--color-ruby)" }}>
+            <p className="wrap-anywhere" style={{ color: "var(--color-danger)" }}>
               {t("failed", { why: check.said })}
             </p>
           ))}

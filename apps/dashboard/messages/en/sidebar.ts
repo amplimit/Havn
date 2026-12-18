@@ -1,5 +1,6 @@
 // The dashboard's English words for components/Sidebar.tsx: the keys every language has.
 const sidebar = {
+  product: "Lanting",
   navigation: "Navigation",
   openNavigation: "Open navigation",
   closeNavigation: "Close navigation",
@@ -39,6 +40,10 @@ const sidebar = {
   agentTitle: "{name} ({status})",
   language: "Language",
   languageBrowser: "as the browser ({name})",
+  theme: "Appearance",
+  themeSystem: "as the system",
+  themeLight: "light",
+  themeDark: "dark",
   versionDashboard: "dashboard {version}",
   versionGateway: "gateway {version}",
   versionNotReported: "version not reported",

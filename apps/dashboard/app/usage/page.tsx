@@ -169,7 +169,7 @@ export default function UsagePage() {
     <div className="mx-auto grid max-w-4xl gap-6 px-4 py-8">
       <h1 className="display-h2">{t("title")}</h1>
       {error && (
-        <p className="card px-4 py-3 text-sm" role="alert" style={{ color: "var(--color-ruby)" }}>
+        <p className="card px-4 py-3 text-sm" role="alert" style={{ color: "var(--color-danger)" }}>
           {error}
         </p>
       )}

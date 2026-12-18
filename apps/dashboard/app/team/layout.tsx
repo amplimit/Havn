@@ -78,7 +78,7 @@ function TeamFrame({ id, children }: { id: string; children: React.ReactNode }) 
             <span
               className="pill"
               style={{
-                background: "rgba(83, 58, 253, 0.1)",
+                background: "var(--color-purple-tint-strong)",
                 color: "var(--color-purple)",
               }}
             >
@@ -87,7 +87,7 @@ function TeamFrame({ id, children }: { id: string; children: React.ReactNode }) 
           )}
         </div>
         {error && (
-          <p className="mt-2 text-sm" style={{ color: "var(--color-ruby)" }}>
+          <p className="mt-2 text-sm" style={{ color: "var(--color-danger)" }}>
             {error}
           </p>
         )}
