@@ -204,9 +204,9 @@ export default function NewAgentPage() {
             className="mb-4 rounded px-3 py-2 text-sm"
             style={{
               borderRadius: "var(--radius-tight)",
-              backgroundColor: "rgba(234, 34, 97, 0.06)",
-              border: "1px solid rgba(234, 34, 97, 0.3)",
-              color: "var(--color-ruby)",
+              backgroundColor: "var(--color-danger-tint)",
+              border: "1px solid var(--color-danger-border)",
+              color: "var(--color-danger)",
             }}
           >
             {error}

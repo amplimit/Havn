@@ -142,8 +142,8 @@ function Skills({ id }: { id: string }) {
         <div
           className="card mb-6 px-4 py-3 text-sm"
           style={{
-            color: "var(--color-ruby)",
-            borderColor: "rgba(234, 34, 97, 0.3)",
+            color: "var(--color-danger)",
+            borderColor: "var(--color-danger-border)",
           }}
         >
           {error}
@@ -154,8 +154,8 @@ function Skills({ id }: { id: string }) {
         <div
           className="card mb-6 px-4 py-3 text-sm"
           style={{
-            color: "var(--color-ruby)",
-            borderColor: "rgba(234, 34, 97, 0.3)",
+            color: "var(--color-danger)",
+            borderColor: "var(--color-danger-border)",
           }}
         >
           {pinError}
@@ -199,7 +199,7 @@ function Skills({ id }: { id: string }) {
                     <code className="font-mono text-xs" style={{ color: "var(--color-body)" }}>
                       {p.dir ? `skills/${p.dir}/` : "skills/"}
                     </code>
-                    <p className="mt-1 text-sm wrap-anywhere" style={{ color: "var(--color-ruby)" }}>
+                    <p className="mt-1 text-sm wrap-anywhere" style={{ color: "var(--color-danger)" }}>
                       {p.error}
                     </p>
                     {p.sha256 && <SkillHash sha256={p.sha256} />}
@@ -340,7 +340,7 @@ function Skills({ id }: { id: string }) {
                     <pre
                       className="mt-3 overflow-x-auto whitespace-pre-wrap text-xs leading-relaxed"
                       style={{
-                        background: "rgba(100, 116, 141, 0.05)",
+                        background: "var(--color-neutral-wash)",
                         padding: "12px",
                         borderRadius: "4px",
                       }}
@@ -367,7 +367,7 @@ function RemoveButton({ name, busy, onClick }: { name: string; busy: boolean; on
       disabled={busy}
       aria-label={t("remove.labelOf", { name })}
       className="mt-2 block underline disabled:opacity-40 sm:ml-auto"
-      style={{ color: "var(--color-ruby)" }}
+      style={{ color: "var(--color-danger)" }}
     >
       {t("remove.label")}
     </button>
@@ -387,7 +387,7 @@ function SourcePill({ source }: { source: SkillView["source"] }) {
         className="pill"
         title={t("sources.bundledTitle")}
         style={{
-          background: "rgba(100, 116, 141, 0.1)",
+          background: "var(--color-neutral-tint)",
           color: "var(--color-body)",
         }}
       >
@@ -400,7 +400,7 @@ function SourcePill({ source }: { source: SkillView["source"] }) {
       className="pill"
       title={t("sources.workspaceTitle")}
       style={{
-        background: "rgba(83, 58, 253, 0.1)",
+        background: "var(--color-purple-tint-strong)",
         color: "var(--color-purple)",
       }}
     >
@@ -416,7 +416,7 @@ function PinPill() {
       className="pill"
       title={t("pinnedTitle")}
       style={{
-        background: "rgba(15, 190, 83, 0.12)",
+        background: "var(--color-success-tint)",
         color: "var(--color-success-text)",
       }}
     >

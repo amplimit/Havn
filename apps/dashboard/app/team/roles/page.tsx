@@ -137,8 +137,8 @@ function Roles({ id }: { id: string }) {
         <div
           className="card px-4 py-3 text-sm"
           style={{
-            color: "var(--color-ruby)",
-            borderColor: "rgba(234, 34, 97, 0.3)",
+            color: "var(--color-danger)",
+            borderColor: "var(--color-danger-border)",
           }}
         >
           {error}
@@ -198,7 +198,7 @@ function Roles({ id }: { id: string }) {
                         type="button"
                         onClick={() => onDelete(r)}
                         className="text-sm underline"
-                        style={{ color: "var(--color-ruby)" }}
+                        style={{ color: "var(--color-danger)" }}
                       >
                         {t("delete")}
                       </button>
@@ -221,7 +221,7 @@ function Roles({ id }: { id: string }) {
                       spellCheck={false}
                       className="w-full font-mono text-xs"
                       style={{
-                        background: "rgba(100, 116, 141, 0.05)",
+                        background: "var(--color-neutral-wash)",
                         padding: "12px",
                         border: "1px solid var(--color-border-default)",
                         borderRadius: "4px",
@@ -255,7 +255,7 @@ function Roles({ id }: { id: string }) {
                     <pre
                       className="mt-2 overflow-x-auto text-xs leading-relaxed"
                       style={{
-                        background: "rgba(100, 116, 141, 0.05)",
+                        background: "var(--color-neutral-wash)",
                         padding: "12px",
                         borderRadius: "4px",
                       }}

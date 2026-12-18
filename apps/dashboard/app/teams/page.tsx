@@ -83,8 +83,8 @@ export default function TeamsPage() {
         <div
           className="card mb-6 px-4 py-3 text-sm"
           style={{
-            color: "var(--color-ruby)",
-            borderColor: "rgba(234, 34, 97, 0.3)",
+            color: "var(--color-danger)",
+            borderColor: "var(--color-danger-border)",
           }}
         >
           {error}
@@ -137,7 +137,7 @@ export default function TeamsPage() {
             <li key={team.id}>
               <Link
                 href={`/team?id=${team.id}`}
-                className="card flex items-center justify-between px-4 py-3 transition-colors hover:bg-[rgba(83,58,253,0.04)]"
+                className="card flex items-center justify-between px-4 py-3 transition-colors hover:bg-purple-wash"
               >
                 <div>
                   <p className="display-h3">{team.name}</p>
@@ -153,7 +153,7 @@ export default function TeamsPage() {
                     <span
                       className="pill"
                       style={{
-                        background: "rgba(83, 58, 253, 0.1)",
+                        background: "var(--color-purple-tint-strong)",
                         color: "var(--color-purple)",
                       }}
                     >

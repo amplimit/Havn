@@ -107,19 +107,19 @@ export default function SharedSkillsPage() {
           {t("intro")}
         </p>
         {view && !editable && (
-          <p className="mt-3 text-sm wrap-anywhere" style={{ color: "var(--color-ruby)" }}>
+          <p className="mt-3 text-sm wrap-anywhere" style={{ color: "var(--color-danger)" }}>
             {t("readOnly", { dir: view.dir })}
           </p>
         )}
         {view?.closed && (
-          <p className="mt-3 text-sm wrap-anywhere" style={{ color: "var(--color-ruby)" }}>
+          <p className="mt-3 text-sm wrap-anywhere" style={{ color: "var(--color-danger)" }}>
             {t("closed", { path: view.closed })}
           </p>
         )}
       </header>
       <div role="status">
         {error && (
-          <p className="card mb-6 px-4 py-3 text-sm wrap-anywhere" style={{ color: "var(--color-ruby)" }}>
+          <p className="card mb-6 px-4 py-3 text-sm wrap-anywhere" style={{ color: "var(--color-danger)" }}>
             {error}
           </p>
         )}
@@ -148,7 +148,7 @@ export default function SharedSkillsPage() {
                     </code>
                     {s.description && <p className="mt-1 text-sm wrap-anywhere">{s.description}</p>}
                     {s.problem && (
-                      <p className="mt-1 text-sm wrap-anywhere" style={{ color: "var(--color-ruby)" }}>
+                      <p className="mt-1 text-sm wrap-anywhere" style={{ color: "var(--color-danger)" }}>
                         {s.problem}
                       </p>
                     )}
@@ -158,7 +158,7 @@ export default function SharedSkillsPage() {
                     <button
                       type="button"
                       className="shrink-0 text-xs underline disabled:opacity-40"
-                      style={{ color: "var(--color-ruby)" }}
+                      style={{ color: "var(--color-danger)" }}
                       disabled={busy}
                       aria-label={t("given.removeOf", { name: s.name ?? s.dir })}
                       onClick={() => void remove(s.dir)}
@@ -181,13 +181,13 @@ export default function SharedSkillsPage() {
             </p>
             <div role="status">
               {rulesError && (
-                <p className="mt-3 text-sm wrap-anywhere" style={{ color: "var(--color-ruby)" }}>
+                <p className="mt-3 text-sm wrap-anywhere" style={{ color: "var(--color-danger)" }}>
                   {rulesError}
                 </p>
               )}
             </div>
             {view.problem ? (
-              <p className="mt-4 text-sm wrap-anywhere" role="alert" style={{ color: "var(--color-ruby)" }}>
+              <p className="mt-4 text-sm wrap-anywhere" role="alert" style={{ color: "var(--color-danger)" }}>
                 {t("rules.broken", { dir: view.dir, problem: view.problem })}
               </p>
             ) : (
@@ -300,7 +300,7 @@ function RuleList({
                 <button
                   type="button"
                   className="shrink-0 text-xs underline disabled:opacity-40"
-                  style={{ color: "var(--color-ruby)" }}
+                  style={{ color: "var(--color-danger)" }}
                   disabled={busy}
                   aria-label={t("takeOffOf", { value: shown(e) })}
                   onClick={() => void onSave({ ...rules, [list]: entries.filter((_, i) => i !== at) })}

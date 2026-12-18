@@ -70,6 +70,10 @@ type HastNode = {
 };
 
 const lowlight = createLowlight(common);
+
+// KaTeX writes an error's colour inline; the token keeps it readable in
+// either theme.
+const KATEX = { errorColor: "var(--color-danger)" };
 /** Characters of code coloured; a longer block is shown plain. */
 const MAX_COLOURED = 10_000;
 /** Ordinary code takes a few milliseconds. Some languages (C and its kin)
@@ -193,7 +197,7 @@ export const Markdown = memo(function Markdown({
       <Writing.Provider value={writing}>
         <ReactMarkdown
           remarkPlugins={onPage ? [remarkGfm, remarkMath, pageLinks] : [remarkGfm, remarkMath]}
-          rehypePlugins={[rehypeKatex, [ownLabel, prefix]]}
+          rehypePlugins={[[rehypeKatex, KATEX], [ownLabel, prefix]]}
           remarkRehypeOptions={{
             clobberPrefix: prefix,
             footnoteLabel: t("footnotes"),

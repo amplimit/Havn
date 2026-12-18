@@ -330,7 +330,7 @@ function Draft({
           : t("reminderPlan", { minutes: first.remind_minutes, most: first.remind_most })}
       </p>
       {stale && (
-        <p className="mt-3" role="alert" style={{ color: "var(--color-ruby)" }}>
+        <p className="mt-3" role="alert" style={{ color: "var(--color-danger)" }}>
           {stale === "due" ? t("staleDue") : t("staleOld")}
         </p>
       )}
@@ -400,7 +400,7 @@ function Row({ task, act }: { task: TaskItem; act: (work: () => Promise<unknown>
           </span>
         )}
         {unreached && (
-          <span className="text-xs" style={{ color: "var(--color-ruby)" }}>
+          <span className="text-xs" style={{ color: "var(--color-danger)" }}>
             {notice ? t("noticeNotDelivered") : t("notDelivered")}
           </span>
         )}

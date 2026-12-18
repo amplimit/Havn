@@ -462,8 +462,8 @@ function Memory({ id }: { id: string }) {
         <div
           className="card mb-6 px-4 py-3 text-sm"
           style={{
-            color: "var(--color-ruby)",
-            borderColor: "rgba(234, 34, 97, 0.3)",
+            color: "var(--color-danger)",
+            borderColor: "var(--color-danger-border)",
           }}
         >
           {error}
@@ -474,8 +474,8 @@ function Memory({ id }: { id: string }) {
         <div
           className="card mb-6 px-4 py-3 text-sm"
           style={{
-            color: "var(--color-ruby)",
-            borderColor: "rgba(234, 34, 97, 0.3)",
+            color: "var(--color-danger)",
+            borderColor: "var(--color-danger-border)",
           }}
         >
           {forgetError}
@@ -569,8 +569,8 @@ function Memory({ id }: { id: string }) {
                             }
                             style={
                               e.visibility === "public"
-                                ? { background: "rgba(234, 179, 8, 0.15)", color: "var(--color-warning-text)" }
-                                : { background: "rgba(100, 116, 141, 0.1)", color: "var(--color-body)" }
+                                ? { background: "var(--color-attention-tint)", color: "var(--color-warning-text)" }
+                                : { background: "var(--color-neutral-tint)", color: "var(--color-body)" }
                             }
                           >
                             {pendingSwitch === e.key
@@ -590,7 +590,7 @@ function Memory({ id }: { id: string }) {
                             onClick={() => onForget(e.key)}
                             disabled={pendingForget === e.key}
                             className="mt-2 text-xs underline disabled:opacity-40"
-                            style={{ color: "var(--color-ruby)" }}
+                            style={{ color: "var(--color-danger)" }}
                             title={t("facts.forgetTitle")}
                           >
                             {pendingForget === e.key ? t("facts.forgetting") : t("facts.forget")}
@@ -1004,7 +1004,7 @@ function PageSheet({
       }
     >
       {error && (
-        <p className="text-sm" role="alert" style={{ color: "var(--color-ruby)" }}>
+        <p className="text-sm" role="alert" style={{ color: "var(--color-danger)" }}>
           {error}
         </p>
       )}
@@ -1305,7 +1305,7 @@ function MemoryForm({
         )}
       </div>
       {error && (
-        <p className="text-sm" role="alert" style={{ color: "var(--color-ruby)" }}>
+        <p className="text-sm" role="alert" style={{ color: "var(--color-danger)" }}>
           {error}
         </p>
       )}
@@ -1379,7 +1379,7 @@ function SourcePill({ source }: { source: MemoryEntry["source"] }) {
         className="pill"
         title={t("sources.youSaidTitle")}
         style={{
-          background: "rgba(83, 58, 253, 0.1)",
+          background: "var(--color-purple-tint-strong)",
           color: "var(--color-purple)",
         }}
       >
@@ -1392,7 +1392,7 @@ function SourcePill({ source }: { source: MemoryEntry["source"] }) {
       className="pill"
       title={t("sources.inferredTitle")}
       style={{
-        background: "rgba(100, 116, 141, 0.1)",
+        background: "var(--color-neutral-tint)",
         color: "var(--color-body)",
       }}
     >

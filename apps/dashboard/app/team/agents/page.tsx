@@ -19,7 +19,7 @@ const STATUS_COLOUR: Record<TeamAgentView["status"], string> = {
   running: "var(--color-success-text)",
   paused: "var(--color-body)",
   stopped: "var(--color-body)",
-  error: "var(--color-ruby)",
+  error: "var(--color-danger)",
 };
 
 export default function TeamAgentsPage() {
@@ -53,8 +53,8 @@ function TeamAgents({ id }: { id: string }) {
       <div
         className="card px-4 py-3 text-sm"
         style={{
-          color: "var(--color-ruby)",
-          borderColor: "rgba(234, 34, 97, 0.3)",
+          color: "var(--color-danger)",
+          borderColor: "var(--color-danger-border)",
         }}
       >
         {error}
@@ -93,7 +93,7 @@ function TeamAgents({ id }: { id: string }) {
         <li key={a.id}>
           <Link
             href={`/agent?id=${a.id}`}
-            className="card flex items-center justify-between px-4 py-3 transition-colors hover:bg-[rgba(83,58,253,0.04)]"
+            className="card flex items-center justify-between px-4 py-3 transition-colors hover:bg-purple-wash"
           >
             <div className="min-w-0 flex-1">
               <p className="display-h3">{a.name}</p>

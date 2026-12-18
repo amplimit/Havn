@@ -157,7 +157,7 @@ function Step({
       <Icon
         size={20}
         className="mt-0.5 shrink-0"
-        style={{ color: done ? "var(--color-success-text)" : "var(--color-border-purple)" }}
+        style={{ color: done ? "var(--color-success-text)" : "var(--color-purple-mid)" }}
         aria-hidden="true"
       />
       <div className="min-w-0 flex-1">

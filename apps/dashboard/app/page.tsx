@@ -51,7 +51,7 @@ export default function HomePage() {
         <div
           role="alert"
           className="card mb-6 px-4 py-3 text-sm"
-          style={{ color: "var(--color-ruby)", borderColor: "rgba(234, 34, 97, 0.3)" }}
+          style={{ color: "var(--color-danger)", borderColor: "var(--color-danger-border)" }}
         >
           {error}
         </div>

@@ -25,6 +25,10 @@ gateway answers itself (an error, a refusal) stays as it says it. The
 dashboard's language is apart from an agent's (`config.language`, see
 [Language](chats.md#language)), which sets what Lanting writes for the agent.
 
+Below the language, each user chooses the theme the same way: light, dark,
+or as the system (`PUT /me/theme` with `{"theme": "dark"}`, `null` for the
+system's), and until they choose, the system's decides.
+
 A gateway built from source embeds the dashboard when it is built first
 (`npm ci && npm run build` in `apps/dashboard`, with Node.js 22.13+;
 install.sh does this when it finds npm); without it, the port says how. See

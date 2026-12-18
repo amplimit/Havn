@@ -189,7 +189,7 @@ export default function ModelsPage() {
           </p>
         )}
         {view && !editable && (
-          <p className="mt-3 text-sm" style={{ color: "var(--color-ruby)" }}>
+          <p className="mt-3 text-sm" style={{ color: "var(--color-danger)" }}>
             {t("readOnly")}
           </p>
         )}
@@ -225,7 +225,7 @@ export default function ModelsPage() {
       {error && (
         <div
           className="card mb-6 px-4 py-3 text-sm"
-          style={{ color: "var(--color-ruby)", borderColor: "rgba(234, 34, 97, 0.3)" }}
+          style={{ color: "var(--color-danger)", borderColor: "var(--color-danger-border)" }}
         >
           {error}
         </div>
@@ -466,7 +466,7 @@ export default function ModelsPage() {
                   <button
                     type="button"
                     className="menu-item"
-                    style={{ color: "var(--color-ruby)" }}
+                    style={{ color: "var(--color-danger)" }}
                     disabled={busy}
                     onClick={() => remove(m.id)}
                   >
@@ -666,7 +666,7 @@ function ThinkingEditor({
           {t("thinking.close")}
         </button>
       </div>
-      {error && <p role="alert" style={{ color: "var(--color-ruby)" }}>{error}</p>}
+      {error && <p role="alert" style={{ color: "var(--color-danger)" }}>{error}</p>}
       {check && (
         <p role="status" className="text-xs">
           {check.outcome === "reasoning" &&
@@ -843,7 +843,7 @@ function PriceEditor({
           {t("price.close")}
         </button>
       </div>
-      {error && <p role="alert" style={{ color: "var(--color-ruby)" }}>{error}</p>}
+      {error && <p role="alert" style={{ color: "var(--color-danger)" }}>{error}</p>}
     </form>
   );
 }

@@ -96,8 +96,8 @@ function TeamOverview({ id }: { id: string }) {
       <div
         className="card px-4 py-3 text-sm"
         style={{
-          color: "var(--color-ruby)",
-          borderColor: "rgba(234, 34, 97, 0.3)",
+          color: "var(--color-danger)",
+          borderColor: "var(--color-danger-border)",
         }}
       >
         {error}
@@ -190,9 +190,9 @@ function TeamOverview({ id }: { id: string }) {
 
           <section
             className="card px-4 py-4"
-            style={{ borderColor: "rgba(234, 34, 97, 0.3)" }}
+            style={{ borderColor: "var(--color-danger-border)" }}
           >
-            <h2 className="display-h3 mb-3" style={{ color: "var(--color-ruby)" }}>
+            <h2 className="display-h3 mb-3" style={{ color: "var(--color-danger)" }}>
               {t("dangerZone")}
             </h2>
             <p className="mb-3 text-sm" style={{ color: "var(--color-body)" }}>
@@ -203,8 +203,8 @@ function TeamOverview({ id }: { id: string }) {
               onClick={onDelete}
               className="btn-primary"
               style={{
-                background: "var(--color-ruby)",
-                borderColor: "var(--color-ruby)",
+                background: "var(--color-danger)",
+                borderColor: "var(--color-danger)",
               }}
             >
               {t("deleteTeam")}

@@ -15,47 +15,97 @@
  * asks no one else for it. */
 @import "tailwindcss";
 
-@theme {
-  /* === Color tokens === */
-  --color-stripe-purple: #533afd;
-  --color-stripe-purple-hover: #4434d4;
-  --color-stripe-purple-deep: #2e2b8c;
-  --color-stripe-purple-light: #b9b9f9;
-  --color-stripe-purple-mid: #665efd;
-  --color-stripe-purple-soft: #d6d9fc;
-  /* Short alias used in JSX style props — keeps inline styles terse
-   * without forcing every call site to spell `stripe-purple`. */
-  --color-purple: #533afd;
+/* Static: every token reaches :root, as style props in JSX use them too. */
+@theme static {
+  /* === Color tokens (issue #497) ===
+   * Each has its light and its dark value; `color-scheme` picks one (see
+   * @layer base). The values, and the contrast each pair meets, come from
+   * the theme's spec; every text 4.5:1, every mark 3:1, in both themes.
+   * Purple as text, lines and icons is `purple`, lighter in the dark;
+   * purple under white text is `primary`, kept deep. */
+  /* Grounds and lines */
+  --color-surface: light-dark(#ffffff, #0b1a2c);
+  --color-surface-muted: light-dark(#f6f9fc, #102339);
+  --color-surface-raised: light-dark(#ffffff, #142a43);
+  --color-border-default: light-dark(#e5edf5, #1f3651);
+  --color-border-input: light-dark(#8796ab, #5a7391);
+  --color-border-purple: light-dark(#b9b9f9, #4b4a9e);
+  --color-border-soft-purple: light-dark(#d6d9fc, #33366f);
 
-  --color-brand-dark: #1c1e54;
-  --color-deep-navy: #061b31;
-  --color-dark-navy: #0d253d;
+  /* Text */
+  --color-heading: light-dark(#061b31, #f0f4f9);
+  --color-text: light-dark(#061b31, #dfe7f0);
+  --color-label: light-dark(#273951, #b8c6d6);
+  --color-body: light-dark(#5f6f87, #98a9bd);
 
-  --color-heading: #061b31;
-  --color-label: #273951;
-  --color-body: #64748d;
+  /* Brand and what responds */
+  --color-purple: light-dark(#533afd, #a598ff);
+  --color-purple-hover: light-dark(#4434d4, #c0b8ff);
+  --color-purple-mid: light-dark(#665efd, #8f86ff);
+  --color-purple-light: light-dark(#b9b9f9, #b9b9f9);
+  --color-primary: light-dark(#533afd, #5b48f5);
+  --color-primary-hover: light-dark(#4434d4, #4c38e8);
+  --color-on-primary: light-dark(#ffffff, #ffffff);
+  --color-focus: light-dark(#533afd, #a598ff);
+  --color-focus-glow: light-dark(rgba(83, 58, 253, 0.12), rgba(165, 152, 255, 0.28));
+  --color-logo-ink: light-dark(#061b31, #ffffff);
+  --color-logo-dot: light-dark(#533afd, #b9b9f9);
 
-  --color-success: #15be53;
-  --color-success-text: #108c3d;
-  --color-lemon: #9b6829;
-  --color-ruby: #ea2261;
-  /* Ruby darkened for small warning text: 6:1 on white. */
-  --color-warning-text: #c0164f;
-  --color-magenta: #f96bee;
-  --color-magenta-light: #ffd7ef;
+  /* Status */
+  --color-success: light-dark(#15a34a, #3fcf7a);
+  --color-success-text: light-dark(#0e7f37, #5ed892);
+  --color-success-tint: light-dark(rgba(21, 190, 83, 0.12), rgba(63, 207, 122, 0.14));
+  --color-success-border: light-dark(rgba(21, 190, 83, 0.4), rgba(63, 207, 122, 0.4));
+  --color-danger: light-dark(#d01650, #ff7d9e);
+  --color-danger-hover: light-dark(#b0123f, #ff9bb4);
+  --color-danger-solid: light-dark(#d01650, #d81b57);
+  --color-danger-solid-hover: light-dark(#b0123f, #c0144b);
+  --color-on-danger: light-dark(#ffffff, #ffffff);
+  --color-danger-tint: light-dark(rgba(234, 34, 97, 0.06), rgba(255, 125, 158, 0.1));
+  --color-danger-border: light-dark(rgba(234, 34, 97, 0.3), rgba(255, 125, 158, 0.4));
+  --color-warning-text: light-dark(#c0164f, #ff8fab);
+  --color-attention-text: light-dark(#7a5218, #f2c46d);
+  --color-attention-tint: light-dark(rgba(155, 104, 41, 0.12), rgba(242, 196, 109, 0.14));
+  --color-attention-border: light-dark(rgba(155, 104, 41, 0.3), rgba(242, 196, 109, 0.35));
+  --color-info-text: light-dark(#273951, #b8c6d6);
+  --color-highlight: light-dark(#fde68a, #6b5413);
 
-  --color-border-default: #e5edf5;
-  --color-border-purple: #b9b9f9;
-  --color-border-soft-purple: #d6d9fc;
-  --color-border-magenta: #ffd7ef;
+  /* Washes, over any ground */
+  --color-hover: light-dark(rgba(100, 116, 141, 0.08), rgba(147, 164, 185, 0.12));
+  --color-neutral-wash: light-dark(rgba(100, 116, 141, 0.05), rgba(147, 164, 185, 0.06));
+  --color-neutral-tint: light-dark(rgba(100, 116, 141, 0.1), rgba(147, 164, 185, 0.14));
+  --color-purple-wash: light-dark(rgba(83, 58, 253, 0.05), rgba(165, 152, 255, 0.08));
+  --color-purple-tint: light-dark(rgba(83, 58, 253, 0.07), rgba(165, 152, 255, 0.12));
+  --color-purple-tint-strong: light-dark(rgba(83, 58, 253, 0.1), rgba(165, 152, 255, 0.18));
+  --color-selection: light-dark(#b9b9f9, #3d33a3);
+  --color-selection-text: light-dark(#061b31, #ffffff);
+  --color-inverse: light-dark(#061b31, #dfe7f0);
+  --color-on-inverse: light-dark(#ffffff, #0b1a2c);
+  --color-backdrop: light-dark(rgba(6, 27, 49, 0.4), rgba(2, 8, 16, 0.65));
+  --color-scrollbar: light-dark(#d5deea, #2a4363);
 
-  --color-surface: #ffffff;
-  --color-surface-muted: #f6f9fc;
+  /* Code */
+  --color-code-bg: light-dark(rgba(100, 116, 141, 0.08), rgba(147, 164, 185, 0.08));
+  --color-code-inline-bg: light-dark(rgba(100, 116, 141, 0.1), rgba(147, 164, 185, 0.16));
+  --color-hl-comment: light-dark(#4d5c73, #8ea0b7);
+  --color-hl-keyword: light-dark(#5b2fd6, #b6abff);
+  --color-hl-string: light-dark(#0b6e31, #7fdca1);
+  --color-hl-number: light-dark(#b01b4b, #ff9bb4);
+  --color-hl-title: light-dark(#0b5cad, #7cc2ff);
+  --color-hl-attr: light-dark(#8a4b08, #f0b874);
 
-  /* What waits on the owner: a tile's "needs you". Amber, never purple
-   * (interactive) or ruby (destructive). */
-  --color-attention-text: #7a5218;
-  --color-attention-tint: rgba(155, 104, 41, 0.12);
+  /* Charts (series marks, 3:1 on the ground) */
+  --color-chart-1: light-dark(#533afd, #8f86ff);
+  --color-chart-2: light-dark(#0b7fa8, #3fb8e0);
+  --color-chart-3: light-dark(#c2410c, #f59a5b);
+  --color-chart-4: light-dark(#15803d, #3fcf7a);
+
+  /* Shadow colours */
+  --color-shadow-soft: light-dark(rgba(23, 23, 23, 0.06), rgba(0, 0, 0, 0.32));
+  --color-shadow-mid: light-dark(rgba(23, 23, 23, 0.08), rgba(0, 0, 0, 0.45));
+  --color-shadow-tint: light-dark(rgba(50, 50, 93, 0.25), rgba(0, 0, 0, 0.6));
+  --color-shadow-deep: light-dark(rgba(3, 3, 39, 0.25), rgba(0, 0, 0, 0.6));
+  --color-shadow-edge: light-dark(rgba(0, 0, 0, 0.1), rgba(0, 0, 0, 0.4));
 
   /* === Radius scale (conservative 4–8px) === */
   --radius-tight: 4px;
@@ -66,17 +116,18 @@
   /* A widget tile and the sheet it opens (agent settings). */
   --radius-tile: 12px;
 
-  /* === Shadow stack (blue-tinted multi-layer) === */
+  /* === Shadow stack (blue-tinted multi-layer; in the dark, black, under
+   * what floats, which a lighter ground already lifts) === */
   --shadow-ambient:
-    rgba(23, 23, 23, 0.06) 0px 3px 6px;
+    var(--color-shadow-soft) 0px 3px 6px;
   --shadow-standard:
-    rgba(23, 23, 23, 0.08) 0px 15px 35px 0px;
+    var(--color-shadow-mid) 0px 15px 35px 0px;
   --shadow-elevated:
-    rgba(50, 50, 93, 0.25) 0px 30px 45px -30px,
-    rgba(0, 0, 0, 0.1) 0px 18px 36px -18px;
+    var(--color-shadow-tint) 0px 30px 45px -30px,
+    var(--color-shadow-edge) 0px 18px 36px -18px;
   --shadow-deep:
-    rgba(3, 3, 39, 0.25) 0px 14px 21px -14px,
-    rgba(0, 0, 0, 0.1) 0px 8px 17px -8px;
+    var(--color-shadow-deep) 0px 14px 21px -14px,
+    var(--color-shadow-edge) 0px 8px 17px -8px;
 
   /* === Font tokens === */
   --font-sans:
@@ -87,8 +138,23 @@
 }
 
 @layer base {
+  /* The system's theme, unless the user chose one (data-theme, set before
+   * the first paint by the script in app/layout.tsx). */
   :root {
+    color-scheme: light dark;
+    accent-color: var(--color-primary);
+  }
+  :root[data-theme="light"] {
     color-scheme: light;
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+  }
+  /* A theme chosen changes at once, without every transition. */
+  :root[data-theme-switching] *,
+  :root[data-theme-switching] *::before,
+  :root[data-theme-switching] *::after {
+    transition: none !important;
   }
 
   html {
@@ -130,8 +196,8 @@
   }
 
   ::selection {
-    background-color: var(--color-stripe-purple-light);
-    color: var(--color-deep-navy);
+    background-color: var(--color-selection);
+    color: var(--color-selection-text);
   }
 
   /* Tailwind 4 resets buttons to the default cursor. */
@@ -145,7 +211,7 @@
 
   /* Keyboard focus. Text fields keep their own ring (.input:focus). */
   :focus-visible {
-    outline: 2px solid var(--color-stripe-purple);
+    outline: 2px solid var(--color-focus);
     outline-offset: 2px;
   }
   .input:focus-visible {
@@ -167,8 +233,8 @@
 @layer components {
   /* === Buttons === */
   .btn-primary {
-    background-color: var(--color-stripe-purple);
-    color: #ffffff;
+    background-color: var(--color-primary);
+    color: var(--color-on-primary);
     padding: 8px 16px;
     border: 1px solid transparent;
     border-radius: var(--radius-tight);
@@ -178,7 +244,7 @@
     transition: background-color 120ms ease;
   }
   .btn-primary:hover:not(:disabled) {
-    background-color: var(--color-stripe-purple-hover);
+    background-color: var(--color-primary-hover);
   }
   /* Disabled, it is grey: a pale purple reads as still active. */
   .btn-primary:disabled {
@@ -189,28 +255,28 @@
 
   .btn-ghost {
     background-color: transparent;
-    color: var(--color-stripe-purple);
+    color: var(--color-purple);
     padding: 8px 16px;
     border-radius: var(--radius-tight);
     font-weight: 500;
-    border: 1px solid var(--color-stripe-purple-light);
+    border: 1px solid var(--color-border-purple);
     transition: background-color 120ms ease;
   }
   .btn-ghost:hover:not(:disabled) {
-    background-color: rgba(83, 58, 253, 0.05);
+    background-color: var(--color-purple-wash);
   }
 
   .btn-danger {
     background-color: transparent;
-    color: var(--color-ruby);
+    color: var(--color-danger);
     padding: 8px 16px;
     border-radius: var(--radius-tight);
     font-weight: 500;
-    border: 1px solid rgba(234, 34, 97, 0.3);
+    border: 1px solid var(--color-danger-border);
     transition: background-color 120ms ease;
   }
   .btn-danger:hover:not(:disabled) {
-    background-color: rgba(234, 34, 97, 0.05);
+    background-color: var(--color-danger-tint);
   }
 
   /* === Cards === */
@@ -231,21 +297,31 @@
   /* === Inputs === */
   .input {
     background-color: var(--color-surface);
-    border: 1px solid var(--color-border-default);
+    border: 1px solid var(--color-border-input);
     border-radius: var(--radius-tight);
     padding: 8px 12px;
-    color: var(--color-deep-navy);
+    color: var(--color-text);
     font-size: 14px;
     width: 100%;
     transition: border-color 120ms ease, box-shadow 120ms ease;
   }
   .input:focus {
     outline: none;
-    border-color: var(--color-stripe-purple);
-    box-shadow: 0 0 0 3px rgba(83, 58, 253, 0.12);
+    border-color: var(--color-focus);
+    box-shadow: 0 0 0 3px var(--color-focus-glow);
   }
   .input::placeholder {
     color: var(--color-body);
+  }
+  /* Filled in by the browser: its own pale blue would hide the theme. */
+  .input:-webkit-autofill {
+    -webkit-text-fill-color: var(--color-text);
+    box-shadow: 0 0 0 1000px var(--color-surface) inset;
+  }
+  .input:-webkit-autofill:focus {
+    box-shadow:
+      0 0 0 1000px var(--color-surface) inset,
+      0 0 0 3px var(--color-focus-glow);
   }
 
   .label {
@@ -268,9 +344,9 @@
     line-height: 1.4;
   }
   .pill-running {
-    background-color: rgba(21, 190, 83, 0.18);
+    background-color: var(--color-success-tint);
     color: var(--color-success-text);
-    border: 1px solid rgba(21, 190, 83, 0.4);
+    border: 1px solid var(--color-success-border);
   }
   .pill-stopped,
   .pill-created {
@@ -279,9 +355,9 @@
     border: 1px solid var(--color-border-default);
   }
   .pill-error {
-    background-color: rgba(234, 34, 97, 0.12);
-    color: var(--color-ruby);
-    border: 1px solid rgba(234, 34, 97, 0.3);
+    background-color: var(--color-danger-tint);
+    color: var(--color-danger);
+    border: 1px solid var(--color-danger-border);
   }
 
   /* Skip link: off screen until focused with the keyboard. */
@@ -292,8 +368,8 @@
     z-index: 50;
     padding: 8px 12px;
     border-radius: var(--radius-tight);
-    background-color: var(--color-stripe-purple);
-    color: #ffffff;
+    background-color: var(--color-primary);
+    color: var(--color-on-primary);
     font-size: 14px;
     transition: top 120ms ease;
   }
@@ -309,8 +385,8 @@
     transition: border-color 120ms ease, box-shadow 120ms ease;
   }
   .composer:focus-within {
-    border-color: var(--color-stripe-purple);
-    box-shadow: 0 0 0 3px rgba(83, 58, 253, 0.12);
+    border-color: var(--color-focus);
+    box-shadow: 0 0 0 3px var(--color-focus-glow);
   }
   .composer-select {
     background-color: transparent;
@@ -324,7 +400,7 @@
     transition: background-color 120ms ease;
   }
   .composer-select:hover:not(:disabled) {
-    background-color: rgba(100, 116, 141, 0.08);
+    background-color: var(--color-hover);
   }
   .composer-select:disabled {
     opacity: 0.5;
@@ -342,21 +418,21 @@
     transition: background-color 120ms ease, color 120ms ease;
   }
   .tool-button:hover:not(:disabled) {
-    background-color: rgba(100, 116, 141, 0.08);
-    color: var(--color-deep-navy);
+    background-color: var(--color-hover);
+    color: var(--color-text);
   }
   .tool-button:disabled {
     opacity: 0.4;
     cursor: not-allowed;
   }
   .tool-button[aria-pressed="true"] {
-    background-color: rgba(83, 58, 253, 0.07);
-    color: var(--color-stripe-purple);
+    background-color: var(--color-purple-tint);
+    color: var(--color-purple);
   }
 
   /* A menu over the page: the one place, with dialogs, that casts a shadow. */
   .menu {
-    background-color: var(--color-surface);
+    background-color: var(--color-surface-raised);
     border: 1px solid var(--color-border-default);
     border-radius: var(--radius-comfortable);
     box-shadow: var(--shadow-standard);
@@ -365,11 +441,11 @@
     padding: 6px 12px;
     text-align: left;
     font-size: 14px;
-    color: var(--color-deep-navy);
+    color: var(--color-text);
     transition: background-color 120ms ease;
   }
   .menu-item:hover:not(:disabled) {
-    background-color: rgba(100, 116, 141, 0.08);
+    background-color: var(--color-hover);
   }
   .menu-item:disabled {
     opacity: 0.4;
@@ -538,21 +614,21 @@
   mask-image: linear-gradient(to bottom, #000 70%, transparent);
 }
 .markdown a {
-  color: var(--color-stripe-purple);
+  color: var(--color-purple);
   text-decoration: underline;
   text-decoration-thickness: 1px;
   text-underline-offset: 2px;
 }
-.markdown a:hover { color: var(--color-stripe-purple-hover); }
+.markdown a:hover { color: var(--color-purple-hover); }
 .markdown code {
   font-family: var(--font-mono);
   font-size: 0.9em;
-  background: rgba(100, 116, 141, 0.1);
+  background: var(--color-code-inline-bg);
   padding: 0.1em 0.35em;
   border-radius: 3px;
 }
 .markdown .md-code {
-  background: rgba(100, 116, 141, 0.08);
+  background: var(--color-code-bg);
   border: 1px solid var(--color-border-default);
   border-radius: var(--radius-comfortable);
   margin: 0.6em 0;
@@ -580,7 +656,7 @@
   transition: background-color 120ms ease;
 }
 .md-code-bar button:hover {
-  background: rgba(100, 116, 141, 0.12);
+  background: var(--color-hover);
 }
 .markdown pre {
   font-family: var(--font-mono);
@@ -590,13 +666,13 @@
   overflow-x: auto;
 }
 .md-code-bar button[data-copied] {
-  color: #0a6429;
+  color: var(--color-success-text);
 }
 /* Code in colours, each at least 4.5:1 on the block, in a reply and on
-   the tint of the person's own messages. */
+   the tint of the person's own messages, in either theme. */
 .hljs-comment,
 .hljs-quote {
-  color: #4d5c73;
+  color: var(--color-hl-comment);
   font-style: italic;
 }
 .hljs-keyword,
@@ -604,27 +680,27 @@
 .hljs-literal,
 .hljs-type,
 .hljs-doctag {
-  color: #5b2fd6;
+  color: var(--color-hl-keyword);
 }
 .hljs-string,
 .hljs-regexp,
 .hljs-addition,
 .hljs-meta .hljs-string {
-  color: #0b6e31;
+  color: var(--color-hl-string);
 }
 .hljs-number,
 .hljs-symbol,
 .hljs-bullet,
 .hljs-link,
 .hljs-deletion {
-  color: #b01b4b;
+  color: var(--color-hl-number);
 }
 .hljs-title,
 .hljs-section,
 .hljs-name,
 .hljs-selector-id,
 .hljs-selector-class {
-  color: #0b5cad;
+  color: var(--color-hl-title);
 }
 .hljs-attr,
 .hljs-attribute,
@@ -632,7 +708,7 @@
 .hljs-template-variable,
 .hljs-built_in,
 .hljs-meta {
-  color: #8a4b08;
+  color: var(--color-hl-attr);
 }
 .hljs-emphasis { font-style: italic; }
 .hljs-strong { font-weight: 600; }
@@ -669,6 +745,9 @@
   margin: 1em 0;
 }
 .markdown img { max-width: 100%; }
+/* KaTeX writes its error colour inline; components/Markdown.tsx gives it
+   the token, and this holds where it is written otherwise. */
+.markdown .katex-error { color: var(--color-danger) !important; }
 
 /* Typing-indicator dots used in chat while waiting for the agent's
  * reply. Three dots, staggered by 180ms each via inline animation-delay. */
@@ -742,7 +821,7 @@
     90deg,
     var(--color-body) 0%,
     var(--color-body) 40%,
-    var(--color-stripe-purple-mid) 50%,
+    var(--color-purple-mid) 50%,
     var(--color-body) 60%,
     var(--color-body) 100%
   );
@@ -767,18 +846,18 @@
 /* Scrollbar — subtle and on-brand. */
 * {
   scrollbar-width: thin;
-  scrollbar-color: var(--color-border-default) transparent;
+  scrollbar-color: var(--color-scrollbar) transparent;
 }
 *::-webkit-scrollbar {
   width: 8px;
   height: 8px;
 }
 *::-webkit-scrollbar-thumb {
-  background-color: var(--color-border-default);
+  background-color: var(--color-scrollbar);
   border-radius: 4px;
 }
 *::-webkit-scrollbar-thumb:hover {
-  background-color: var(--color-stripe-purple-light);
+  background-color: var(--color-purple-light);
 }
 
 
@@ -798,7 +877,7 @@
     transition: background-color 120ms ease;
   }
   .btn-quiet:hover:not(:disabled) {
-    background-color: rgba(100, 116, 141, 0.08);
+    background-color: var(--color-hover);
   }
   .btn-quiet,
   .btn-danger {
@@ -811,7 +890,7 @@
     font-size: 15px;
     line-height: 1.5;
     font-weight: 500;
-    color: var(--color-ruby);
+    color: var(--color-danger);
     background: transparent;
     border: 0;
   }
@@ -825,7 +904,7 @@
   .pill-attention {
     background-color: var(--color-attention-tint);
     color: var(--color-attention-text);
-    border: 1px solid rgba(155, 104, 41, 0.3);
+    border: 1px solid var(--color-attention-border);
   }
 
   .tile-grid {
@@ -856,8 +935,8 @@
   }
   /* A tile that picks what the page shows. */
   .tile[aria-pressed="true"] {
-    border-color: var(--color-stripe-purple);
-    box-shadow: 0 0 0 1px var(--color-stripe-purple);
+    border-color: var(--color-purple);
+    box-shadow: 0 0 0 1px var(--color-purple);
   }
   /* Tiles of a number and one line. */
   .tile-grid[data-rows="short"] {
@@ -1051,7 +1130,7 @@
     width: min(600px, calc(100vw - 32px));
     max-width: none;
     max-height: min(760px, 88dvh);
-    background-color: var(--color-surface);
+    background-color: var(--color-surface-raised);
     border: 1px solid var(--color-border-default);
     border-radius: var(--radius-tile);
     box-shadow: var(--shadow-elevated);
@@ -1063,7 +1142,7 @@
     animation: sheet-in 200ms cubic-bezier(0.2, 0, 0, 1) both;
   }
   dialog.sheet::backdrop {
-    background-color: rgba(6, 27, 49, 0.4);
+    background-color: var(--color-backdrop);
     animation: sheet-fade 160ms ease-out both;
   }
   .sheet-head {
@@ -1098,7 +1177,7 @@
     transition: background-color 120ms ease;
   }
   .sheet-close:hover {
-    background-color: rgba(100, 116, 141, 0.08);
+    background-color: var(--color-hover);
   }
   .sheet-body {
     flex: 1 1 auto;
@@ -1147,8 +1226,8 @@
     gap: 8px;
   }
   .btn-danger-solid {
-    background-color: var(--color-ruby);
-    color: #ffffff;
+    background-color: var(--color-danger-solid);
+    color: var(--color-on-danger);
     padding: 8px 16px;
     border: 1px solid transparent;
     border-radius: var(--radius-tight);
@@ -1158,7 +1237,7 @@
     transition: background-color 120ms ease;
   }
   .btn-danger-solid:hover:not(:disabled) {
-    background-color: #c81a52;
+    background-color: var(--color-danger-solid-hover);
   }
   .btn-danger-solid:disabled {
     background-color: var(--color-border-default);

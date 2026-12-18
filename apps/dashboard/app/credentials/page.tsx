@@ -126,7 +126,7 @@ export default function CredentialsPage() {
         <p className="mt-2 max-w-3xl text-sm" style={{ color: "var(--color-body)" }}>
           {t.rich("yours", {
             link: (chunks) => (
-              <Link href="/teams" className="underline" style={{ color: "var(--color-stripe-purple)" }}>
+              <Link href="/teams" className="underline" style={{ color: "var(--color-purple)" }}>
                 {chunks}
               </Link>
             ),
@@ -135,9 +135,9 @@ export default function CredentialsPage() {
         <div
           className="mt-3 inline-flex items-center gap-2 rounded px-3 py-1.5 text-sm"
           style={{
-            background: "rgba(83, 58, 253, 0.06)",
-            color: "var(--color-stripe-purple)",
-            border: "1px solid rgba(83, 58, 253, 0.18)",
+            background: "var(--color-purple-tint)",
+            color: "var(--color-purple)",
+            border: "1px solid var(--color-border-soft-purple)",
           }}
           title={t("encryptedTitle")}
         >
@@ -151,7 +151,7 @@ export default function CredentialsPage() {
       {error && (
         <div
           className="card mb-6 px-4 py-3 text-sm"
-          style={{ color: "var(--color-ruby)", borderColor: "rgba(234, 34, 97, 0.3)" }}
+          style={{ color: "var(--color-danger)", borderColor: "var(--color-danger-border)" }}
         >
           {error}
         </div>
@@ -296,7 +296,7 @@ export default function CredentialsPage() {
                   {c.id}
                 </p>
                 {usdCap && (
-                  <p className="mt-1 text-xs" style={{ color: "var(--color-ruby)" }}>
+                  <p className="mt-1 text-xs" style={{ color: "var(--color-danger)" }}>
                     {t("item.usdCap")}
                   </p>
                 )}

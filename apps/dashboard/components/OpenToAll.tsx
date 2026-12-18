@@ -27,7 +27,7 @@ export function OpenToAll() {
   const hidden = useSyncExternalStore(listen, dismissed, () => true);
   if (hidden) return null;
   return (
-    <div className="mx-2 my-2 text-xs" role="note" style={{ color: "var(--color-ruby)" }}>
+    <div className="mx-2 my-2 text-xs" role="note" style={{ color: "var(--color-danger)" }}>
       <p>{t("body")}</p>
       <div className="mt-1 flex gap-3">
         <Link href="/settings#login" className="underline">

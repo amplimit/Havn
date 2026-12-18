@@ -1,4 +1,9 @@
-# Lanting
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/lockup-en-on-dark.svg">
+    <img src="docs/assets/lockup-en-color.svg" alt="Lanting" height="56">
+  </picture>
+</h1>
 
 [![Release](https://img.shields.io/github/v/release/amplimit/lanting?sort=semver)](https://github.com/amplimit/lanting/releases/latest)
 [![License](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)

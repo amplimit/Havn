@@ -139,7 +139,7 @@ jobs:
           file "$bin" | grep -q "statically linked" \
             || { echo "::error::$bin is not statically linked"; exit 1; }
           echo "ok: static"
-          grep -qa '<title>lanting dashboard</title>' "$bin" \
+          grep -qa '<title>Lanting</title>' "$bin" \
             || { echo "::error::$bin does not carry the dashboard"; exit 1; }
           echo "ok: dashboard embedded"
 

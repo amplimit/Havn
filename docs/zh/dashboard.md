@@ -24,6 +24,10 @@
 语言与 Agent 的语言（`config.language`，见 [语言](chats.md#language)）相互独立，
 后者决定兰亭为该 Agent 编写内容所用的语言。
 
+在语言下方，每个用户可以用同样的方式选择外观：浅色、深色或跟随系统
+（`PUT /me/theme`，加上 `{"theme": "dark"}`，`null` 表示跟随系统），
+在用户选择之前，由系统的设置决定。
+
 从源码构建的网关，如果先构建了 Dashboard（在 `apps/dashboard` 中运行
 `npm ci && npm run build`，需要 Node.js 22.13+；install.sh 检测到 npm 时会自动执行），
 就会将其嵌入；否则该端口会提示如何构建。开发服务器（`npm run dev`）请参阅

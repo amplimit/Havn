@@ -24,6 +24,9 @@ pub struct MeView {
     /// The language the caller reads the dashboard in (`en`, `zh`); `None`
     /// until they choose, when the browser's decides.
     pub language: Option<String>,
+    /// The theme the caller sees the dashboard in (`light`, `dark`); `None`
+    /// until they choose, when the system's decides.
+    pub theme: Option<String>,
     /// May change what is the whole gateway's.
     pub operator: bool,
     /// Signed in with the dashboard's own login, and can sign out.
@@ -49,12 +52,14 @@ pub async fn get(
     let open_to_all =
         !signed_in && state.trusted_proxies.is_none() && !crate::dashboard::named_locally(&headers);
     let language = lanting_db::repo::users::language(&state.db, user.id).await?;
+    let theme = lanting_db::repo::users::theme(&state.db, user.id).await?;
     let id = user.id.to_string();
     Ok(Json(MeView {
         ws_token: id.clone(),
         id,
         display_name: user.display_name,
         language,
+        theme,
         operator: user.operator,
         signed_in,
         open_to_all,
@@ -92,6 +97,35 @@ pub async fn language_put(
     Ok(Json(LanguageView {
         language: req.language,
     }))
+}
+
+#[derive(Debug, Serialize)]
+pub struct ThemeView {
+    pub theme: Option<String>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThemePut {
+    /// `light` or `dark`, or `null` for the system's.
+    pub theme: Option<String>,
+}
+
+/// Set the theme the caller sees the dashboard in (issue #497).
+pub async fn theme_put(
+    State(state): State<AppState>,
+    user: AuthedUser,
+    Json(req): Json<ThemePut>,
+) -> Result<Json<ThemeView>, ApiError> {
+    if let Some(theme) = req.theme.as_deref()
+        && !lanting_db::repo::users::THEMES.contains(&theme)
+    {
+        return Err(ApiError::BadRequest(format!(
+            "{theme:?} is not a theme of the dashboard: light or dark"
+        )));
+    }
+    lanting_db::repo::users::set_theme(&state.db, user.id, req.theme.as_deref()).await?;
+    Ok(Json(ThemeView { theme: req.theme }))
 }
 
 #[derive(Debug, Serialize)]
@@ -186,5 +220,43 @@ mod tests {
             .await
             .expect("me");
         assert_eq!(view.language, None);
+    }
+
+    #[tokio::test]
+    async fn the_dashboard_s_theme_is_the_caller_s_own() {
+        let (state, id) = crate::auth::tests::state_with(false).await;
+        let me = || AuthedUser {
+            id,
+            display_name: "lanting".into(),
+            operator: true,
+        };
+        let Json(view) = get(State(state.clone()), me(), None, Default::default())
+            .await
+            .expect("me");
+        assert_eq!(view.theme, None, "the system's until chosen");
+        let put = |theme: Option<&str>| {
+            Json(ThemePut {
+                theme: theme.map(str::to_string),
+            })
+        };
+        let wrong = theme_put(State(state.clone()), me(), put(Some("blue"))).await;
+        assert!(matches!(wrong, Err(ApiError::BadRequest(_))));
+        let Json(set) = theme_put(State(state.clone()), me(), put(Some("dark")))
+            .await
+            .expect("set");
+        assert_eq!(set.theme.as_deref(), Some("dark"));
+        let Json(view) = get(State(state.clone()), me(), None, Default::default())
+            .await
+            .expect("me");
+        assert_eq!(view.theme.as_deref(), Some("dark"));
+        assert_eq!(view.language, None, "apart from the language");
+        let Json(cleared) = theme_put(State(state.clone()), me(), put(None))
+            .await
+            .expect("clear");
+        assert_eq!(cleared.theme, None);
+        let Json(view) = get(State(state), me(), None, Default::default())
+            .await
+            .expect("me");
+        assert_eq!(view.theme, None);
     }
 }

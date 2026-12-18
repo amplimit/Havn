@@ -308,8 +308,8 @@ function Settings({ id }: { id: string }) {
         <div
           className="card px-4 py-3 text-sm"
           style={{
-            color: "var(--color-ruby)",
-            borderColor: "rgba(234, 34, 97, 0.3)",
+            color: "var(--color-danger)",
+            borderColor: "var(--color-danger-border)",
           }}
         >
           {error}
@@ -337,7 +337,7 @@ function Settings({ id }: { id: string }) {
         </span>
       </div>
       {saveError && (
-        <p className="text-sm" role="alert" style={{ color: "var(--color-ruby)" }}>
+        <p className="text-sm" role="alert" style={{ color: "var(--color-danger)" }}>
           {saveError}
         </p>
       )}
@@ -385,7 +385,7 @@ function Settings({ id }: { id: string }) {
         <div
           className="card mb-4 px-4 py-3 text-sm"
           role="alert"
-          style={{ color: "var(--color-ruby)", borderColor: "rgba(234, 34, 97, 0.3)" }}
+          style={{ color: "var(--color-danger)", borderColor: "var(--color-danger-border)" }}
         >
           {error}
         </div>
@@ -1023,10 +1023,10 @@ function BootstrapEditor({ agentId, only }: { agentId: string; only: "system" | 
           className="mb-3 px-3 py-2 text-sm"
           role="alert"
           style={{
-            background: "rgba(234, 34, 97, 0.05)",
-            border: "1px solid rgba(234, 34, 97, 0.3)",
+            background: "var(--color-danger-tint)",
+            border: "1px solid var(--color-danger-border)",
             borderRadius: 4,
-            color: "var(--color-ruby)",
+            color: "var(--color-danger)",
           }}
         >
           {error}
@@ -1222,7 +1222,7 @@ function BotAccess({ agentId }: { agentId: string }) {
         {t("botAccess.about")}
       </p>
       {error && (
-        <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-ruby)" }}>
+        <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-danger)" }}>
           {error}
         </p>
       )}
@@ -1693,7 +1693,7 @@ function ChannelPairing({ agentId }: { agentId: string }) {
         {t("pairing.about")}
       </p>
       {error && (
-        <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-ruby)" }}>
+        <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-danger)" }}>
           {error}
         </p>
       )}
@@ -1703,7 +1703,7 @@ function ChannelPairing({ agentId }: { agentId: string }) {
       {codes && (
         <ul className="mt-3 grid gap-2 text-sm" aria-label={t("pairing.codes")}>
           {codes.map((c) => (
-            <li key={`${c.channel}/${c.account_id}`} className="rounded border px-3 py-2" style={{ borderColor: "var(--color-hairline)" }}>
+            <li key={`${c.channel}/${c.account_id}`} className="rounded border px-3 py-2" style={{ borderColor: "var(--color-border-default)" }}>
               <p className="font-mono text-xs" style={muted}>
                 {c.channel} / {c.account_id}
               </p>
@@ -1801,7 +1801,7 @@ function WorkspaceAccessEditor({ agentId }: { agentId: string }) {
         {t("workspace.about")}
       </p>
       {error && (
-        <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-ruby)" }}>
+        <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-danger)" }}>
           {error}
         </p>
       )}
@@ -1869,7 +1869,7 @@ function TitlesEditor({ agentId }: { agentId: string }) {
           : t("titles.aboutOwn")}
       </p>
       {error && (
-        <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-ruby)" }}>
+        <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-danger)" }}>
           {error}
         </p>
       )}
@@ -2077,7 +2077,7 @@ function DreamingEditor({ agentId }: { agentId: string }) {
         {t("dreaming.about")}
       </p>
       {error && (
-        <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-ruby)" }}>
+        <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-danger)" }}>
           {error}
         </p>
       )}
@@ -2223,7 +2223,7 @@ function DreamingEditor({ agentId }: { agentId: string }) {
                       </p>
                       <pre
                         className="whitespace-pre-wrap break-words rounded p-2"
-                        style={{ background: "rgba(234, 34, 97, 0.05)" }}
+                        style={{ background: "var(--color-danger-tint)" }}
                       >
                         {p.old || t("dreaming.addedAtEnd")}
                       </pre>
@@ -2234,7 +2234,7 @@ function DreamingEditor({ agentId }: { agentId: string }) {
                       </p>
                       <pre
                         className="whitespace-pre-wrap break-words rounded p-2"
-                        style={{ background: "rgba(21, 190, 83, 0.07)" }}
+                        style={{ background: "var(--color-success-tint)" }}
                       >
                         {p.new}
                       </pre>
@@ -2268,7 +2268,7 @@ function DreamingEditor({ agentId }: { agentId: string }) {
               <pre
                 className="mt-2 overflow-x-auto whitespace-pre-wrap text-xs leading-relaxed"
                 style={{
-                  background: "rgba(100, 116, 141, 0.05)",
+                  background: "var(--color-neutral-wash)",
                   padding: "12px",
                   borderRadius: "4px",
                 }}
@@ -2394,7 +2394,7 @@ function AccessEditor({ agentId }: { agentId: string }) {
         )}
       </div>
       {error && (
-        <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-ruby)" }}>
+        <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-danger)" }}>
           {error}
         </p>
       )}
@@ -2512,7 +2512,7 @@ function CapabilitiesEditor({ agentId }: { agentId: string }) {
         {t("capabilities.nextStart")}
       </p>
       {error && (
-        <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-ruby)" }}>
+        <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-danger)" }}>
           {error}
         </p>
       )}
@@ -2578,7 +2578,7 @@ function MainAgent({ agentId }: { agentId: string }) {
         </button>
       )}
       {error && (
-        <p className="mt-2" role="alert" style={{ color: "var(--color-ruby)" }}>
+        <p className="mt-2" role="alert" style={{ color: "var(--color-danger)" }}>
           {error}
         </p>
       )}
@@ -2642,7 +2642,7 @@ function ApprovalsEditor({ agentId }: { agentId: string }) {
         })}
       </p>
       {error && (
-        <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-ruby)" }}>
+        <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-danger)" }}>
           {error}
         </p>
       )}
@@ -2715,7 +2715,7 @@ function ScheduledTasks({ agentId }: { agentId: string }) {
         {t("schedule.about")}
       </p>
       {error && (
-        <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-ruby)" }}>
+        <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-danger)" }}>
           {error}
         </p>
       )}
@@ -2840,7 +2840,7 @@ function Webhooks({ agentId }: { agentId: string }) {
         })}
       </p>
       {error && (
-        <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-ruby)" }}>
+        <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-danger)" }}>
           {error}
         </p>
       )}
@@ -3052,7 +3052,7 @@ function TimezoneEditor() {
         {view.chosen ? t("timezone.about") : t("timezone.aboutNotSet", { zone: view.host })}
       </p>
       {error && (
-        <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-ruby)" }}>
+        <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-danger)" }}>
           {error}
         </p>
       )}
@@ -3171,10 +3171,10 @@ function WebAccessEditor({ agentId }: { agentId: string }) {
           role="alert"
           className="mb-3 px-3 py-2 text-sm"
           style={{
-            background: "rgba(234, 34, 97, 0.05)",
-            border: "1px solid rgba(234, 34, 97, 0.3)",
+            background: "var(--color-danger-tint)",
+            border: "1px solid var(--color-danger-border)",
             borderRadius: 4,
-            color: "var(--color-ruby)",
+            color: "var(--color-danger)",
           }}
         >
           {error}
@@ -3198,7 +3198,7 @@ function WebAccessEditor({ agentId }: { agentId: string }) {
                 ? t("web.searchBackend", { backend: view.search_backend })
                 : t.rich("web.noBackend", {
                     link: (chunks) => (
-                      <Link href="/credentials" className="underline" style={{ color: "var(--color-stripe-purple)" }}>
+                      <Link href="/credentials" className="underline" style={{ color: "var(--color-purple)" }}>
                         {chunks}
                       </Link>
                     ),
@@ -3442,7 +3442,7 @@ function MyDomainsEditor({ onSaved }: { onSaved: () => void }) {
   return (
     <div className="grid gap-2">
       {error && (
-        <p className="text-sm" role="alert" style={{ color: "var(--color-ruby)" }}>
+        <p className="text-sm" role="alert" style={{ color: "var(--color-danger)" }}>
           {error}
         </p>
       )}
@@ -3787,7 +3787,7 @@ function McpEditor({ agentId }: { agentId: string }) {
         <div
           className="mb-3 px-3 py-2 text-sm"
           style={{
-            border: "1px solid var(--color-border)",
+            border: "1px solid var(--color-border-default)",
             borderRadius: 4,
             color: "var(--color-success-text)",
           }}
@@ -3799,10 +3799,10 @@ function McpEditor({ agentId }: { agentId: string }) {
         <div
           className="mb-3 px-3 py-2 text-sm"
           style={{
-            background: "rgba(234, 34, 97, 0.05)",
-            border: "1px solid rgba(234, 34, 97, 0.3)",
+            background: "var(--color-danger-tint)",
+            border: "1px solid var(--color-danger-border)",
             borderRadius: 4,
-            color: "var(--color-ruby)",
+            color: "var(--color-danger)",
           }}
         >
           {shownError}
@@ -3854,7 +3854,7 @@ function McpEditor({ agentId }: { agentId: string }) {
           <details className="mt-2" ref={form}>
             <summary
               className="cursor-pointer text-sm"
-              style={{ color: "var(--color-stripe-purple)" }}
+              style={{ color: "var(--color-purple)" }}
             >
               {editing ? t("mcp.editing", { name: editing }) : t("mcp.add")}
             </summary>
@@ -4087,12 +4087,12 @@ function McpEditor({ agentId }: { agentId: string }) {
                     </>
                   )}
                   {literal.length > 0 && (
-                    <p className="text-xs" style={{ color: "var(--color-ruby)" }}>
+                    <p className="text-xs" style={{ color: "var(--color-danger)" }}>
                       {t("mcp.literalWarning", { fields: literal.join(", "), ref: "secret:<name>" })}
                     </p>
                   )}
                   {plainHttp && (
-                    <p className="text-xs" style={{ color: "var(--color-ruby)" }}>
+                    <p className="text-xs" style={{ color: "var(--color-danger)" }}>
                       {t("mcp.plainHttp")}
                     </p>
                   )}
@@ -4167,7 +4167,7 @@ function McpServerRow({
   const t = useTranslations("agentSettings");
   const format = useFormatter();
   const muted = { fontSize: 12, color: "var(--color-body)" };
-  const bad = { fontSize: 12, color: "var(--color-ruby)" };
+  const bad = { fontSize: 12, color: "var(--color-danger)" };
   const link = {
     background: "none",
     border: "none",
@@ -4182,7 +4182,7 @@ function McpServerRow({
   return (
     <li
       className="grid gap-1 py-2"
-      style={{ borderTop: "1px solid var(--color-border)" }}
+      style={{ borderTop: "1px solid var(--color-border-default)" }}
     >
       <div className="flex flex-wrap items-center gap-3">
         <code className="font-mono">{name}</code>
@@ -4204,7 +4204,7 @@ function McpServerRow({
           onClick={onRemove}
           disabled={saving}
           className="text-xs"
-          style={{ ...link, color: "var(--color-ruby)" }}
+          style={{ ...link, color: "var(--color-danger)" }}
         >
           {t("actions.remove")}
         </button>
@@ -4556,12 +4556,12 @@ function SecretsEditor({ agentId }: { agentId: string }) {
           </p>
         )}
         {pending && (
-          <p className="mb-2 text-xs" style={{ color: "var(--color-ruby)" }}>
+          <p className="mb-2 text-xs" style={{ color: "var(--color-danger)" }}>
             {t("secrets.pending", { state: protection.running ? "on" : "off" })}
           </p>
         )}
         {protection.on && !protection.available && (
-          <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-ruby)" }}>
+          <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-danger)" }}>
             {t("secrets.noProxy")}
           </p>
         )}
@@ -4571,12 +4571,12 @@ function SecretsEditor({ agentId }: { agentId: string }) {
           </p>
         )}
         {!view.encrypts && (
-          <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-ruby)" }}>
+          <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-danger)" }}>
             {t("secrets.noKey")}
           </p>
         )}
         {view.refused_mcp_servers.length > 0 && (
-          <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-ruby)" }}>
+          <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-danger)" }}>
             {t.rich("secrets.refusedMcp", {
               servers: view.refused_mcp_servers.join(", "),
               code: (chunks) => <span className="font-mono">{chunks}</span>,
@@ -4584,7 +4584,7 @@ function SecretsEditor({ agentId }: { agentId: string }) {
           </p>
         )}
         {error && (
-          <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-ruby)" }}>
+          <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-danger)" }}>
             {error}
           </p>
         )}
@@ -4610,7 +4610,7 @@ function SecretsEditor({ agentId }: { agentId: string }) {
                     {asked && (
                       <div
                         className="text-xs"
-                        style={asked.by_owner ? muted : { color: "var(--color-ruby)" }}
+                        style={asked.by_owner ? muted : { color: "var(--color-danger)" }}
                       >
                         {asked.by_owner
                           ? asked.asked_in
@@ -4710,7 +4710,7 @@ function SecretsEditor({ agentId }: { agentId: string }) {
                       {t("secrets.saveHosts")}
                     </button>
                     {secret.hosts.length === 0 && (
-                      <span className="text-xs" style={{ color: "var(--color-ruby)" }}>
+                      <span className="text-xs" style={{ color: "var(--color-danger)" }}>
                         {t("secrets.noHost")}
                       </span>
                     )}
@@ -4835,7 +4835,7 @@ function SecretsEditor({ agentId }: { agentId: string }) {
           aria-label={t("secrets.shellTitle")}
         />
         {typeof shellEnv === "string" && (
-          <p className="mt-1 text-xs" role="alert" style={{ color: "var(--color-ruby)" }}>
+          <p className="mt-1 text-xs" role="alert" style={{ color: "var(--color-danger)" }}>
             {shellEnv}
           </p>
         )}

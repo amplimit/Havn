@@ -129,7 +129,7 @@ export default function PeoplePage() {
                       </span>
                     )}
                     {p.disabled && (
-                      <span className="pill" style={{ ...PILL, color: "var(--color-ruby)" }}>
+                      <span className="pill" style={{ ...PILL, color: "var(--color-danger)" }}>
                         {t("disabled")}
                       </span>
                     )}
@@ -454,7 +454,7 @@ function Lines({ people }: { people: PersonView[] }) {
                   {l.from_name} {l.both_ways ? "⇄" : "→"} {l.to_name}
                 </span>{" "}
                 {l.holds && l.review && (
-                  <span className="pill" style={{ ...PILL, color: "var(--color-ruby)" }} title={t("lineReviewWhy")}>
+                  <span className="pill" style={{ ...PILL, color: "var(--color-danger)" }} title={t("lineReviewWhy")}>
                     {t("lineReview")}
                   </span>
                 )}{" "}

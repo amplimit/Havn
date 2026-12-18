@@ -41,7 +41,7 @@ export default function SettingsPage() {
         {t("intro")}
       </p>
       {error && (
-        <p className="mb-4 text-sm" role="alert" style={{ color: "var(--color-ruby)" }}>
+        <p className="mb-4 text-sm" role="alert" style={{ color: "var(--color-danger)" }}>
           {error}
         </p>
       )}
@@ -112,7 +112,7 @@ function TasksSwitch() {
         })}
       </p>
       {error && (
-        <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-ruby)" }}>
+        <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-danger)" }}>
           {error}
         </p>
       )}
@@ -163,7 +163,7 @@ function ProtectAll() {
   const muted = { color: "var(--color-body)" };
   if (!view) {
     return error ? (
-      <p className="mt-6 text-sm" role="alert" style={{ color: "var(--color-ruby)" }}>
+      <p className="mt-6 text-sm" role="alert" style={{ color: "var(--color-danger)" }}>
         {error}
       </p>
     ) : null;
@@ -179,12 +179,12 @@ function ProtectAll() {
         })}
       </p>
       {error && (
-        <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-ruby)" }}>
+        <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-danger)" }}>
           {error}
         </p>
       )}
       {!view.available && (
-        <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-ruby)" }}>
+        <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-danger)" }}>
           {t("protect.unavailable")}
         </p>
       )}
@@ -249,7 +249,7 @@ function DreamingDefaults() {
   const muted = { color: "var(--color-body)" };
   if (!view) {
     return error ? (
-      <p className="mt-6 text-sm" role="alert" style={{ color: "var(--color-ruby)" }}>
+      <p className="mt-6 text-sm" role="alert" style={{ color: "var(--color-danger)" }}>
         {error}
       </p>
     ) : null;
@@ -287,7 +287,7 @@ function DreamingDefaults() {
         })}
       </p>
       {error && (
-        <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-ruby)" }}>
+        <p className="mb-2 text-sm" role="alert" style={{ color: "var(--color-danger)" }}>
           {error}
         </p>
       )}

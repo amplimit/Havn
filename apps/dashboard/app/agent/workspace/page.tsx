@@ -160,7 +160,7 @@ function Workspace({ id, path }: { id: string; path: string }) {
         ))}
       </nav>
       {error && (
-        <p className="mb-4 text-sm" role="alert" style={{ color: "var(--color-ruby)" }}>
+        <p className="mb-4 text-sm" role="alert" style={{ color: "var(--color-danger)" }}>
           {error}
         </p>
       )}
@@ -186,7 +186,7 @@ function Workspace({ id, path }: { id: string; path: string }) {
                 <tr
                   key={entry.name}
                   className="border-t"
-                  style={{ borderColor: "var(--color-hairline)" }}
+                  style={{ borderColor: "var(--color-border-default)" }}
                 >
                   <td className="py-1.5 pr-3 wrap-anywhere">
                     {entry.kind === "dir" && (

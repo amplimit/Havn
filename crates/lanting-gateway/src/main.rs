@@ -1010,6 +1010,7 @@ fn management() -> Router<AppState> {
         .route("/auth/info", get(auth::info))
         .route("/me", get(api::me::get))
         .route("/me/language", put(api::me::language_put))
+        .route("/me/theme", put(api::me::theme_put))
         .route(
             "/me/timezone",
             get(api::me::timezone_get).put(api::me::timezone_put),
