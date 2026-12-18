@@ -12,7 +12,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.3.8"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.100"
 license = "AGPL-3.0-only"
@@ -21,10 +21,10 @@ authors = ["Amplimit <oss@amplimit.com>"]
 
 [workspace.dependencies]
 # Internal crates — path locally, version when published.
-lanting-core = { path = "crates/lanting-core", version = "0.3.8" }
-lanting-proto = { path = "crates/lanting-proto", version = "0.3.8" }
-lanting-spawner = { path = "crates/lanting-spawner", version = "0.3.8" }
-lanting-db = { path = "crates/lanting-db", version = "0.3.8" }
+lanting-core = { path = "crates/lanting-core", version = "0.4.0" }
+lanting-proto = { path = "crates/lanting-proto", version = "0.4.0" }
+lanting-spawner = { path = "crates/lanting-spawner", version = "0.4.0" }
+lanting-db = { path = "crates/lanting-db", version = "0.4.0" }
 
 # Async runtime
 tokio = { version = "1.52", features = ["macros", "rt-multi-thread", "net", "io-util", "signal", "sync", "time", "fs", "process"] }
