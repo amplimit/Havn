@@ -30,6 +30,11 @@ const COOKIE: &str = "lanting_session";
 /// Over https a cookie's name starts so: only this very host can set it, and
 /// another under the same domain cannot have someone act in its session.
 const HOST: &str = "__Host-";
+/// Under a path a proxy serves the dashboard at (issue #502), where
+/// `__Host-` cannot be, as it wants `Path=/`: there the cookie is sent to
+/// this path alone, not to the other instances on the host, and other
+/// instances' cookies of the same name do not replace it.
+const SECURE: &str = "__Secure-";
 /// What a browser someone signed in on is known by.
 const BROWSER_COOKIE: &str = "lanting_browser";
 /// The longest browsers keep a cookie. The session in it ends sooner, when
@@ -332,12 +337,23 @@ impl Tries {
 /// The session's token in the request's cookies: over https (`secure`) only
 /// from the one that nobody but this host sets.
 fn token(headers: &HeaderMap, secure: bool) -> Option<&str> {
-    named(headers, HOST, COOKIE).or_else(|| named(headers, "", COOKIE).filter(|_| !secure))
+    named(headers, https_prefix(headers), COOKIE)
+        .or_else(|| named(headers, "", COOKIE).filter(|_| !secure))
 }
 
 /// What the browser that sent `headers` is known by, when it is.
 pub fn browser_token(headers: &HeaderMap) -> Option<&str> {
-    named(headers, HOST, BROWSER_COOKIE).or_else(|| named(headers, "", BROWSER_COOKIE))
+    named(headers, https_prefix(headers), BROWSER_COOKIE)
+        .or_else(|| named(headers, "", BROWSER_COOKIE))
+}
+
+/// How the names of cookies set over https start, at this request's path.
+fn https_prefix(headers: &HeaderMap) -> &'static str {
+    if crate::dashboard::base_path(headers).is_empty() {
+        HOST
+    } else {
+        SECURE
+    }
 }
 
 fn named<'a>(headers: &'a HeaderMap, prefix: &str, name: &str) -> Option<&'a str> {
@@ -371,13 +387,17 @@ fn over_https(headers: &HeaderMap) -> bool {
 
 fn set(name: &str, token: Option<&str>, headers: &HeaderMap) -> HeaderValue {
     let (prefix, secure) = if over_https(headers) {
-        (HOST, "; Secure")
+        (https_prefix(headers), "; Secure")
     } else {
         ("", "")
     };
+    let path = match crate::dashboard::base_path(headers) {
+        "" => "/",
+        base => base,
+    };
     let (token, age) = token.map_or(("", 0), |token| (token, COOKIE_SECS));
     HeaderValue::from_str(&format!(
-        "{prefix}{name}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={age}{secure}"
+        "{prefix}{name}={token}; Path={path}; HttpOnly; SameSite=Lax; Max-Age={age}{secure}"
     ))
     .unwrap_or(HeaderValue::from_static(""))
 }

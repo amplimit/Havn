@@ -13,6 +13,7 @@ import { LoginError, LoginField, PILL } from "@/components/LoginCard";
 import { SkeletonList } from "@/components/SkeletonList";
 import { useCopy } from "@/components/Widgets";
 import { ApiError, api, type LineView, type NewLink, type PersonReachView, type PersonView, type ReachedView, type TreeTeamView } from "@/lib/api";
+import { basePath } from "@/lib/base";
 
 const muted = { color: "var(--color-body)" };
 const said = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -21,7 +22,7 @@ const calls = (p: PersonView) => p.name ?? p.display_name;
 type Given = { name: string; link: string };
 
 /** The page opened over an SSH tunnel is at an address nobody else has. */
-const joinAt = ({ token, origin }: NewLink) => `${origin ?? location.origin}/join#${token}`;
+const joinAt = ({ token, origin }: NewLink) => `${origin ?? location.origin}${basePath()}/join#${token}`;
 
 export default function PeoplePage() {
   const t = useTranslations("login.people");

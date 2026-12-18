@@ -10,11 +10,21 @@
 //! management API on `listen`: a page of another site whose name resolves
 //! to 127.0.0.1 (DNS rebinding) is refused rather than served the
 //! bootstrap user's API.
+//!
+//! A proxy may serve the dashboard under a path of its host (issue #502):
+//! it strips the path and names it in `X-Forwarded-Prefix`, which
+//! [`forwarded_prefix`] takes from a trusted peer only. Every address the
+//! answer holds then starts with it; without it, nothing changes.
+
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::sync::{LazyLock, Mutex, PoisonError};
 
 use axum::Router;
-use axum::body::Body;
-use axum::extract::{Request, State};
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
+use axum::body::{Body, Bytes};
+use axum::extract::{ConnectInfo, Request, State};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
@@ -23,6 +33,25 @@ use rust_embed::Embed;
 use tower_http::trace::TraceLayer;
 
 use crate::AppState;
+
+/// The path a proxy serves the dashboard under.
+pub static PREFIX: HeaderName = HeaderName::from_static("x-forwarded-prefix");
+
+/// The `basePath` the dashboard is exported with (apps/dashboard/next.config.mjs),
+/// which each file served has in place of the request's prefix.
+const MARK: &[u8] = b"/__lanting_base_path__";
+
+const MAX_PREFIX: usize = 128;
+
+/// Prefixes whose files are kept with the mark replaced; others are
+/// replaced on each request.
+const KEPT_PREFIXES: usize = 4;
+
+/// By prefix and file name, the file with the mark replaced; `None` for
+/// one without it.
+type Replaced = HashMap<String, HashMap<String, Option<Bytes>>>;
+
+static REPLACED: LazyLock<Mutex<Replaced>> = LazyLock::new(Mutex::default);
 
 #[derive(Embed)]
 #[folder = "../../apps/dashboard/out/"]
@@ -48,6 +77,10 @@ pub fn router(api: Router<AppState>, state: AppState) -> Router {
             crate::login::guard,
         ))
         .layer(middleware::from_fn_with_state(state.clone(), named_host))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            forwarded_prefix,
+        ))
         .layer(Extension(SameOrigin))
         .with_state(state)
         .layer(
@@ -76,6 +109,86 @@ pub fn same_origin(origin: &str, headers: &HeaderMap) -> bool {
     ["http://", "https://"]
         .iter()
         .any(|scheme| origin.strip_prefix(scheme) == Some(host))
+}
+
+/// The path a proxy serves this request's dashboard under, such as
+/// `/schen`; empty at the root of its host. Read after [`forwarded_prefix`],
+/// which leaves only a trusted and well-formed one.
+pub fn base_path(headers: &HeaderMap) -> &str {
+    headers
+        .get(&PREFIX)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+}
+
+/// Whether `prefix` may be a path the dashboard is served under: it is
+/// written into pages, scripts, `Location` and `Set-Cookie` as it is.
+fn valid_prefix(prefix: &str) -> bool {
+    prefix.len() <= MAX_PREFIX
+        && prefix.strip_prefix('/').is_some_and(|rest| {
+            rest.split('/').all(|part| {
+                !part.is_empty()
+                    && part != "."
+                    && part != ".."
+                    && part
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"._~-".contains(&b))
+            })
+        })
+}
+
+/// Takes `X-Forwarded-Prefix` from the proxies that may name the caller
+/// with `trust_header`, else from this host, and drops it from anyone else.
+/// A path on this host the answer sends the browser to gets the prefix.
+pub async fn forwarded_prefix(
+    State(state): State<AppState>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    let peer = request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ConnectInfo(addr)| addr.ip());
+    let trusted = peer.is_some_and(|ip| match state.trusted_proxies.as_deref() {
+        Some(proxies) => proxies.iter().any(|net| net.contains(ip)),
+        None => ip.to_canonical().is_loopback(),
+    });
+    let headers = request.headers_mut();
+    if !trusted {
+        headers.remove(&PREFIX);
+        return next.run(request).await;
+    }
+    let mut values = headers.get_all(&PREFIX).iter();
+    let prefix = match (values.next(), values.next()) {
+        (None, _) => return next.run(request).await,
+        (Some(value), None) => value.to_str().ok().map(str::to_string),
+        (Some(_), Some(_)) => None,
+    };
+    let prefix = match prefix {
+        Some(prefix) if prefix.is_empty() => {
+            headers.remove(&PREFIX);
+            return next.run(request).await;
+        }
+        Some(prefix) if valid_prefix(&prefix) => prefix,
+        _ => {
+            return (
+                StatusCode::BAD_REQUEST,
+                "X-Forwarded-Prefix is one path such as /lanting: segments of letters, digits \
+                 and . _ ~ -, without a trailing /",
+            )
+                .into_response();
+        }
+    };
+    let mut response = next.run(request).await;
+    let location = response.headers().get(header::LOCATION);
+    if let Some(to) = location.map(HeaderValue::as_bytes)
+        && to.starts_with(b"/")
+        && !to.starts_with(b"//")
+        && let Ok(to) = HeaderValue::from_bytes(&[prefix.as_bytes(), to].concat())
+    {
+        response.headers_mut().insert(header::LOCATION, to);
+    }
+    response
 }
 
 pub async fn named_host(State(state): State<AppState>, request: Request, next: Next) -> Response {
@@ -138,10 +251,11 @@ fn loopback_host(host: &str) -> bool {
             .is_ok_and(|ip| ip.is_loopback())
 }
 
-async fn serve(method: Method, uri: Uri) -> Response {
+async fn serve(method: Method, uri: Uri, headers: HeaderMap) -> Response {
     if method != Method::GET && method != Method::HEAD {
         return StatusCode::METHOD_NOT_ALLOWED.into_response();
     }
+    let prefix = base_path(&headers);
     let path = uri.path().trim_start_matches('/');
     if path
         .split('/')
@@ -160,14 +274,14 @@ async fn serve(method: Method, uri: Uri) -> Response {
     };
     for name in names {
         if let Some(file) = Files::get(&name) {
-            return file_response(&name, file, StatusCode::OK);
+            return file_response(&name, file, prefix, StatusCode::OK);
         }
     }
     if let Some(to) = moved(uri.path(), uri.query()) {
         return Redirect::permanent(&to).into_response();
     }
     match Files::get("404.html") {
-        Some(file) => file_response("404.html", file, StatusCode::NOT_FOUND),
+        Some(file) => file_response("404.html", file, prefix, StatusCode::NOT_FOUND),
         None if Files::iter().next().is_none() => {
             (StatusCode::NOT_FOUND, NOT_BUILT).into_response()
         }
@@ -175,17 +289,65 @@ async fn serve(method: Method, uri: Uri) -> Response {
     }
 }
 
-fn file_response(name: &str, file: rust_embed::EmbeddedFile, status: StatusCode) -> Response {
+/// `data` with each [`MARK`] replaced by `prefix`, when it has one.
+fn replaced(data: &[u8], prefix: &str) -> Option<Vec<u8>> {
+    let mut found = data
+        .windows(MARK.len())
+        .enumerate()
+        .filter(|(_, window)| *window == MARK)
+        .map(|(at, _)| at)
+        .peekable();
+    found.peek()?;
+    let mut out = Vec::with_capacity(data.len());
+    let mut from = 0;
+    for at in found {
+        if at < from {
+            continue;
+        }
+        out.extend_from_slice(&data[from..at]);
+        out.extend_from_slice(prefix.as_bytes());
+        from = at + MARK.len();
+    }
+    out.extend_from_slice(&data[from..]);
+    Some(out)
+}
+
+/// The file as served under `prefix`.
+fn content(name: &str, data: Cow<'static, [u8]>, prefix: &str) -> Bytes {
+    let as_is = |data: Cow<'static, [u8]>| match data {
+        Cow::Borrowed(data) => Bytes::from_static(data),
+        Cow::Owned(data) => Bytes::from(data),
+    };
+    let mut kept = REPLACED.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(known) = kept.get(prefix).and_then(|files| files.get(name)) {
+        return known.clone().unwrap_or_else(|| as_is(data));
+    }
+    let made = replaced(&data, prefix).map(Bytes::from);
+    if kept.contains_key(prefix) || kept.len() < KEPT_PREFIXES {
+        kept.entry(prefix.to_string())
+            .or_default()
+            .insert(name.to_string(), made.clone());
+    }
+    made.unwrap_or_else(|| as_is(data))
+}
+
+fn file_response(
+    name: &str,
+    file: rust_embed::EmbeddedFile,
+    prefix: &str,
+    status: StatusCode,
+) -> Response {
     // Names under _next/static carry a hash of their content.
     let cache = if name.starts_with("_next/static/") {
         "public, max-age=31536000, immutable"
     } else {
         "no-cache"
     };
-    let mut response = Response::new(Body::from(file.data.into_owned()));
+    let kind = HeaderValue::from_str(file.metadata.mimetype());
+    let mut response = Response::new(Body::from(content(name, file.data, prefix)));
     *response.status_mut() = status;
     let headers = response.headers_mut();
-    if let Ok(kind) = HeaderValue::from_str(file.metadata.mimetype()) {
+    if let Ok(kind) = kind {
         headers.insert(header::CONTENT_TYPE, kind);
     }
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
@@ -252,6 +414,40 @@ mod tests {
     }
 
     #[test]
+    fn a_prefix_is_a_plain_path() {
+        for prefix in [
+            "/schen",
+            "/a/b",
+            "/01a1d3a5-0000-4000-8000-000000000000",
+            "/a.b_c~d",
+        ] {
+            assert!(valid_prefix(prefix), "{prefix}");
+        }
+        let long = format!("/{}", "a".repeat(MAX_PREFIX));
+        for prefix in [
+            "", "/", "schen", "/schen/", "//schen", "/a//b", "/./a", "/a/..", "/a b", "/a;b",
+            "/a\"b", "/a<b", "/a%2Fb", "/a?b", "/a#b", "/a\\b", "/é", &long,
+        ] {
+            assert!(!valid_prefix(prefix), "{prefix}");
+        }
+    }
+
+    #[test]
+    fn the_mark_is_replaced_wherever_it_is() {
+        let file = b"<script src=\"/__lanting_base_path__/_next/a.js\"></script>\"/__lanting_base_path__\"";
+        assert_eq!(
+            replaced(file, "/schen").as_deref(),
+            Some(&b"<script src=\"/schen/_next/a.js\"></script>\"/schen\""[..])
+        );
+        assert_eq!(
+            replaced(file, "").as_deref(),
+            Some(&b"<script src=\"/_next/a.js\"></script>\"\""[..])
+        );
+        assert_eq!(replaced(b"/_next/a.js", "/schen"), None);
+        assert_eq!(replaced(b"", ""), None);
+    }
+
+    #[test]
     fn only_loopback_names_are_local() {
         for host in [
             "localhost",
@@ -272,6 +468,63 @@ mod tests {
         ] {
             assert!(!loopback_host(host), "{host}");
         }
+    }
+
+    #[tokio::test]
+    async fn the_prefix_is_taken_from_the_trusted_peers_alone() {
+        use tower::ServiceExt as _;
+
+        let api = Router::new()
+            .route(
+                "/base",
+                get(|headers: HeaderMap| async move { base_path(&headers).to_string() }),
+            )
+            .route("/away", get(|| async { Redirect::to("/agent?id=1") }));
+        let call = |app: Router, path: &'static str, peer: [u8; 4]| async move {
+            let mut request = Request::builder()
+                .uri(path)
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(&PREFIX, "/schen")
+                .body(Body::empty())
+                .expect("request");
+            request
+                .extensions_mut()
+                .insert(ConnectInfo(SocketAddr::from((peer, 4000))));
+            let response = app.oneshot(request).await.expect("response");
+            let location = response.headers().get(header::LOCATION).cloned();
+            let body = axum::body::to_bytes(response.into_body(), 1024)
+                .await
+                .expect("body");
+            (String::from_utf8_lossy(&body).to_string(), location)
+        };
+        let (single, _) = crate::auth::tests::state_with(false).await;
+        let (mut multi, _) = crate::auth::tests::state_with(true).await;
+        let (local, proxy) = ([127, 0, 0, 1], [10, 1, 2, 3]);
+        for (state, trusted, other) in [(single, local, proxy), (multi.clone(), local, proxy)] {
+            let app = router(api.clone(), state);
+            assert_eq!(call(app.clone(), "/api/base", trusted).await.0, "/schen");
+            assert_eq!(call(app.clone(), "/api/base", other).await.0, "");
+            let (_, to) = call(app.clone(), "/api/away", trusted).await;
+            assert_eq!(
+                to.as_ref().map(HeaderValue::as_bytes),
+                Some(&b"/schen/agent?id=1"[..])
+            );
+            let (_, to) = call(app, "/api/away", other).await;
+            assert_eq!(
+                to.as_ref().map(HeaderValue::as_bytes),
+                Some(&b"/agent?id=1"[..])
+            );
+        }
+        multi.trusted_proxies = Some(std::sync::Arc::new(
+            crate::auth::trusted_proxies(&["10.0.0.0/8".to_string()]).expect("cidr"),
+        ));
+        let app = router(api, multi);
+        assert_eq!(call(app.clone(), "/api/base", proxy).await.0, "/schen");
+        assert_eq!(
+            call(app, "/api/base", local).await.0,
+            "",
+            "not a listed proxy"
+        );
     }
 
     #[tokio::test]

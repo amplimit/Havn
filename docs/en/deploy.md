@@ -67,6 +67,41 @@ lanting.example.com {
 
 An nginx example is on [Accounts and multi-user mode](accounts.md#accounts).
 
+### Under a path of a shared host
+
+One host name can hold several Lantings, each under a path of its own, such as `https://app.lanting.dev/schen/`. Lanting has no setting for it: the proxy strips the path before it forwards and names it in the `X-Forwarded-Prefix` header, and the gateway puts it in front of every address it answers with (pages, scripts, the API, the web chat, redirects, cookies). A request without the header is answered as at the root, so a tunnel to `127.0.0.1:3000` works as before. The header is taken from a loopback peer, or with `trust_header` from `allowed_proxies` only, and dropped from anyone else; a trusted proxy that sends anything but one plain path (segments of letters, digits and `. _ ~ -`, without a trailing `/`) is answered 400.
+
+```nginx
+map $http_upgrade $connection_upgrade { default upgrade; '' close; }
+server {
+    listen 443 ssl;
+    server_name app.lanting.dev;
+    # ssl_certificate …
+    client_max_body_size 50m;
+    location = /schen { return 301 /schen/; }
+    location /schen/ {
+        proxy_pass http://127.0.0.1:3000/;    # the trailing / strips /schen
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Prefix /schen;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_read_timeout 1h;
+    }
+    # Webhooks, if you use them, on the gateway's listen address.
+    location /schen/hooks/ {
+        proxy_pass http://127.0.0.1:8080/hooks/;
+        proxy_set_header Host $host;
+    }
+}
+```
+
+`allowed_origins` takes the origin, without the path: `"https://app.lanting.dev"`. A webhook is then called at `https://app.lanting.dev/schen/hooks/<id>`. A proxy passes on headers the browser sent unless it sets them itself, so one that serves Lanting at the root of its host had better clear this one (`proxy_set_header X-Forwarded-Prefix "";` in nginx).
+
+Under a path the sign-in cookies are `__Secure-lanting_session` and `__Secure-lanting_browser` with `Path=/schen` (still `HttpOnly`, `SameSite=Lax` and `Secure`), so the browser sends each Lanting on the host its own and no other; at the root they are the `__Host-` cookies of the whole host, as before. The dashboard keeps what the browser stores (theme, language, drafts) per path as well. To the browser, the Lantings on one host name are still one origin: paths keep their sign-ins apart, not their pages.
+
+`lanting login on` and `lanting login link` print the link with the origin from `allowed_origins`, which has no path: open it with the path before `/join` (`https://app.lanting.dev/schen/join#…`). Links made on the **people** page have it.
+
 ## 5. Add people, teams and keys
 
 - On the **people** page, invite each person. The page shows a link once: send it to them yourself, as Lanting sends no mail. It works once, for 24 hours, to choose their own password. Each account comes with a main agent.

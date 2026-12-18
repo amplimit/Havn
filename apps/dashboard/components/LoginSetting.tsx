@@ -7,6 +7,7 @@ import { useEffect, useState } from "react";
 import { useTranslations } from "use-intl";
 import { LoginError, LoginField } from "@/components/LoginCard";
 import { ApiError, api, type LoginSettings } from "@/lib/api";
+import { basePath } from "@/lib/base";
 
 const muted = { color: "var(--color-body)" };
 const said = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -68,7 +69,7 @@ function TurnOn({ view }: { view: LoginSettings }) {
     setError(null);
     try {
       await api.login.turnOn(name, password);
-      location.replace("/people");
+      location.replace(`${basePath()}/people`);
     } catch (e) {
       setBusy(false);
       setError(said(e));

@@ -11,7 +11,7 @@ import { useFormatter, useTranslations } from "use-intl";
 import { LoginError, PILL } from "@/components/LoginCard";
 import { Markdown } from "@/components/Markdown";
 import { SkeletonList } from "@/components/SkeletonList";
-import { api, type PersonRequest, type RequestsView } from "@/lib/api";
+import { api, apiUrl, type PersonRequest, type RequestsView } from "@/lib/api";
 
 const POLL_MS = 5000;
 const muted = { color: "var(--color-body)" };
@@ -350,7 +350,7 @@ function Files({
                 {f.name} ({t("fileGone")})
               </span>
             ) : (
-              <a className="underline wrap-anywhere" href={`/api/requests/${request.id}/files/${f.id}`} download>
+              <a className="underline wrap-anywhere" href={apiUrl(`/requests/${request.id}/files/${f.id}`)} download>
                 {f.name}
               </a>
             )}{" "}

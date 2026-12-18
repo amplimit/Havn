@@ -337,7 +337,11 @@ pub async fn connect(
         )));
     }
     let origin = redirect_origin(&state, &headers)?;
-    let redirect_uri = format!("{origin}/api{}", crate::mcp_oauth::CALLBACK_PATH);
+    let redirect_uri = format!(
+        "{origin}{}/api{}",
+        crate::dashboard::base_path(&headers),
+        crate::mcp_oauth::CALLBACK_PATH
+    );
     let secret = owner_secret(&state, agent.id, cfg).await?;
     let authorization_url = state
         .secrets

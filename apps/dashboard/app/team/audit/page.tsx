@@ -12,7 +12,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useFormatter, useTranslations } from "use-intl";
 import { useSearchParams } from "next/navigation";
-import { ApiError, type AuditEntryView } from "@/lib/api";
+import { ApiError, apiUrl, type AuditEntryView } from "@/lib/api";
 import { signedOut } from "@/lib/login";
 import { SkeletonList } from "@/components/SkeletonList";
 
@@ -231,7 +231,7 @@ async function fetchPage(
   if (opts.actionPrefix) q.set("action_prefix", opts.actionPrefix);
   if (opts.before) q.set("before", opts.before);
   q.set("limit", "100");
-  const res = await fetch(`/api/teams/${teamId}/audit-log?${q.toString()}`, {
+  const res = await fetch(apiUrl(`/teams/${teamId}/audit-log?${q.toString()}`), {
     cache: "no-store",
   });
   if (!res.ok) {

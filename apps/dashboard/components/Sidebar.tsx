@@ -36,6 +36,7 @@ import {
 import { useTranslations } from "use-intl";
 import { OpenToAll } from "@/components/OpenToAll";
 import { ApiError, api, type AgentView, type MeView, type TeamView } from "@/lib/api";
+import { basePath, storageKey } from "@/lib/base";
 import { isOutside } from "@/lib/login";
 import { useLanguage } from "@/lib/i18n";
 import { browserLanguage } from "@/lib/language";
@@ -49,7 +50,7 @@ const SOURCE_URL = process.env.NEXT_PUBLIC_SOURCE_URL;
 const COUNT_STYLE = { backgroundColor: "var(--color-primary)", color: "var(--color-on-primary)", border: "none" };
 const ACTIVE_BG = "var(--color-purple-tint)";
 /** Where the browser keeps whether the sidebar is narrowed to its icons. */
-const NARROW_KEY = "lanting.sidebar.narrow";
+const NARROW_KEY = storageKey("lanting.sidebar.narrow");
 // Without storage, the choice lasts while the page is open.
 let narrowHere = false;
 const narrowListeners = new Set<() => void>();
@@ -535,7 +536,7 @@ function SignOut({ narrow }: { narrow: boolean }) {
   async function signOut() {
     // Signed out elsewhere already: the same to whoever asks.
     await api.login.signOut().catch(() => {});
-    location.replace("/login");
+    location.replace(`${basePath()}/login`);
   }
   return (
     <button

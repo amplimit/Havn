@@ -1,3 +1,4 @@
+import { basePath } from "@/lib/base";
 import { signedOut } from "@/lib/login";
 import { createTranslator, type Messages } from "use-intl";
 import { current } from "./language";
@@ -6,11 +7,17 @@ import type { Attachment } from "./protocol";
 /**
  * Thin REST client for the gateway management API.
  *
- * Calls go to `/api/*` on the dashboard's own origin: the gateway serves
- * both, and in development `server.mjs` proxies them to it.
+ * Calls go to `/api/*` on the dashboard's own origin, under its base path:
+ * the gateway serves both, and in development `server.mjs` proxies them to
+ * it.
  */
 
-const BASE = "/api";
+const BASE = `${basePath()}/api`;
+
+/** The address of `path` of the API, for a link or `fetch` of its own. */
+export function apiUrl(path: string): string {
+  return `${BASE}${path}`;
+}
 
 /** A chat command, as `GET /commands` lists it. */
 export type ChatCommand = {

@@ -1,3 +1,5 @@
+import { basePath, inApp } from "@/lib/base";
+
 /** The pages of someone who did not sign in yet (issue #453). */
 const OUTSIDE = ["/login", "/join"];
 
@@ -13,10 +15,12 @@ export function signedOut(res: Response): boolean {
   return out;
 }
 
-/** Send the browser to sign in, and back here after. */
+/** Send the browser to sign in, and back here after. `next` is the page
+ *  without the base path, as the gateway gives it too. */
 function toLogin() {
-  if (isOutside(location.pathname)) return;
-  location.replace(`/login?next=${encodeURIComponent(location.pathname + location.search)}`);
+  const page = inApp(location.pathname);
+  if (isOutside(page)) return;
+  location.replace(`${basePath()}/login?next=${encodeURIComponent(page + location.search)}`);
 }
 
 /** Where to after signing in: the page it was asked on, on this dashboard. */
@@ -26,11 +30,13 @@ export function afterLogin(): string {
     const to = new URL(next, location.origin);
     // No page's path starts with `//`, which by itself names another site.
     const here = to.origin === location.origin && !to.pathname.startsWith("//");
-    if (here && !isOutside(to.pathname)) return to.href;
+    if (here && !isOutside(to.pathname)) {
+      return `${location.origin}${basePath()}${to.pathname}${to.search}${to.hash}`;
+    }
   } catch {
     // Not an address.
   }
-  return "/";
+  return `${basePath()}/`;
 }
 
 /** A browser by its `User-Agent`, as short as people name it: "Firefox, Windows". */

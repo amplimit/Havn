@@ -5,6 +5,7 @@
  * on one chat share its draft: the one that writes last keeps it.
  */
 
+import { storageKey } from "@/lib/base";
 import type { Attachment } from "@/lib/protocol";
 
 export type Draft = { text: string; files: Attachment[] };
@@ -14,7 +15,7 @@ export const EMPTY_DRAFT: Draft = { text: "", files: [] };
 /** The chat of a draft not sent to any yet. */
 export const NEW_CHAT = "new";
 
-const PREFIX = "lanting.draft.";
+const PREFIX = storageKey("lanting.draft.");
 /** Drafts not touched for this long are forgotten. */
 const KEPT_MS = 30 * 24 * 60 * 60 * 1000;
 /** Drafts storage did not take (full, or not there), read before it. */

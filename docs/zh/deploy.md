@@ -67,6 +67,41 @@ lanting.example.com {
 
 nginx 的示例见[账号与多用户模式](accounts.md#accounts)。
 
+### 放在共用主机名的一个路径下
+
+一个主机名下可以放多个兰亭，各占一个路径，例如 `https://app.lanting.dev/schen/`。兰亭里没有对应的配置项：代理在转发前去掉这个路径，并用 `X-Forwarded-Prefix` 请求头告诉网关，网关把它加在回复里的每个地址前面（页面、脚本、API、网页聊天、重定向、cookie）。不带这个请求头的请求按根路径回答，所以经隧道访问 `127.0.0.1:3000` 和以前一样。这个请求头只认来自回环地址的，启用 `trust_header` 时只认 `allowed_proxies` 里的，其他来源带来的一律丢弃；可信代理发来的值如果不是一个普通路径（由字母、数字和 `. _ ~ -` 组成的若干段，末尾不带 `/`），回答 400。
+
+```nginx
+map $http_upgrade $connection_upgrade { default upgrade; '' close; }
+server {
+    listen 443 ssl;
+    server_name app.lanting.dev;
+    # ssl_certificate …
+    client_max_body_size 50m;
+    location = /schen { return 301 /schen/; }
+    location /schen/ {
+        proxy_pass http://127.0.0.1:3000/;    # 末尾的 / 去掉 /schen
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Prefix /schen;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_read_timeout 1h;
+    }
+    # 如果用 webhook：转到网关的 listen 地址。
+    location /schen/hooks/ {
+        proxy_pass http://127.0.0.1:8080/hooks/;
+        proxy_set_header Host $host;
+    }
+}
+```
+
+`allowed_origins` 里写源，不带路径：`"https://app.lanting.dev"`。webhook 的调用地址则是 `https://app.lanting.dev/schen/hooks/<id>`。代理会把浏览器发来的请求头原样转发，除非自己设置了同名的头，所以把兰亭放在主机根路径下的代理最好清掉这个头（nginx 里写 `proxy_set_header X-Forwarded-Prefix "";`）。
+
+在路径下，登录用的 cookie 是 `__Secure-lanting_session` 和 `__Secure-lanting_browser`，带 `Path=/schen`（仍然是 `HttpOnly`、`SameSite=Lax`、`Secure`），浏览器只把各个兰亭自己的 cookie 发给它自己；在根路径下仍是整个主机的 `__Host-` cookie，和以前一样。Dashboard 存在浏览器里的东西（主题、语言、草稿）也按路径分开。对浏览器来说，同一个主机名下的几个兰亭仍是同一个源：路径隔开的是登录，不是页面。
+
+`lanting login on` 和 `lanting login link` 打印的链接用的是 `allowed_origins` 里的源，没有路径：打开时在 `/join` 前加上路径（`https://app.lanting.dev/schen/join#…`）。在**账号**页面生成的链接已经带上了路径。
+
 ## 5. 添加人员、团队和 key
 
 - 在**账号**页面邀请每个人。页面只显示一次链接：请你自己单独发给对方，兰亭不发邮件。链接 24 小时内有效，只能用一次，对方用它设置自己的密码。每个账号都自带一个主 Agent。

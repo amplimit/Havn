@@ -864,6 +864,10 @@ async fn serve() -> anyhow::Result<()> {
                 api::webhooks::MAX_BODY_BYTES,
             )),
         )
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            dashboard::forwarded_prefix,
+        ))
         .with_state(state)
         .layer(TraceLayer::new_for_http().make_span_with(
             dashboard::request_span as fn(&axum::extract::Request) -> tracing::Span,
