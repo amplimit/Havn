@@ -746,7 +746,7 @@ mod tests {
         }
         let (_, _, varies) = call("/api/encoded", local, Some("/schen")).await;
         assert_eq!(varies, ["accept-encoding", "x-forwarded-prefix"]);
-        let (status, cache, varies) = call("/api/none", local, Some("/schen/")).await;
+        let (status, cache, varies) = call("/api/none", local, Some("/a b")).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(cache, ["private"]);
         assert_eq!(varies, vary);

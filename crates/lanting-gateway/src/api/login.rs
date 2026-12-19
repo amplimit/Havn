@@ -1674,7 +1674,15 @@ mod tests {
         tossed.cookie = tossed
             .cookie
             .map(|c| format!("__Secure-lanting_session=someone-else; {c}"));
-        let me = under(&tossed, Method::GET, "/api/me", "/schen", local, Value::Null).await;
+        let me = under(
+            &tossed,
+            Method::GET,
+            "/api/me",
+            "/schen",
+            local,
+            Value::Null,
+        )
+        .await;
         assert_eq!(me.status, StatusCode::UNAUTHORIZED);
         // Neither the root's cookie is taken under the path, nor the path's
         // at the root.
