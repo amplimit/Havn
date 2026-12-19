@@ -1666,6 +1666,18 @@ mod tests {
             "{cookie}"
         );
         let schen = anyone.kept(&answer);
+        // The same path with a trailing `/`, as some proxies send it.
+        let again = under(
+            &anyone,
+            Method::POST,
+            "/api/login",
+            "/schen/",
+            local,
+            json!({ "name": "ada", "password": PASSWORD }),
+        )
+        .await;
+        let cookie = again.headers[header::SET_COOKIE].to_str().unwrap();
+        assert!(cookie.contains("; Path=/schen; "), "{cookie}");
         let me = under(&schen, Method::GET, "/api/me", "/schen", local, Value::Null).await;
         assert_eq!(me.status, StatusCode::OK);
         // A page elsewhere on the domain can set a cookie of the same name

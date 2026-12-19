@@ -177,6 +177,10 @@ pub async fn forwarded_prefix(
         headers.remove(&PREFIX);
         return by_prefix(next.run(request).await, false);
     };
+    // What is read from here on is the prefix without its trailing `/`.
+    if let Ok(value) = HeaderValue::from_str(&prefix) {
+        headers.insert(&PREFIX, value);
+    }
     let mut response = next.run(request).await;
     let location = response.headers().get(header::LOCATION);
     if let Some(to) = location.map(HeaderValue::as_bytes)
@@ -554,9 +558,17 @@ mod tests {
         // The places of the mark kept for the file serve another prefix too.
         let (_, _, body) = call("/", local, Some("/other")).await;
         assert_eq!(body, page.replace("/schen", "/other"));
+        // A trailing `/` from the proxy names the same path.
+        let (_, _, body) = call("/", local, Some("/schen/")).await;
+        assert_eq!(body, page);
         let root = "<!DOCTYPE html><html data-base=\"\">\
                     <script src=\"/_next/static/a.js\"></script></html>";
-        for (peer, prefix) in [(local, None), (local, Some("")), (other, Some("/schen"))] {
+        for (peer, prefix) in [
+            (local, None),
+            (local, Some("")),
+            (local, Some("/")),
+            (other, Some("/schen")),
+        ] {
             let (status, cache, body) = call("/", peer, prefix).await;
             assert_eq!(status, StatusCode::OK);
             assert_eq!(body, root, "{peer:?} {prefix:?}");
