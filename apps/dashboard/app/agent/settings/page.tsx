@@ -65,6 +65,7 @@ import {
   type WebhookView,
   type SecretsView,
 } from "@/lib/api";
+import { basePath } from "@/lib/base";
 import { confirmed } from "@/components/Confirm";
 
 type Words = ReturnType<typeof useTranslations<"agentSettings">>;
@@ -2828,6 +2829,9 @@ function Webhooks({ agentId }: { agentId: string }) {
     ...channels.map((c): [string, string] => [c, t("webhooks.deliverChannel", { channel: c })]),
   ];
   const origin = typeof window === "undefined" ? "" : window.location.origin;
+  // Under a path, outside systems call the webhook through the proxy that
+  // serves this page, at the same path (issue #502).
+  const base = basePath();
   if (!hooks) return error ? <p className="mt-10 text-sm" role="alert">{error}</p> : null;
   return (
     <section className="mt-10 card px-4 py-4" aria-labelledby="webhooks-title">
@@ -2849,7 +2853,7 @@ function Webhooks({ agentId }: { agentId: string }) {
           <div>
             {t.rich("webhooks.made", {
               name: made.name,
-              path: made.path,
+              path: `${base}${made.path}`,
               code: (chunks) => <span className="font-mono">{chunks}</span>,
               call: (chunks) => <span className="font-mono wrap-anywhere">{chunks}</span>,
             })}
@@ -2864,8 +2868,8 @@ function Webhooks({ agentId }: { agentId: string }) {
             {t("webhooks.example")}{" "}
             {/* eslint-disable no-restricted-syntax -- a command, as it is typed */}
             <span className="font-mono wrap-anywhere">
-              curl -X POST -H &quot;Authorization: Bearer {made.secret}&quot; --data &quot;hello&quot; http://
-              {"<listen>"}
+              curl -X POST -H &quot;Authorization: Bearer {made.secret}&quot; --data &quot;hello&quot;{" "}
+              {base ? `${origin}${base}` : "http://<listen>"}
               {made.path}
             </span>
             {/* eslint-enable no-restricted-syntax */}
@@ -2928,7 +2932,7 @@ function Webhooks({ agentId }: { agentId: string }) {
                 <span className="font-mono">{hook.name}</span>{" "}
                 {/* eslint-disable-next-line no-restricted-syntax -- a command, as it is typed */}
                 <span className="text-xs" style={muted}>
-                  POST {hook.path} ·{" "}
+                  POST {`${base}${hook.path}`} ·{" "}
                   {hook.last_called_at
                     ? t("webhooks.called", {
                         count: hook.calls,
@@ -2991,7 +2995,7 @@ function Webhooks({ agentId }: { agentId: string }) {
       )}
       {origin && (
         <p className="mt-3 text-xs" style={muted}>
-          {t("webhooks.pathNote", { origin })}
+          {base ? t("webhooks.pathNoteUnder", { origin, base }) : t("webhooks.pathNote", { origin })}
         </p>
       )}
     </section>

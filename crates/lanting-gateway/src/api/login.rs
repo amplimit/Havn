@@ -1611,6 +1611,175 @@ mod tests {
         assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 
+    /// A request through a proxy at `peer` that serves the dashboard under
+    /// `prefix`, from a page at `https://lanting.example.com`.
+    async fn under(
+        page: &Page,
+        method: Method,
+        path: &str,
+        prefix: &str,
+        peer: [u8; 4],
+        body: Value,
+    ) -> Answer {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::HOST, "lanting.example.com")
+            .header(header::ORIGIN, "https://lanting.example.com")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("x-forwarded-prefix", prefix);
+        if let Some(cookie) = &page.cookie {
+            request = request.header(header::COOKIE, cookie);
+        }
+        let mut request = request.body(Body::from(body.to_string())).unwrap();
+        request
+            .extensions_mut()
+            .insert(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                peer, 443,
+            ))));
+        let response = page.app.clone().oneshot(request).await.unwrap();
+        let (parts, body) = response.into_parts();
+        let bytes = axum::body::to_bytes(body, 1 << 20).await.unwrap();
+        Answer {
+            status: parts.status,
+            headers: parts.headers,
+            body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        }
+    }
+
+    #[tokio::test]
+    async fn under_a_path_the_session_is_the_path_s_own() {
+        let (state, anyone) = fresh().await;
+        let ada = on(&anyone).await;
+        state.allowed_origins.store(std::sync::Arc::new(vec![
+            "https://lanting.example.com".into(),
+        ]));
+        let local = [127, 0, 0, 1];
+        let right = json!({ "name": "ada", "password": PASSWORD });
+        let answer = under(&anyone, Method::POST, "/api/login", "/schen", local, right).await;
+        assert_eq!(answer.status, StatusCode::NO_CONTENT);
+        let cookie = answer.headers[header::SET_COOKIE].to_str().unwrap();
+        assert!(
+            cookie.starts_with("__Secure-lanting_session=")
+                && cookie.contains("; Path=/schen; HttpOnly; SameSite=Lax; ")
+                && cookie.ends_with("; Secure"),
+            "{cookie}"
+        );
+        let schen = anyone.kept(&answer);
+        // The same path with a trailing `/`, as some proxies send it.
+        let again = under(
+            &anyone,
+            Method::POST,
+            "/api/login",
+            "/schen/",
+            local,
+            json!({ "name": "ada", "password": PASSWORD }),
+        )
+        .await;
+        let cookie = again.headers[header::SET_COOKIE].to_str().unwrap();
+        assert!(cookie.contains("; Path=/schen; "), "{cookie}");
+        let me = under(&schen, Method::GET, "/api/me", "/schen", local, Value::Null).await;
+        assert_eq!(me.status, StatusCode::OK);
+        // A page elsewhere on the domain can set a cookie of the same name
+        // for a longer path, which the browser sends first: neither is taken.
+        let mut tossed = anyone.kept(&answer);
+        tossed.cookie = tossed
+            .cookie
+            .map(|c| format!("__Secure-lanting_session=someone-else; {c}"));
+        let me = under(
+            &tossed,
+            Method::GET,
+            "/api/me",
+            "/schen",
+            local,
+            Value::Null,
+        )
+        .await;
+        assert_eq!(me.status, StatusCode::UNAUTHORIZED);
+        // Neither the root's cookie is taken under the path, nor the path's
+        // at the root.
+        let root = under(&schen, Method::GET, "/api/me", "", local, Value::Null).await;
+        assert_eq!(root.status, StatusCode::UNAUTHORIZED);
+        let mut planted = anyone.kept(&answer);
+        planted.cookie = planted.cookie.map(|c| c.replace("__Secure-", "__Host-"));
+        let root = under(
+            &planted,
+            Method::GET,
+            "/api/me",
+            "/schen",
+            local,
+            Value::Null,
+        )
+        .await;
+        assert_eq!(root.status, StatusCode::UNAUTHORIZED);
+        let plain = under(&ada, Method::GET, "/api/me", "/schen", local, Value::Null).await;
+        assert_eq!(plain.status, StatusCode::UNAUTHORIZED, "came over http");
+        // Where nobody signed in is sent, and where they come back to.
+        let page = under(
+            &anyone,
+            Method::GET,
+            "/agent?id=1",
+            "/schen",
+            local,
+            Value::Null,
+        )
+        .await;
+        assert_eq!(page.status, StatusCode::SEE_OTHER);
+        assert_eq!(
+            page.headers[header::LOCATION],
+            "/schen/login?next=%2Fagent%3Fid%3D1"
+        );
+        // Signing out forgets the cookie of the path.
+        let out = under(
+            &schen,
+            Method::POST,
+            "/api/login/out",
+            "/schen",
+            local,
+            json!({}),
+        )
+        .await;
+        assert_eq!(out.status, StatusCode::NO_CONTENT);
+        let gone = out.headers[header::SET_COOKIE].to_str().unwrap();
+        assert!(
+            gone.starts_with("__Secure-lanting_session=; Path=/schen; "),
+            "{gone}"
+        );
+    }
+
+    #[tokio::test]
+    async fn only_this_host_names_the_path() {
+        let (state, anyone) = fresh().await;
+        let _ = on(&anyone).await;
+        state.allowed_origins.store(std::sync::Arc::new(vec![
+            "https://lanting.example.com".into(),
+        ]));
+        let get = |prefix: &'static str, peer: [u8; 4]| {
+            let page = Page {
+                app: anyone.app.clone(),
+                cookie: None,
+            };
+            async move { under(&page, Method::GET, "/agent", prefix, peer, Value::Null).await }
+        };
+        let page = get("/schen", [10, 0, 0, 1]).await;
+        assert_eq!(page.headers[header::LOCATION], "/login?next=%2Fagent");
+        let page = get("/schen", [127, 0, 0, 1]).await;
+        assert_eq!(page.headers[header::LOCATION], "/schen/login?next=%2Fagent");
+        let page = get("", [127, 0, 0, 1]).await;
+        assert_eq!(page.headers[header::LOCATION], "/login?next=%2Fagent");
+        // A trailing `/`, and `/` for the root, as some proxies send them.
+        let page = get("/schen/", [127, 0, 0, 1]).await;
+        assert_eq!(page.headers[header::LOCATION], "/schen/login?next=%2Fagent");
+        let page = get("/", [127, 0, 0, 1]).await;
+        assert_eq!(page.headers[header::LOCATION], "/login?next=%2Fagent");
+        for prefix in [
+            "schen", "//", "/schen//", "/a/b", "/a//b", "/a/../b", "/a b", "/a;b", "/\"x",
+        ] {
+            let page = get(prefix, [127, 0, 0, 1]).await;
+            assert_eq!(page.status, StatusCode::BAD_REQUEST, "{prefix}");
+        }
+    }
+
     #[tokio::test]
     async fn behind_a_proxy_that_keeps_the_host_to_itself_the_listed_origin_signs_in() {
         let (state, anyone) = fresh().await;

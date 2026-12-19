@@ -61,11 +61,53 @@ allowed_origins = ["http://localhost:3000", "http://127.0.0.1:3000", "https://la
 ```
 # Caddy
 lanting.example.com {
-    reverse_proxy 127.0.0.1:3000
+    reverse_proxy 127.0.0.1:3000 {
+        header_up -X-Forwarded-Prefix
+    }
 }
 ```
 
 nginx 的示例见[账号与多用户模式](accounts.md#accounts)。
+
+### 放在共用主机名的一个路径下
+
+一个主机名下可以放多个兰亭，各占一个路径，例如 `https://app.lanting.dev/schen/`。兰亭里没有对应的配置项：代理在转发前去掉这个路径，并用 `X-Forwarded-Prefix` 请求头告诉网关，网关把它加在回复里的每个地址前面（页面、脚本、API、网页聊天、重定向、cookie）。不带这个请求头的请求按根路径回答，所以经隧道访问 `127.0.0.1:3000` 和以前一样。这个请求头只认来自回环地址的，启用 `trust_header` 时只认 `allowed_proxies` 里的，其他来源带来的一律丢弃；可信代理发来的值如果不是路径里的一段（由字母、数字和 `. _ ~ -` 组成；末尾的 `/` 会被去掉，单独一个 `/` 就是根路径），回答 400。只允许一段，是因为浏览器会把 `/a` 的 cookie 也发给 `/a/b`：不能有兰亭放在另一个兰亭的路径下面。
+
+```nginx
+map $http_upgrade $connection_upgrade { default upgrade; '' close; }
+# 浏览器发来的原始地址（含查询串），去掉 /schen。
+map $request_uri $schen_uri { "~^/schen(?<rest>/.*)$" $rest; default /; }
+server {
+    listen 443 ssl;
+    server_name app.lanting.dev;
+    # ssl_certificate …
+    client_max_body_size 50m;
+    location = /schen { return 301 /schen/; }
+    location /schen/ {
+        proxy_pass http://127.0.0.1:3000$schen_uri;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Prefix /schen;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_read_timeout 1h;
+    }
+    # 如果用 webhook：转到网关的 listen 地址。
+    location /schen/hooks/ {
+        proxy_pass http://127.0.0.1:8080/hooks/;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Prefix "";
+    }
+}
+```
+
+不要写成 `proxy_pass http://127.0.0.1:3000/;`：`proxy_pass` 的地址后面带了路径时，nginx 转发的是它解码、规范化之后的路径，`%2F` 变成 `/`，`..` 被合并，于是 `/schen/api/agents/<id>/memory/a%2F..%2F..%2Fsecrets` 到网关时成了 `/api/agents/<id>/secrets`。这样一来，名字里带 `/` 的记忆 key、聊天、技能目录、MCP 服务器和密钥都无法读取或删除；agent 如果存了一条 key 为 `../../<另一个 agent 的 id>` 的记忆，点“忘记”就会删掉那个 agent。`$request_uri` 是浏览器发来的原始路径，上面的 map 只去掉了 `/schen`。webhook 正好相反：它转到不要求登录的 `listen`，所以那里让 nginx 转发规范化之后的路径，也就是它拿来匹配 `/schen/hooks/` 的那个。按浏览器发来的原样，这个路径可能是 `/schen/api/…/..%2F..%2F..%2Fhooks/x`：nginx 把它当成 webhook，网关却会把它当成 API。
+
+`allowed_origins` 里写源，不带路径：`"https://app.lanting.dev"`。webhook 的调用地址则是 `https://app.lanting.dev/schen/hooks/<id>`。代理会把浏览器发来的请求头原样转发，除非自己设置了同名的头，所以把兰亭放在主机根路径下的代理要清掉这个头，本页和[账号与多用户模式](accounts.md#accounts)里的示例都这样做了（nginx 里写 `proxy_set_header X-Forwarded-Prefix "";`，Caddy 里写 `header_up -X-Forwarded-Prefix`）。已经有兰亭放在路径下的主机名，根路径上就不要再跑兰亭：根路径实例的 `__Host-` cookie 是 `Path=/` 的，浏览器会把它发给每个路径，也就发给了不属于它的网关。被这个头改变过的回答带 `Cache-Control: private`，回给可信代理的每个回答都带 `Vary: X-Forwarded-Prefix`，所以代理前面的 CDN（例如 Cloudflare）不会把带路径的页面或脚本存下来给别人用；路径下的实例也因此用不上 CDN 缓存。CDN 上如果设了不管源站缓存头、一律缓存的规则（Cloudflare 的“Ignore cache-control header”），这层保护就失效了。
+
+在路径下，登录用的 cookie 是 `__Secure-lanting_session` 和 `__Secure-lanting_browser`，带 `Path=/schen`（仍然是 `HttpOnly`、`SameSite=Lax`、`Secure`），浏览器只把各个兰亭自己的 cookie 发给它自己；在根路径下仍是整个主机的 `__Host-` cookie，和以前一样。Dashboard 存在浏览器里的东西（主题、语言、草稿）也按路径分开。对浏览器来说，同一个主机名下的几个兰亭，连同这个主机名下的其他页面，仍是同一个源：其中任何一个页面里的脚本都能调用这里的任何一个兰亭，浏览器会带上那个兰亭的 cookie。所以它们是同一个信任域，任何一处有漏洞都会波及全部。和 `__Host-` 不同，`__Secure-` cookie 也能被这个域名及其子域名下的任何页面写入：同名的 cookie 来了两个时，兰亭两个都不认，这个浏览器会处于登出状态，直到另一个被清掉。这样的主机名，以及它所在的域名下，只放和 Dashboard 一样可信的东西。
+
+`lanting login on` 和 `lanting login link` 打印的链接用的是 `allowed_origins` 里的源，没有路径：打开时在 `/join` 前加上路径（`https://app.lanting.dev/schen/join#…`）。在**账号**页面生成的链接，只有页面本身是从路径地址打开的（`https://app.lanting.dev/schen/people`）才带路径；经隧道打开的账号页生成的链接用的是 `allowed_origins` 里的源，不带路径，同样要手动加上。
 
 ## 5. 添加人员、团队和 key
 

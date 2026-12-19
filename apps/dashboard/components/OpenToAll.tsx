@@ -5,8 +5,9 @@
 import Link from "next/link";
 import { useSyncExternalStore } from "react";
 import { useTranslations } from "use-intl";
+import { storageKey } from "@/lib/base";
 
-const KEY = "lanting.openToAll.dismissed";
+const KEY = storageKey("lanting.openToAll.dismissed");
 const EVENT = "lanting-open-to-all";
 
 function listen(listener: () => void): () => void {

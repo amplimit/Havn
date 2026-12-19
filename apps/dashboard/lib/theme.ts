@@ -6,12 +6,13 @@
  */
 
 import { api } from "@/lib/api";
+import { storageKey } from "@/lib/base";
 
 export const THEMES = ["light", "dark"] as const;
 export type Theme = (typeof THEMES)[number];
 
 /** Where this browser keeps the theme last chosen. */
-const THEME_KEY = "lanting.theme";
+const THEME_KEY = storageKey("lanting.theme");
 // Without storage, the choice lasts while the page is open.
 let chosenHere: Theme | null = null;
 const listeners = new Set<() => void>();
@@ -30,7 +31,7 @@ export function chosen(): Theme | null {
 }
 
 /** Where this browser notes a choice the gateway has not taken yet. */
-const UNSAVED_KEY = "lanting.theme.unsaved";
+const UNSAVED_KEY = storageKey("lanting.theme.unsaved");
 let unsavedHere = false;
 
 /** Whether the choice here is one the gateway has not taken yet. */

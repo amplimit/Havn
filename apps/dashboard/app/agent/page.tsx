@@ -6,6 +6,7 @@ import { useSearchParams } from "next/navigation";
 import { useFormatter, useTranslations } from "use-intl";
 import {
   api,
+  apiUrl,
   type AgentView,
   type AgentModels,
   type ChangedFiles,
@@ -2593,7 +2594,7 @@ function AttachmentCard({
   // The gateway shows an inbox image in place and gives anything else as a
   // download; the thumbnail is the copy it made of a HEIC or large photo.
   const t = useTranslations("agentChat");
-  const url = `/api/agents/${agentId}/files?path=${encodeURIComponent(file.path)}`;
+  const url = apiUrl(`/agents/${agentId}/files?path=${encodeURIComponent(file.path)}`);
   const thumbnail = `${url}&shown=true`;
   const [unshown, setUnshown] = useState(false);
   const image = !unshown && /^image\/(png|jpeg|gif|webp|heic|heif)$/.test(file.media_type);
@@ -2905,7 +2906,7 @@ function FileCard({
       )}
       {image && (
         <a
-          href={`/api${url}?shown=true`}
+          href={apiUrl(`${url}?shown=true`)}
           target="_blank"
           rel="noreferrer"
           title={t("imageTitle", { name })}
@@ -2914,7 +2915,7 @@ function FileCard({
         >
           {/* eslint-disable-next-line @next/next/no-img-element -- a file the agent sent, served by the gateway */}
           <img
-            src={`/api${url}?shown=true`}
+            src={apiUrl(`${url}?shown=true`)}
             alt={caption || name}
             loading="lazy"
             style={{ maxWidth: "100%", maxHeight: 360, minHeight: 24, minWidth: 24 }}
@@ -2924,7 +2925,7 @@ function FileCard({
         </a>
       )}
       <a
-        href={`/api${url}`}
+        href={apiUrl(url)}
         download={name}
         className="card inline-flex items-center gap-2 px-3 py-2 text-sm"
         title={t("fileTitle")}

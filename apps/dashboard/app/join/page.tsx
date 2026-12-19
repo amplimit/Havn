@@ -10,6 +10,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { useTranslations } from "use-intl";
 import { LoginCard, LoginError, LoginField } from "@/components/LoginCard";
 import { ApiError, api, type LinkView } from "@/lib/api";
+import { basePath } from "@/lib/base";
 
 function onHash(listener: () => void): () => void {
   window.addEventListener("hashchange", listener);
@@ -62,7 +63,7 @@ export default function JoinPage() {
     setError(null);
     try {
       await api.login.usePassword(token, password);
-      location.replace("/");
+      location.replace(`${basePath()}/`);
     } catch (e) {
       setBusy(false);
       setError(isVoid(e) ? t("void") : e instanceof Error ? e.message : String(e));

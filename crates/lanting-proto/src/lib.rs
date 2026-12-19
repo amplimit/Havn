@@ -937,14 +937,17 @@ pub fn check_memory(key: &str, value: &str, expiry: MemoryExpiry) -> Result<(), 
 /// Why `key` cannot name a memory entry, if it cannot: the agent's keys
 /// too must be ones the dashboard can address.
 pub fn check_memory_key(key: &str) -> Result<(), String> {
-    // A key of dots would be a dot segment in the entry's URL.
+    // A key of dots, or a part of one between slashes that is `.` or `..`,
+    // would be a dot segment in the entry's URL to a proxy that decodes
+    // `%2F` and merges them, which then acts on another address.
     if key.trim().trim_matches('.').is_empty()
+        || key.split('/').any(|part| matches!(part, "." | ".."))
         || key.chars().count() > MAX_MEMORY_KEY_CHARS
         || key.chars().any(char::is_control)
     {
         return Err(format!(
             "a memory key has 1 to {MAX_MEMORY_KEY_CHARS} characters, none of them control \
-             characters"
+             characters, and no part between slashes that is . or .."
         ));
     }
     Ok(())
@@ -1272,6 +1275,12 @@ mod tests {
         assert!(check_memory("  ", "Ada", MemoryExpiry::Never).is_err());
         assert!(check_memory(&"k".repeat(257), "Ada", MemoryExpiry::Never).is_err());
         assert!(check_memory("..", "Ada", MemoryExpiry::Never).is_err());
+        for key in ["../../x", "a/../b", "a/./b", "a/..", "./a", "a/."] {
+            assert!(check_memory_key(key).is_err(), "{key}");
+        }
+        for key in ["a/b", "a/.b/c", "a/.../b", "a..b", "v1.2/notes", "/a/"] {
+            assert!(check_memory_key(key).is_ok(), "{key}");
+        }
         assert!(check_memory(" padded ", "Ada", MemoryExpiry::Never).is_ok());
         assert!(check_memory("k", &"字".repeat(1366), MemoryExpiry::Never).is_err());
         assert!(check_memory("k", &"字".repeat(1365), MemoryExpiry::Never).is_ok());

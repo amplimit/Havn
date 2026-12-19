@@ -345,6 +345,8 @@ const agentSettings = {
     deleteTitle: "Delete this webhook?",
     deleteBody: "Calls to {name} are refused from now on.",
     pathNote: "The path is on the gateway's API address, not this page's ({origin}).",
+    pathNoteUnder:
+      "Outside systems call it at this page's address ({origin}), through the proxy, which sends {base}/hooks/ on to the gateway's API address.",
   },
   timezone: {
     title: "your time zone",

@@ -2,9 +2,9 @@
  * WebSocket client for the WebChat endpoint.
  *
  * The browser opens WS to the dashboard's own origin: the gateway serves
- * `/ws/*` beside the dashboard (and in development `server.mjs` proxies
- * it), so the same code works through an SSH tunnel or behind a reverse
- * proxy.
+ * `/ws/*` beside the dashboard, under its base path (and in development
+ * `server.mjs` proxies it), so the same code works through an SSH tunnel
+ * or behind a reverse proxy.
  *
  * `NEXT_PUBLIC_LANTING_GATEWAY_WS` overrides for the rare case where you
  * want the browser to bypass the dashboard and hit the gateway
@@ -12,6 +12,7 @@
  * gateway under its own DNS name).
  */
 
+import { basePath } from "./base";
 import type { ServerMessage, ClientMessage, Attachment } from "./protocol";
 
 export type ChatHandlers = {
@@ -39,7 +40,7 @@ function resolveGatewayUrl(): string {
   if (override) return override;
   if (typeof window !== "undefined" && window.location.host) {
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-    return `${proto}//${window.location.host}`;
+    return `${proto}//${window.location.host}${basePath()}`;
   }
   // SSR fallback — never actually reached because `openChat` is always
   // called from a `"use client"` page, but TS needs the branch.
