@@ -63,10 +63,15 @@ const NOT_BUILT: &str = "This gateway was built without the dashboard. Build it 
                          the dashboard from source with `npm run dev`.";
 
 pub fn router(api: Router<AppState>, state: AppState) -> Router {
+    serving::<Files>(api, state)
+}
+
+/// The dashboard's listener with the pages of `E`.
+fn serving<E: Embed + 'static>(api: Router<AppState>, state: AppState) -> Router {
     Router::new()
         .nest("/api", api.fallback(|| async { StatusCode::NOT_FOUND }))
         .route("/ws/chat/{agent_id}", get(crate::api::webchat_ws::handler))
-        .fallback(serve)
+        .fallback(serve::<E>)
         .layer(middleware::from_fn_with_state(
             state.clone(),
             crate::login::guard,
@@ -117,18 +122,18 @@ pub fn base_path(headers: &HeaderMap) -> &str {
 }
 
 /// Whether `prefix` may be a path the dashboard is served under: it is
-/// written into pages, scripts, `Location` and `Set-Cookie` as it is.
+/// written into pages, scripts, `Location` and `Set-Cookie` as it is. One
+/// segment only, as the browser sends a cookie of `Path=/a` to `/a/b` too:
+/// no instance is under another's.
 fn valid_prefix(prefix: &str) -> bool {
     prefix.len() <= MAX_PREFIX
-        && prefix.strip_prefix('/').is_some_and(|rest| {
-            rest.split('/').all(|part| {
-                !part.is_empty()
-                    && part != "."
-                    && part != ".."
-                    && part
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"._~-".contains(&b))
-            })
+        && prefix.strip_prefix('/').is_some_and(|part| {
+            !part.is_empty()
+                && part != "."
+                && part != ".."
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._~-".contains(&b))
         })
 }
 
@@ -156,11 +161,16 @@ pub async fn forwarded_prefix(
     let mut values = headers.get_all(&PREFIX).iter();
     let prefix = match (values.next(), values.next()) {
         (None, _) => None,
-        (Some(value), None) => match value.to_str() {
-            Ok("") => None,
-            Ok(prefix) if valid_prefix(prefix) => Some(prefix.to_string()),
-            _ => return by_prefix(bad_prefix(), true),
-        },
+        // A proxy that strips the path may name it with a trailing `/`, or
+        // as `/` at the root.
+        (Some(value), None) => {
+            let value = value.to_str().map(|v| v.strip_suffix('/').unwrap_or(v));
+            match value {
+                Ok("") => None,
+                Ok(prefix) if valid_prefix(prefix) => Some(prefix.to_string()),
+                _ => return by_prefix(bad_prefix(), true),
+            }
+        }
         (Some(_), Some(_)) => return by_prefix(bad_prefix(), true),
     };
     let Some(prefix) = prefix else {
@@ -182,8 +192,8 @@ pub async fn forwarded_prefix(
 fn bad_prefix() -> Response {
     (
         StatusCode::BAD_REQUEST,
-        "X-Forwarded-Prefix is one path such as /lanting: segments of letters, digits \
-         and . _ ~ -, without a trailing /",
+        "X-Forwarded-Prefix is one segment of a path, such as /lanting: letters, digits \
+         and . _ ~ -",
     )
         .into_response()
 }
@@ -290,7 +300,7 @@ fn loopback_host(host: &str) -> bool {
             .is_ok_and(|ip| ip.is_loopback())
 }
 
-async fn serve(method: Method, uri: Uri, headers: HeaderMap) -> Response {
+async fn serve<E: Embed>(method: Method, uri: Uri, headers: HeaderMap) -> Response {
     if method != Method::GET && method != Method::HEAD {
         return StatusCode::METHOD_NOT_ALLOWED.into_response();
     }
@@ -312,18 +322,16 @@ async fn serve(method: Method, uri: Uri, headers: HeaderMap) -> Response {
         ]
     };
     for name in names {
-        if let Some(file) = Files::get(&name) {
+        if let Some(file) = E::get(&name) {
             return file_response(&name, file, prefix, StatusCode::OK);
         }
     }
     if let Some(to) = moved(uri.path(), uri.query()) {
         return Redirect::permanent(&to).into_response();
     }
-    match Files::get("404.html") {
+    match E::get("404.html") {
         Some(file) => file_response("404.html", file, prefix, StatusCode::NOT_FOUND),
-        None if Files::iter().next().is_none() => {
-            (StatusCode::NOT_FOUND, NOT_BUILT).into_response()
-        }
+        None if E::iter().next().is_none() => (StatusCode::NOT_FOUND, NOT_BUILT).into_response(),
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }
@@ -456,16 +464,16 @@ mod tests {
     fn a_prefix_is_a_plain_path() {
         for prefix in [
             "/schen",
-            "/a/b",
             "/01a1d3a5-0000-4000-8000-000000000000",
             "/a.b_c~d",
+            "/..a",
         ] {
             assert!(valid_prefix(prefix), "{prefix}");
         }
         let long = format!("/{}", "a".repeat(MAX_PREFIX));
         for prefix in [
-            "", "/", "schen", "/schen/", "//schen", "/a//b", "/./a", "/a/..", "/a b", "/a;b",
-            "/a\"b", "/a<b", "/a%2Fb", "/a?b", "/a#b", "/a\\b", "/é", &long,
+            "", "/", "schen", "/schen/", "//schen", "/a/b", "/a//b", "/.", "/..", "/./a", "/a/..",
+            "/a b", "/a;b", "/a\"b", "/a<b", "/a%2Fb", "/a?b", "/a#b", "/a\\b", "/é", &long,
         ] {
             assert!(!valid_prefix(prefix), "{prefix}");
         }
@@ -490,6 +498,79 @@ mod tests {
         );
         assert!(marks(b"/_next/a.js").is_empty());
         assert!(marks(b"").is_empty());
+    }
+
+    /// A dashboard of one page and one script, each with the mark.
+    #[derive(Embed)]
+    #[folder = "assets/dashboard/"]
+    struct Pages;
+
+    #[tokio::test]
+    async fn pages_are_served_with_the_prefix_in_place_of_the_mark() {
+        use tower::ServiceExt as _;
+
+        let (state, _) = crate::auth::tests::state_with(false).await;
+        let app = serving::<Pages>(Router::new(), state);
+        let call = |path: &'static str, peer: [u8; 4], prefix: Option<&'static str>| {
+            let app = app.clone();
+            async move {
+                let mut request = Request::builder()
+                    .uri(path)
+                    .header(header::HOST, "127.0.0.1:3000");
+                if let Some(prefix) = prefix {
+                    request = request.header(&PREFIX, prefix);
+                }
+                let mut request = request.body(Body::empty()).expect("request");
+                request
+                    .extensions_mut()
+                    .insert(ConnectInfo(SocketAddr::from((peer, 4000))));
+                let response = app.oneshot(request).await.expect("response");
+                let status = response.status();
+                let cache = response.headers().get(header::CACHE_CONTROL).cloned();
+                let body = axum::body::to_bytes(response.into_body(), 1 << 16)
+                    .await
+                    .expect("body");
+                // The files end in a line break, \r\n in some checkouts.
+                let body = String::from_utf8_lossy(&body).trim_end().to_string();
+                (status, cache, body)
+            }
+        };
+        let (local, other) = ([127, 0, 0, 1], [10, 1, 2, 3]);
+        let page = "<!DOCTYPE html><html data-base=\"/schen\">\
+                    <script src=\"/schen/_next/static/a.js\"></script></html>";
+        let (status, cache, body) = call("/", local, Some("/schen")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, page);
+        assert_eq!(
+            cache.as_ref().map(HeaderValue::as_bytes),
+            Some(&b"private, no-cache"[..])
+        );
+        let (_, cache, body) = call("/_next/static/a.js", local, Some("/schen")).await;
+        assert_eq!(body, "self.base=\"/schen\";");
+        assert_eq!(
+            cache.as_ref().map(HeaderValue::as_bytes),
+            Some(&b"private, max-age=31536000, immutable"[..])
+        );
+        // The places of the mark kept for the file serve another prefix too.
+        let (_, _, body) = call("/", local, Some("/other")).await;
+        assert_eq!(body, page.replace("/schen", "/other"));
+        let root = "<!DOCTYPE html><html data-base=\"\">\
+                    <script src=\"/_next/static/a.js\"></script></html>";
+        for (peer, prefix) in [(local, None), (local, Some("")), (other, Some("/schen"))] {
+            let (status, cache, body) = call("/", peer, prefix).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(body, root, "{peer:?} {prefix:?}");
+            assert_eq!(
+                cache.as_ref().map(HeaderValue::as_bytes),
+                Some(&b"no-cache"[..])
+            );
+        }
+        let (_, cache, body) = call("/_next/static/a.js", local, None).await;
+        assert_eq!(body, "self.base=\"\";");
+        assert_eq!(
+            cache.as_ref().map(HeaderValue::as_bytes),
+            Some(&b"public, max-age=31536000, immutable"[..])
+        );
     }
 
     #[test]

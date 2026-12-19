@@ -61,7 +61,9 @@ allowed_origins = ["http://localhost:3000", "http://127.0.0.1:3000", "https://la
 ```
 # Caddy
 lanting.example.com {
-    reverse_proxy 127.0.0.1:3000
+    reverse_proxy 127.0.0.1:3000 {
+        header_up -X-Forwarded-Prefix
+    }
 }
 ```
 
@@ -69,10 +71,12 @@ An nginx example is on [Accounts and multi-user mode](accounts.md#accounts).
 
 ### Under a path of a shared host
 
-One host name can hold several Lantings, each under a path of its own, such as `https://app.lanting.dev/schen/`. Lanting has no setting for it: the proxy strips the path before it forwards and names it in the `X-Forwarded-Prefix` header, and the gateway puts it in front of every address it answers with (pages, scripts, the API, the web chat, redirects, cookies). A request without the header is answered as at the root, so a tunnel to `127.0.0.1:3000` works as before. The header is taken from a loopback peer, or with `trust_header` from `allowed_proxies` only, and dropped from anyone else; a trusted proxy that sends anything but one plain path (segments of letters, digits and `. _ ~ -`, without a trailing `/`) is answered 400.
+One host name can hold several Lantings, each under a path of its own, such as `https://app.lanting.dev/schen/`. Lanting has no setting for it: the proxy strips the path before it forwards and names it in the `X-Forwarded-Prefix` header, and the gateway puts it in front of every address it answers with (pages, scripts, the API, the web chat, redirects, cookies). A request without the header is answered as at the root, so a tunnel to `127.0.0.1:3000` works as before. The header is taken from a loopback peer, or with `trust_header` from `allowed_proxies` only, and dropped from anyone else; a trusted proxy that sends anything but one segment of a path (letters, digits and `. _ ~ -`; a trailing `/` is dropped, and `/` alone is the root) is answered 400. One segment, as a browser sends the cookies of `/a` to `/a/b` too: no Lanting is under another's path.
 
 ```nginx
 map $http_upgrade $connection_upgrade { default upgrade; '' close; }
+# The address as the browser sent it, query included, without /schen.
+map $request_uri $schen_uri { "~^/schen(?<rest>/.*)$" $rest; default /; }
 server {
     listen 443 ssl;
     server_name app.lanting.dev;
@@ -80,7 +84,7 @@ server {
     client_max_body_size 50m;
     location = /schen { return 301 /schen/; }
     location /schen/ {
-        proxy_pass http://127.0.0.1:3000/;    # the trailing / strips /schen
+        proxy_pass http://127.0.0.1:3000$schen_uri;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-Prefix /schen;
@@ -92,15 +96,18 @@ server {
     location /schen/hooks/ {
         proxy_pass http://127.0.0.1:8080/hooks/;
         proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Prefix "";
     }
 }
 ```
 
-`allowed_origins` takes the origin, without the path: `"https://app.lanting.dev"`. A webhook is then called at `https://app.lanting.dev/schen/hooks/<id>`. A proxy passes on headers the browser sent unless it sets them itself, so one that serves Lanting at the root of its host had better clear this one (`proxy_set_header X-Forwarded-Prefix "";` in nginx). An answer the header changed is `Cache-Control: private` and every answer to a trusted peer has `Vary: X-Forwarded-Prefix`, so a CDN in front of the proxy, such as Cloudflare, does not keep pages or scripts under a path for others; it does not keep them for the instances under a path either. A CDN rule that caches whatever the origin says (Cloudflare's "Ignore cache-control header") undoes this.
+Not `proxy_pass http://127.0.0.1:3000/;`: with a path after the address, nginx forwards the request's path as it has decoded it, `%2F` become `/` and `..` are resolved, so `/schen/api/agents/<id>/memory/a%2F..%2F..%2Fsecrets` reaches the gateway as `/api/agents/<id>/secrets`. A memory key, chat, skill folder, MCP server or secret whose name has a `/` in it could then not be read or deleted, and forgetting a memory an agent saved as `../../<another agent's id>` would delete that agent. `$request_uri` is the path as the browser sent it, which the map only takes `/schen` off. The webhooks are the other way round: they go to `listen`, which asks for no login, so there nginx forwards the path it resolved, the one it matched `/schen/hooks/` against. As the browser sent it, that path could be `/schen/api/…/..%2F..%2F..%2Fhooks/x`, which nginx takes for a webhook and the gateway would take for its API.
 
-Under a path the sign-in cookies are `__Secure-lanting_session` and `__Secure-lanting_browser` with `Path=/schen` (still `HttpOnly`, `SameSite=Lax` and `Secure`), so the browser sends each Lanting on the host its own and no other; at the root they are the `__Host-` cookies of the whole host, as before. The dashboard keeps what the browser stores (theme, language, drafts) per path as well. To the browser, the Lantings on one host name are still one origin: paths keep their sign-ins apart, not their pages.
+`allowed_origins` takes the origin, without the path: `"https://app.lanting.dev"`. A webhook is then called at `https://app.lanting.dev/schen/hooks/<id>`. A proxy passes on headers the browser sent unless it sets them itself, so one that serves Lanting at the root of its host clears this one, as the examples here and on [Accounts and multi-user mode](accounts.md#accounts) do (`proxy_set_header X-Forwarded-Prefix "";` in nginx, `header_up -X-Forwarded-Prefix` in Caddy). Run no Lanting at the root of a host name that has Lantings under its paths: the root one's `__Host-` cookies are for `Path=/`, so the browser sends them to every path, to gateways that are not theirs. An answer the header changed is `Cache-Control: private` and every answer to a trusted peer has `Vary: X-Forwarded-Prefix`, so a CDN in front of the proxy, such as Cloudflare, does not keep pages or scripts under a path for others; it does not keep them for the instances under a path either. A CDN rule that caches whatever the origin says (Cloudflare's "Ignore cache-control header") undoes this.
 
-`lanting login on` and `lanting login link` print the link with the origin from `allowed_origins`, which has no path: open it with the path before `/join` (`https://app.lanting.dev/schen/join#…`). Links made on the **people** page have it.
+Under a path the sign-in cookies are `__Secure-lanting_session` and `__Secure-lanting_browser` with `Path=/schen` (still `HttpOnly`, `SameSite=Lax` and `Secure`), so the browser sends each Lanting on the host its own and no other; at the root they are the `__Host-` cookies of the whole host, as before. The dashboard keeps what the browser stores (theme, language, drafts) per path as well. To the browser, the Lantings on one host name, and every other page on it, are still one origin: a script on any of them can call any Lanting there, and the browser sends that Lanting's cookies along. So they are one trust domain, and one flaw in any of them reaches all. A `__Secure-` cookie, unlike a `__Host-` one, can also be set by any page of the domain and its subdomains: when two of the same name come, Lanting takes neither, and that browser is signed out until the other is cleared. Serve on such a host name, and on the domain around it, only what you trust as much as the dashboard.
+
+`lanting login on` and `lanting login link` print the link with the origin from `allowed_origins`, which has no path: open it with the path before `/join` (`https://app.lanting.dev/schen/join#…`). Links made on the **people** page have the path when the page itself was opened under it (`https://app.lanting.dev/schen/people`); opened through a tunnel, the page makes them with the origin from `allowed_origins` and no path, so add it the same way.
 
 ## 5. Add people, teams and keys
 

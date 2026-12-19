@@ -32,8 +32,9 @@ const COOKIE: &str = "lanting_session";
 const HOST: &str = "__Host-";
 /// Under a path a proxy serves the dashboard at (issue #502), where
 /// `__Host-` cannot be, as it wants `Path=/`: there the cookie is sent to
-/// this path alone, not to the other instances on the host, and other
-/// instances' cookies of the same name do not replace it.
+/// this path alone, not to the other instances on the host. Unlike
+/// `__Host-`, a page anywhere on the domain can set one of the same name,
+/// so two of them are taken for none (see `named`).
 const SECURE: &str = "__Secure-";
 /// What a browser someone signed in on is known by.
 const BROWSER_COOKIE: &str = "lanting_browser";
@@ -356,16 +357,26 @@ fn https_prefix(headers: &HeaderMap) -> &'static str {
     }
 }
 
+/// The value of the cookie `prefix` + `name`. A `__Secure-` one could also
+/// have been set by another page of the domain for a longer path, which the
+/// browser sends first: then there are two, and neither is taken, so nobody
+/// is made to act in a session someone else signed in to. Whoever sees that
+/// is signed out until the other cookie is cleared.
 fn named<'a>(headers: &'a HeaderMap, prefix: &str, name: &str) -> Option<&'a str> {
-    headers
+    let mut found = headers
         .get_all(header::COOKIE)
         .iter()
         .filter_map(|v| v.to_str().ok())
         .flat_map(|v| v.split(';'))
-        .find_map(|pair| {
+        .filter_map(|pair| {
             let pair = pair.trim().strip_prefix(prefix)?;
             pair.strip_prefix(name)?.strip_prefix('=')
-        })
+        });
+    let first = found.next()?;
+    if prefix == SECURE && found.next().is_some() {
+        return None;
+    }
+    Some(first)
 }
 
 /// The cookie that keeps `token`, or with `None` forgets it. Only sent over

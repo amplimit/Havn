@@ -339,6 +339,7 @@ const agentSettings = {
     deleteTitle: "删除这个 Webhook？",
     deleteBody: "从现在起，对 {name} 的调用都会被拒绝。",
     pathNote: "该路径位于网关的 API 地址上，而不是本页面的地址（{origin}）。",
+    pathNoteUnder: "外部系统经代理调用它，地址在本页面所在的主机（{origin}）上；代理把 {base}/hooks/ 转发到网关的 API 地址。",
   },
   timezone: {
     title: "你的时区",

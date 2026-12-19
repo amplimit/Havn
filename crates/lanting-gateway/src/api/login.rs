@@ -1668,6 +1668,14 @@ mod tests {
         let schen = anyone.kept(&answer);
         let me = under(&schen, Method::GET, "/api/me", "/schen", local, Value::Null).await;
         assert_eq!(me.status, StatusCode::OK);
+        // A page elsewhere on the domain can set a cookie of the same name
+        // for a longer path, which the browser sends first: neither is taken.
+        let mut tossed = anyone.kept(&answer);
+        tossed.cookie = tossed
+            .cookie
+            .map(|c| format!("__Secure-lanting_session=someone-else; {c}"));
+        let me = under(&tossed, Method::GET, "/api/me", "/schen", local, Value::Null).await;
+        assert_eq!(me.status, StatusCode::UNAUTHORIZED);
         // Neither the root's cookie is taken under the path, nor the path's
         // at the root.
         let root = under(&schen, Method::GET, "/api/me", "", local, Value::Null).await;
@@ -1739,8 +1747,13 @@ mod tests {
         assert_eq!(page.headers[header::LOCATION], "/schen/login?next=%2Fagent");
         let page = get("", [127, 0, 0, 1]).await;
         assert_eq!(page.headers[header::LOCATION], "/login?next=%2Fagent");
+        // A trailing `/`, and `/` for the root, as some proxies send them.
+        let page = get("/schen/", [127, 0, 0, 1]).await;
+        assert_eq!(page.headers[header::LOCATION], "/schen/login?next=%2Fagent");
+        let page = get("/", [127, 0, 0, 1]).await;
+        assert_eq!(page.headers[header::LOCATION], "/login?next=%2Fagent");
         for prefix in [
-            "/schen/", "schen", "/a//b", "/a/../b", "/a b", "/a;b", "/\"x",
+            "schen", "//", "/schen//", "/a/b", "/a//b", "/a/../b", "/a b", "/a;b", "/\"x",
         ] {
             let page = get(prefix, [127, 0, 0, 1]).await;
             assert_eq!(page.status, StatusCode::BAD_REQUEST, "{prefix}");
